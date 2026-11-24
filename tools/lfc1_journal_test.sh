@@ -49,6 +49,7 @@ if [ "$out" != "journal-data" ]; then
     echo "journal replay failed: $out"
     exit 1
 fi
+echo "journal replay: OK"
 
 python3 - "$AFTER" "$TORN" "$P1" "$JSTART" "$SLOT" <<'PY'
 import struct, sys
@@ -68,6 +69,7 @@ if echo "$out" | grep -q journal-data; then
     echo "torn journal was replayed: $out"
     exit 1
 fi
+echo "torn journal: rejected"
 
 python3 - "$CRASH" "$P1" <<'PY'
 import struct, sys
@@ -100,6 +102,7 @@ if [ "$("$FINTE" disk "$MULTI_CRASH" cat hd0p1 first.txt 2>&1)" != "first" ] ||
     echo "multi-transaction journal replay failed"
     exit 1
 fi
+echo "multi-slot replay: OK"
 
 python3 - "$IMG" "$P1" <<'PY'
 import struct, sys
