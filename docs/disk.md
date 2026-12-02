@@ -146,7 +146,9 @@ lists that move attributes to extension records, journal replay, and NTFS
 transactions. Encountering one of those returns a clean error rather than
 guessing. Non-ASCII names are displayed as `?`; ASCII names round-trip.
 
-## ext4 (read-only)
+## ext4 (writable)
+
+Reads:
 
 - superblock, feature checks, 64-bit block numbers;
 - group descriptors, including 64-byte descriptors with `bg_inode_table_hi`;
@@ -156,10 +158,29 @@ guessing. Non-ASCII names are displayed as `?`; ASCII names round-trip.
 - linear directory entries in every data block, including htree leaf blocks
   and the ext4 directory checksum tail.
 
-Journal replay, inline data, `meta_bg`, encrypted/casefolded directories and
-bigalloc are not implemented. Typical `mke2fs` volumes with `extent`, `64bit`,
-`flex_bg`, `dir_index` and `metadata_csum` work; unsupported incompatible
-features are rejected at mount time.
+Writes (extent volumes with a clean journal):
+
+- `create`, `write`, `truncate`, `unlink`, `rename` and `mkdir`;
+- inode and block allocation from the on-disk bitmaps, with group-descriptor
+  and superblock free counts updated;
+- one contiguous run per allocation when possible, up to four inline extents
+  per file;
+- linear directory insertion, splitting and one-block growth;
+- `metadata_csum` updates for the superblock, group descriptors, block and
+  inode bitmaps, inodes and directory tails; volumes without `metadata_csum`
+  are also accepted;
+- files up to 4 MiB, with sequential appends extending the last extent in
+  place.
+
+Journal replay is not implemented. A volume whose jbd2 journal has
+`s_start != 0` mounts read-only and refuses writes. The kernel does not add
+transactions to the journal, so an interrupted ext4 write can require
+`e2fsck`; a completed write leaves a consistent volume. Inline data, `meta_bg`,
+encrypted/casefolded directories, bigalloc, htree directory updates and extent
+trees with more than four inline entries are refused for writes. Typical
+`mke2fs` volumes with `extent`, `64bit`, `flex_bg`, `dir_index` and
+`metadata_csum` work; unsupported incompatible features are rejected at mount
+time.
 
 ## lfc1 (writable)
 
@@ -352,6 +373,7 @@ make qemu-uefi-disk-test   # UEFI/AHCI + MBR + lfc1/ext4/NTFS
 make arm64-disk-test       # arm64 virtio-mmio legacy + modern, three filesystems
 make arm64-uefi-disk-test  # arm64 UEFI ISO + virtio-mmio test disk
 make journal-test          # lfc1 commit replay, data redo, torn records, reuse
+make ext4-write-test       # ext4 writes followed by e2fsck -fn
 ```
 
 Writable lfc1 is exercised by the shell tests: create, write, mkdir, cp, sync,
@@ -371,7 +393,7 @@ partitions and deterministic file contents. A GPT image can be made with
 
 ## Limits and next steps
 
-- Only **lfc1** is writable. NTFS and ext4 are read-only.
+- **lfc1** and **ext4** are writable; **NTFS** is read-only.
 - lfc1 has a two-slot superblock journal and a one-extent data redo record,
   but no permissions, timestamps, hard links or symlinks. Sync is atomic at the
   superblock; an interrupted sync leaves the previous tree unless a complete
@@ -389,7 +411,9 @@ partitions and deterministic file contents. A GPT image can be made with
   coherent DMA; there is no block IRQ or generic DMA framework yet.
 - The mount table is prefix-based; there is no VFS inode cache, page cache or
   concurrent writer protocol.
-- NTFS attribute lists and ext4 journal recovery are not implemented.
+- NTFS attribute lists and ext4 journal replay/transactions are not
+  implemented. ext4 writes are capped at 4 MiB, use at most four inline
+  extents, and refuse indexed directories and extent trees.
 
 Adding a new read-only filesystem means implementing `fdfs_ops_t` from
 `src/core/fs_internal.h`, adding it to the probe list in `src/core/disk.c`, and adding a

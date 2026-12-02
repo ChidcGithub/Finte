@@ -477,9 +477,10 @@ The disk manager is a thin layer over block devices and filesystems:
   prefix. Absolute shell paths are resolved by longest-prefix match; relative
   names stay on the current disk directory or the ramdisk.
 - **Filesystems**: NTFS, ext4 and lfc1 implement `fdfs_ops_t` in
-  `src/core/fs_internal.h`. NTFS and ext4 are read-only. lfc1 v4 is writable,
-  with a superblock commit journal, a data redo record, incremental sync and
-  free-space reuse.
+  `src/core/fs_internal.h`. NTFS is read-only. lfc1 v4 is writable with a
+  superblock commit journal, a data redo record, incremental sync and
+  free-space reuse. ext4 is writable for extent volumes with a clean journal;
+  it updates the bitmaps, group descriptors and checksums directly.
 - **lfc1 writes**: mount loads the whole tree into RAM (512 nodes, 8 MiB data,
   64 KiB directory blobs) and builds a free-space list. Mutations update RAM
   only. `sync` allocates new extents only for dirty files and the directory

@@ -2,6 +2,20 @@
 
 Short notes only. GitHub releases carry the per-commit changes.
 
+## 2026-12-02 — writable ext4
+- ext4 create, write, truncate, unlink, rename and mkdir allocate inodes and
+  blocks from the on-disk bitmaps and update group descriptor and superblock
+  free counts.
+- Writes use inline extents (up to four runs), linear directory insertion and
+  the `metadata_csum` checksums for superblocks, group descriptors, bitmaps,
+  inodes and directory tails. Volumes without checksums are accepted.
+- A volume whose jbd2 journal needs recovery mounts read-only. The kernel does
+  not write the journal, so an interrupted write can require e2fsck; completed
+  writes leave a consistent volume.
+- Added `make ext4-write-test`, which creates, appends, overwrites, renames,
+  truncates and unlinks files, then runs `e2fsck -fn`; it also checks a
+  non-checksummed volume and that a dirty journal refuses writes.
+
 ## 2026-12-02 — incremental lfc1
 - lfc1 v4 builds a sorted free-space list at mount. Sync allocates new extents
   only for dirty files and the directory blobs above them, so untouched files

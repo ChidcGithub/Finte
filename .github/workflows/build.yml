@@ -36,6 +36,8 @@ jobs:
           ./build/finte selfcheck
       - name: Run lfc1 journal test
         run: make journal-test
+      - name: Run ext4 write test
+        run: make ext4-write-test
       - name: Run x86 process ABI test
         run: make abi-test
       - name: Run polled NVMe test

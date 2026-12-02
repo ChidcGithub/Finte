@@ -324,6 +324,54 @@ static int cmd_disk(int argc, char **argv)
         printf("put: %lld bytes -> %s\n", (long long)total, argv[6]);
         return 0;
     }
+    if (strcmp(op, "mv") == 0) {
+        if (argc < 7) {
+            printf("mv: missing source or destination\n");
+            return 1;
+        }
+        char from[FDISK_PATH_MAX];
+        char to[FDISK_PATH_MAX];
+        snprintf(from, sizeof(from), "/mnt/%s", argv[5]);
+        snprintf(to, sizeof(to), "/mnt/%s", argv[6]);
+        for (char *q = from; *q; q++) {
+            if (*q == '\\') {
+                *q = '/';
+            }
+        }
+        for (char *q = to; *q; q++) {
+            if (*q == '\\') {
+                *q = '/';
+            }
+        }
+        int rc = finte_disk_rename(from, to);
+        if (rc != 0) {
+            printf("mv: %s (%d)\n", finte_disk_error(rc), rc);
+            return 1;
+        }
+        finte_disk_sync();
+        return 0;
+    }
+    if (strcmp(op, "truncate") == 0) {
+        if (argc < 7) {
+            printf("truncate: missing path or size\n");
+            return 1;
+        }
+        uint64_t size = 0;
+        for (const char *q = argv[6]; *q; q++) {
+            if (*q < '0' || *q > '9') {
+                printf("truncate: bad size\n");
+                return 1;
+            }
+            size = size * 10 + (uint64_t)(*q - '0');
+        }
+        int rc = finte_disk_truncate(path, size);
+        if (rc != 0) {
+            printf("truncate: %s (%d)\n", finte_disk_error(rc), rc);
+            return 1;
+        }
+        finte_disk_sync();
+        return 0;
+    }
     if (strcmp(op, "write") == 0) {
         if (argc < 7) {
             printf("write: missing text\n");

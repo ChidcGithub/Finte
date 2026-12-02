@@ -83,6 +83,7 @@ ARM64_OBJ := $(patsubst %.c,$(BUILD)/arm64/obj/%.o,$(ARM64_SRC)) \
 .PHONY: all host kernel kernel-elf image uefi bootloader initrd test selfcheck \
         bench demo compat qemu qemu-uefi qemu-uefi-test qemu-kernel qemu-test \
         disk-image disk-test qemu-disk-test qemu-uefi-disk-test journal-test \
+        ext4-write-test \
         user clean FORCE \
         arm64 arm64-test arm64-uefi-test arm64-disk-test arm64-uefi-disk-test \
         abi-test qemu-arm64 images iso vmware nvme-test xhci-test
@@ -401,6 +402,9 @@ disk-test: host $(BUILD)/disk-test.img
 journal-test: host
 	bash tools/lfc1_journal_test.sh
 	bash tools/lfc1_data_test.sh
+
+ext4-write-test: host $(BUILD)/disk-test.img
+	bash tools/ext4_write_test.sh
 
 qemu-disk-test: image $(BUILD)/disk-test.img
 	bash tools/qemu_disk_test.sh bios

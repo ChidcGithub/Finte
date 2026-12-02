@@ -24,7 +24,7 @@ Finte is a from-scratch x86_64/arm64 system core and a small CLI OS. It has its 
 - **Own boot path**, no GRUB: 512-byte MBR boot sector + CHS stage2 for BIOS, PE32+ UEFI loaders for x86_64 and arm64, and FAT ESPs. `make images` produces x86_64 BIOS/UEFI hybrid media and arm64 UEFI ISO/IMG media.
 - **Boots in QEMU** under SeaBIOS and OVMF, and runs a **CLI shell** with VGA text (BIOS) or a GOP framebuffer (UEFI).
 - **Startup POST** checks boot protocol, boot info, CPU mode, GDT/IDT, kernel mapping, TSC and heap, then runs **147 core checks** before the shell starts.
-- **Disk manager** with MBR/GPT partitions, ATA PIO (BIOS), AHCI (UEFI; firmware Block I/O only if `fw_services`), writable **lfc1 v4** with a data redo record and incremental sync, and read-only **NTFS**/**ext4**. An 8-entry read cache, superblock-last sync, host `lfc1ck.py` validation/compaction, and capability-backed file handles.
+- **Disk manager** with MBR/GPT partitions, ATA PIO (BIOS), AHCI (UEFI; firmware Block I/O only if `fw_services`), writable **lfc1 v4** with a data redo record and incremental sync, writable **ext4** for extent volumes with a clean journal, and read-only **NTFS**. An 8-entry read cache, superblock-last sync, host `lfc1ck.py` validation/compaction, and capability-backed file handles.
 - **Shell** with `cd`/`pwd`, `write`, `mkdir`, `rm`, `touch`, `cp`, `mv`, `head`, `tail`, `hexdump`, `tree`, `df`, `sync`, history, arrows, home/end/delete and tab completion, in addition to the diagnostic commands.
 - **Timer preemption**: PIT at 100 Hz on the x86 BSP, calibrated LAPIC timers on x86 APs, and the AArch64 generic timer through GICv2 PPI 30. Flows run with interrupts enabled; the scheduler and verb dispatcher run with them off. The `preempt` command proves two non-yielding flows make progress.
 - **Flow/Thread split**: each Flow now owns an internal `fthread_t` with its own context, stack, CPU affinity, scheduling state and runtime accounting; Fuel, capabilities and task state stay on the Flow. User-visible Thread creation and Parallel Flows are future work.
@@ -80,6 +80,7 @@ make qemu-uefi      # UEFI/OVMF boot, serial console
 make qemu-test      # BIOS CLI boot test
 make qemu-uefi-test # UEFI CLI boot test
 make disk-test      # host disk manager test (lfc1/ext4/NTFS)
+make ext4-write-test # ext4 create/append/rename/truncate/unlink + e2fsck
 make qemu-disk-test      # BIOS + ATA PIO + three filesystems
 make qemu-uefi-disk-test # UEFI + AHCI + three filesystems
 make demo           # host-side native pipeline
@@ -191,7 +192,8 @@ mount hd1p1 /mnt
 cat /mnt/notes.txt
 ```
 
-`hd1p2` (ext4) and `hd1p3` (NTFS) mount read-only.
+`hd1p1` (lfc1) and `hd1p2` (ext4) can be mounted writable; `hd1p3` (NTFS)
+mounts read-only.
 
 `make all` produces:
 
@@ -327,8 +329,8 @@ Commands: `help`, `uname`, `uptime`, `mem`, `boot`, `disks`, `parts`, `mount`,
 `halt`. The
 ramdisk is loaded by the
 bootloader (raw sectors on BIOS, FAT32 file on UEFI), not by a Linux file
-system. The disk manager mounts NTFS, ext4 and lfc1 partitions; lfc1 is
-writable. See [docs/disk.md](docs/disk.md).
+system. The disk manager mounts NTFS, ext4 and lfc1 partitions; lfc1 and ext4
+are writable. See [docs/disk.md](docs/disk.md).
 
 `help` prints the command names in a compact grid; `help -v` adds one-line
 descriptions. At the prompt, `PageUp`/`PageDown`, `Shift+Up/Down`,
@@ -492,7 +494,8 @@ The performance argument is structural: handles are direct indexes, capability c
 - Host simulator on Linux (ucontext) and Windows (fibers).
 - Startup POST (9 POST checks) and 147 core checks in the kernel.
 - 24 extended self-tests, BIOS/UEFI CLI boot tests, lfc1/ext4/NTFS disk tests,
-  writable-lfc1 persistence, timer-preemption, boot protocol v1, ring-3 tests,
+  writable lfc1 persistence, ext4 writes checked with `e2fsck`, ext4 read/write
+  rename and truncate, timer-preemption, boot protocol v1, ring-3 tests,
   x86_64 and arm64 process ABI suites (fd table with dup/dup2/fcntl and shared
   open-file descriptions, demand-paged mmap, file-backed mmap, mincore,
   MADV_PAGEOUT and raw-block swap,
@@ -525,12 +528,15 @@ The performance argument is structural: handles are direct indexes, capability c
   static default affinity, verbs take one global core lock, and work stealing
   is currently disabled. `finte_sched_migrate()` can move flows between CPUs;
   there is no general load balancer or Parallel Flow model yet.
-- **Writable NTFS/ext4.** Only lfc1 is writable. lfc1 v4 has a two-slot
-  superblock journal, a one-extent data redo record, incremental sync and a
-  free-space allocator. Only dirty files and the directory blobs above them are
-  rewritten; released extents are reused. A volume is capped at 8 MiB of file
-  data, a file needs one contiguous free run, and there is no trim or writable
-  NTFS/ext4.
+- **Writable NTFS and ext4 journaling.** lfc1 and ext4 are writable; NTFS is
+  read-only. lfc1 v4 has a two-slot superblock journal, a one-extent data redo
+  record, incremental sync and a free-space allocator. ext4 writes support
+  extent volumes with up to 4 inline extents per file, linear directories,
+  `metadata_csum` (and unchecked volumes), a 4 MiB write cap and a clean
+  journal. They update the bitmaps, group descriptors and inode/directory
+  checksums but do not replay or write the jbd2 journal, so a crash can require
+  `e2fsck`; htree directory updates, extent trees and inline data are refused.
+  There is no writable NTFS and no trim.
 - **Native USB storage and HID.** x86 UEFI has a polled xHCI controller with a
   boot HID keyboard and bulk-only USB mass storage (BOT/SCSI), tested on the
   USB2 port set. USB hubs, SuperSpeed companion descriptors and non-boot HID
@@ -556,8 +562,8 @@ The performance argument is structural: handles are direct indexes, capability c
   `mincore`, `MADV_PAGEOUT` and raw-block swap are in place; there is no
   guard-page or stack-growth enforcement yet.
 
-Roadmap order: writable NTFS/ext4 → per-core scheduler shards → arm64 ACPI/DTB
-+ GICv3 → signed UEFI build.
+Roadmap order: writable NTFS and ext4 journaling → per-core scheduler shards →
+arm64 ACPI/DTB + GICv3 → signed UEFI build.
 
 ## Repository map
 
