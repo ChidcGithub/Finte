@@ -391,6 +391,11 @@ helpers in `src/core/process.c`.
   address space and stack, releases the old maps, transfers the Flow's space
   reference, resets TLS/signals/CLOEXEC fds and rewrites the syscall return
   frame to the new entry.
+- Each Linux process has uid/gid credentials (`setuid`/`setgid` at the syscall
+  boundary). `openat` checks the target's `fdfs_stat_t` mode bits against
+  owner/group/other for the requested read/write access; root bypasses the
+  check. lfc1 v5 and ext4 expose mode/uid/gid/mtime, and `stat`/`fstat` return
+  them. Initrd files default to root-owned 0644.
 - `um_syscall_entry` saves the user frame, switches to the guarded kernel
   stack from the per-CPU block, calls `finte_linux_proc_syscall`, and returns
   with `sysretq`. SSE2 is enabled on every CPU because x86_64 libc code uses
@@ -405,10 +410,12 @@ helpers in `src/core/process.c`.
   supplied TLS base, and writes the child TID for `pthread_join`. `futex` is
   currently a bounded cooperative poll; the real wait-queue object is still
   on the roadmap.
-- `make linux-test` runs static-pie hello/exec/pthread fixtures, a
+- `make linux-test` runs static-pie hello/exec/perm/pthread fixtures, a
   dynamically linked `dyn_hello.elf` against the bundled musl `libc.so` on a
   mounted lfc1 disk, and a `dyn_shared.elf` that makes musl load
-  `/lib/libfoo.so`. `make linux-fixtures` regenerates the test programs.
+  `/lib/libfoo.so`. The permission fixture drops to uid 1000 and checks the
+  mode/uid/gid/mtime path. `make linux-fixtures` regenerates the test
+  programs.
 
 ## 9. Boot path
 
@@ -530,7 +537,7 @@ The disk manager is a thin layer over block devices and filesystems:
   prefix. Absolute shell paths are resolved by longest-prefix match; relative
   names stay on the current disk directory or the ramdisk.
 - **Filesystems**: NTFS, ext4 and lfc1 implement `fdfs_ops_t` in
-  `src/core/fs_internal.h`. NTFS is read-only. lfc1 v4 is writable with a
+  `src/core/fs_internal.h`. NTFS is read-only. lfc1 v5 is writable with mode/uid/gid/mtime and a
   superblock commit journal, a data redo record, incremental sync and
   free-space reuse. ext4 is writable for extent volumes with a clean journal;
   it updates the bitmaps, group descriptors and checksums directly. FAT32 is

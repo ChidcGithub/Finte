@@ -1558,33 +1558,43 @@ int finte_proc_fd_size(fproc_t *p, int fd, uint64_t *size)
     return 0;
 }
 
-int finte_proc_path_stat(fproc_t *p, const char *path, uint64_t *size,
-                         uint32_t *mode)
+int finte_proc_path_stat(fproc_t *p, const char *path, fdfs_stat_t *out)
 {
     (void)p;
-    if (!path || !*path || !size || !mode) {
+    if (!path || !*path || !out) {
         return -1;
     }
+    finte_memset(out, 0, sizeof(*out));
     const char *name = path;
     while (*name == '/') {
         name++;
     }
     int idx = finte_initrd_find(name);
     if (idx >= 0) {
-        *size = finte_initrd_size((uint32_t)idx);
-        *mode = FDISK_MODE_FILE;
+        out->size = finte_initrd_size((uint32_t)idx);
+        out->mode = FDISK_MODE_FILE;
+        out->perm = 0644;
         return 0;
     }
     if (path[0] != '/') {
         return -1;
     }
-    fdfs_stat_t st;
-    if (finte_disk_stat(path, &st) != 0) {
+    return finte_disk_stat(path, out) == 0 ? 0 : -1;
+}
+
+int finte_proc_fd_stat(fproc_t *p, int fd, fdfs_stat_t *out)
+{
+    ffd_t *e = fd_at(p, fd);
+    if (!e || !out) {
         return -1;
     }
-    *size = st.size;
-    *mode = st.mode;
-    return 0;
+    if (e->ofd->kind == FPROC_FD_CONSOLE) {
+        finte_memset(out, 0, sizeof(*out));
+        out->mode = FDISK_MODE_FILE;
+        out->perm = 0620;
+        return 0;
+    }
+    return finte_proc_path_stat(p, e->ofd->path, out);
 }
 
 static int fd_read_at(fproc_t *p, ffd_t *e, uint64_t offset, void *dst,
@@ -2061,6 +2071,8 @@ fproc_t *finte_proc_create(const char *name, const char *elf, uint32_t pid,
     p->pgid = pid;
     p->thread_count = 1;
     p->next_tid = pid;
+    p->uid = 0;
+    p->gid = 0;
     p->shared_phys = shared_phys;
     p->ipc_cap = -1;
     p->arena_cap = -1;
@@ -2166,6 +2178,8 @@ static fproc_t *finte_proc_create_linux(const char *name, const char *elf,
     p->pgid = pid;
     p->thread_count = 1;
     p->next_tid = pid;
+    p->uid = 0;
+    p->gid = 0;
     p->ipc_cap = -1;
     p->arena_cap = -1;
     finte_strlcpy(p->name, name, sizeof(p->name));

@@ -481,7 +481,10 @@ static int ntfs_scan_entries(const uint8_t *base, uint32_t avail,
                     fdfs_stat_t st;
                     st.size = ent.real_size;
                     st.mode = ent.is_dir ? FDISK_MODE_DIR : FDISK_MODE_FILE;
-                    st.reserved = 0;
+                    st.perm = ent.is_dir ? 0755u : 0644u;
+                    st.uid = 0;
+                    st.gid = 0;
+                    st.mtime = 0;
                     cb(cbctx, ent.name, &st);
                 }
             }
@@ -695,7 +698,10 @@ static int ntfs_stat(void *ctx, const char *rel, fdfs_stat_t *out)
     }
     out->size = f.is_dir ? 0 : f.data_size;
     out->mode = f.is_dir ? FDISK_MODE_DIR : FDISK_MODE_FILE;
-    out->reserved = 0;
+    out->perm = f.is_dir ? 0755u : 0644u;
+    out->uid = 0;
+    out->gid = 0;
+    out->mtime = 0;
     return 0;
 }
 

@@ -8,6 +8,7 @@
 
 #include "finte/base.h"
 #include "finte/object.h"
+#include "finte/disk.h"
 
 /* User virtual layout. 4-5 GiB is the private process window; the kernel's
  * low identity map stays supervisor-only in every process root. */
@@ -183,6 +184,8 @@ struct fproc {
     uint32_t cpu;
     uint32_t thread_count;
     uint32_t next_tid;
+    uint32_t uid;
+    uint32_t gid;
     faddr_space_t *space; /* weak: the Flow owns the reference */
     uint64_t entry;
     uint64_t entry_sp;    /* Linux initial stack; 0 = native stack top */
@@ -315,8 +318,8 @@ int finte_proc_fd_open(fproc_t *p, const char *path, uint32_t flags);
 int finte_proc_fd_close(fproc_t *p, int fd);
 int64_t finte_proc_fd_seek(fproc_t *p, int fd, int64_t off, int whence);
 int finte_proc_fd_size(fproc_t *p, int fd, uint64_t *size);
-int finte_proc_path_stat(fproc_t *p, const char *path, uint64_t *size,
-                         uint32_t *mode);
+int finte_proc_fd_stat(fproc_t *p, int fd, fdfs_stat_t *out);
+int finte_proc_path_stat(fproc_t *p, const char *path, fdfs_stat_t *out);
 int finte_user_copy_in(fflow_t *f, void *dst, uint64_t uva, size_t len);
 int finte_user_copy_out(fflow_t *f, uint64_t uva, const void *src, size_t len);
 void finte_user_fault(uint64_t vec, uint64_t rip, uint64_t cr2);

@@ -7,19 +7,20 @@ Layout:
   ...         child directory blobs
   ...         one contiguous extent per file (4 KiB aligned)
 
-Directory blobs are sorted by name and use fixed 16-byte entries plus a name
-pool, so the kernel can binary-search without an inode table or indirect
-blocks.
+Directory blobs are sorted by name and use fixed 32-byte entries (mode, uid,
+gid and mtime included) plus a name pool, so the kernel can binary-search
+without an inode table or indirect blocks.
 """
 import argparse
 import hashlib
+import json
 import os
 import struct
 import sys
 
 MAGIC = 0x3143464C          # "LFC1" little-endian
 DIR_MAGIC = 0x3144524C      # "LDR1"
-VERSION = 4
+VERSION = 5
 BLOCK = 4096
 SECTOR = 512
 NAME_MAX = 255
@@ -30,14 +31,22 @@ JOURNAL_HEADER_SECTORS = 5
 JOURNAL_FLAG_DATA = 1
 
 
+META = {}
+
+
 class Entry:
-    def __init__(self, name, is_dir, size, data=None, child=None):
+    def __init__(self, name, is_dir, size, data=None, child=None,
+                 mode=None, uid=0, gid=0, mtime=0):
         self.name = name
         self.is_dir = is_dir
         self.size = size
         self.data = data
         self.child = child
         self.start = 0
+        self.mode = mode if mode is not None else (0o755 if is_dir else 0o644)
+        self.uid = uid
+        self.gid = gid
+        self.mtime = mtime
 
 
 class Dir:
@@ -52,27 +61,37 @@ def align4k(n):
     return (n + BLOCK - 1) & ~(BLOCK - 1)
 
 
-def build_tree(path):
+def build_tree(path, prefix=""):
     entries = []
     with os.scandir(path) as scan:
         items = sorted(scan, key=lambda e: e.name.encode("utf-8"))
     for item in items:
+        if item.name == ".lfc1-meta.json":
+            continue
         name = item.name.encode("utf-8")
         if not name or len(name) > NAME_MAX:
             raise ValueError(f"bad name length: {item.name!r}")
+        rel = prefix + item.name
+        meta = META.get(rel, {})
+        mode = meta.get("mode")
+        uid = meta.get("uid", 0)
+        gid = meta.get("gid", 0)
+        mtime = meta.get("mtime", 0)
         if item.is_dir(follow_symlinks=False):
-            child = build_tree(item.path)
-            entries.append(Entry(name, True, child.size, child=child))
+            child = build_tree(item.path, rel + "/")
+            entries.append(Entry(name, True, child.size, child=child,
+                                 mode=mode, uid=uid, gid=gid, mtime=mtime))
         elif item.is_file(follow_symlinks=False):
             with open(item.path, "rb") as f:
                 data = f.read()
             if len(data) > 0xFFFFFFFF:
                 raise ValueError(f"file too large for lfc1: {item.path}")
-            entries.append(Entry(name, False, len(data), data=data))
+            entries.append(Entry(name, False, len(data), data=data,
+                                 mode=mode, uid=uid, gid=gid, mtime=mtime))
         else:
             raise ValueError(f"unsupported file type: {item.path}")
     d = Dir(entries)
-    d.size = 16 + len(entries) * 16 + sum(len(e.name) for e in entries)
+    d.size = 16 + len(entries) * 32 + sum(len(e.name) for e in entries)
     if d.size > DIR_MAX:
         raise ValueError(f"directory blob exceeds {DIR_MAX} bytes: {path}")
     return d
@@ -105,10 +124,11 @@ def serialize_dir(d):
     recs = []
     for e in d.entries:
         start = e.child.start if e.is_dir else e.start
-        recs.append(struct.pack("<IIIBBH", len(names), start, e.size,
-                                1 if e.is_dir else 0, len(e.name), 0))
+        recs.append(struct.pack("<IIIBBHHHIII", len(names), start, e.size,
+                                1 if e.is_dir else 0, len(e.name), 0,
+                                e.mode, 0, e.uid, e.gid, e.mtime))
         names += e.name
-    names_off = 16 + len(recs) * 16
+    names_off = 16 + len(recs) * 32
     head = struct.pack("<IIII", DIR_MAGIC, len(recs), names_off, 0)
     blob = head + b"".join(recs) + bytes(names)
     if len(blob) != d.size:
@@ -231,7 +251,17 @@ def main():
     ap.add_argument("--size", type=int, default=0,
                     help="minimum image size in bytes")
     ap.add_argument("--list", action="store_true", help="print the packed tree")
+    ap.add_argument("--meta",
+                    help="JSON metadata manifest (default SOURCE/.lfc1-meta.json)")
     args = ap.parse_args()
+
+    global META
+    meta_path = args.meta or os.path.join(args.source, ".lfc1-meta.json")
+    if os.path.exists(meta_path):
+        with open(meta_path, "r", encoding="utf-8") as f:
+            META = json.load(f)
+    else:
+        META = {}
 
     label = args.label.encode("utf-8")[:31]
     root = build_tree(args.source)

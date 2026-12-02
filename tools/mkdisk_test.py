@@ -56,6 +56,11 @@ def make_sources(root):
         f.write("hello from ntfs\n")
     with open(os.path.join(d, "big.bin"), "wb") as f:
         f.write(bytes(range(256)) * 160)  # 40960 bytes
+    # Keep the three images deterministic and give ext4 a timestamp that the
+    # synthetic Finte filesystem clock can advance past in tests.
+    for dirpath, dirnames, filenames in os.walk(root):
+        for name in dirnames + filenames:
+            os.utime(os.path.join(dirpath, name), (1700000000, 1700000000))
 
 
 def write_mbr(disk):

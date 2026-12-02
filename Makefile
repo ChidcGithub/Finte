@@ -319,12 +319,21 @@ $(BUILD)/dyn_hello.elf: $(LINUX_FIXTURES)/dyn_hello.elf
 	@mkdir -p $(BUILD)
 	cp $< $@
 
+$(BUILD)/musl_perm.elf: $(LINUX_FIXTURES)/musl_perm.elf
+	@mkdir -p $(BUILD)
+	cp $< $@
+
 # One lfc1 image carries the dynamic test and the musl interpreter/libc. The
-# kernel uses it through the mounted disk path for PT_INTERP loading.
+# kernel uses it through the mounted disk path for PT_INTERP loading. The same
+# volume carries the permission-test files with explicit owner metadata.
 $(BUILD)/linux-root.img: $(LINUX_FIXTURES)/dyn_hello.elf \
                          $(LINUX_FIXTURES)/dyn_shared.elf \
                          $(LINUX_FIXTURES)/libfoo.so \
-                         $(LINUX_FIXTURES)/libc.so tools/mklfc1.py
+                         $(LINUX_FIXTURES)/libc.so \
+                         $(LINUX_FIXTURES)/root-owned.txt \
+                         $(LINUX_FIXTURES)/user-owned.txt \
+                         $(LINUX_FIXTURES)/.lfc1-meta.json \
+                         tools/mklfc1.py
 	rm -rf $(BUILD)/linux-root-src
 	mkdir -p $(BUILD)/linux-root-src/lib
 	cp $(LINUX_FIXTURES)/dyn_hello.elf $(BUILD)/linux-root-src/dyn_hello
@@ -332,6 +341,9 @@ $(BUILD)/linux-root.img: $(LINUX_FIXTURES)/dyn_hello.elf \
 	cp $(LINUX_FIXTURES)/libc.so \
 	  $(BUILD)/linux-root-src/lib/ld-musl-x86_64.so.1
 	cp $(LINUX_FIXTURES)/libfoo.so $(BUILD)/linux-root-src/lib/libfoo.so
+	cp $(LINUX_FIXTURES)/root-owned.txt $(BUILD)/linux-root-src/
+	cp $(LINUX_FIXTURES)/user-owned.txt $(BUILD)/linux-root-src/
+	cp $(LINUX_FIXTURES)/.lfc1-meta.json $(BUILD)/linux-root-src/
 	$(PYTHON) tools/mklfc1.py --source $(BUILD)/linux-root-src \
 	  --out $@ --label LINUX --size 8388608
 
@@ -342,6 +354,8 @@ linux-fixtures:
 	  $(LINUX_FIXTURES)/musl_pthread.elf tools/musl_pthread.c
 	$(MUSL_CC) $(MUSL_ARCH_FLAGS) -static-pie -Os -s -o \
 	  $(LINUX_FIXTURES)/musl_exec.elf tools/musl_exec.c
+	$(MUSL_CC) $(MUSL_ARCH_FLAGS) -static-pie -Os -s -o \
+	  $(LINUX_FIXTURES)/musl_perm.elf tools/musl_perm.c
 	$(MUSL_CC) $(MUSL_ARCH_FLAGS) -shared -fPIC -Wl,-soname,libfoo.so \
 	  -o $(LINUX_FIXTURES)/libfoo.so tools/musl_foo.c
 	$(MUSL_CC) $(MUSL_ARCH_FLAGS) -O2 -s \
@@ -353,11 +367,12 @@ linux-fixtures:
 
 $(BUILD)/initrd-linux.bin: $(wildcard src/ramdisk/*) $(BUILD)/musl_hello.elf \
                            $(BUILD)/musl_pthread.elf $(BUILD)/musl_exec.elf \
-                           tools/mkinitrd.py
+                           $(BUILD)/musl_perm.elf tools/mkinitrd.py
 	$(PYTHON) tools/mkinitrd.py --dir src/ramdisk --out $@ \
 	  --extra musl_hello.elf=$(BUILD)/musl_hello.elf \
 	  --extra musl_pthread.elf=$(BUILD)/musl_pthread.elf \
-	  --extra musl_exec.elf=$(BUILD)/musl_exec.elf
+	  --extra musl_exec.elf=$(BUILD)/musl_exec.elf \
+	  --extra musl_perm.elf=$(BUILD)/musl_perm.elf
 
 $(BUILD)/finte-linux.img: $(BUILD)/boot.bin $(BUILD)/stage2.bin \
                           $(BUILD)/kernel64.bin $(BUILD)/initrd-linux.bin \

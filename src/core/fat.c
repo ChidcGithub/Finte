@@ -777,7 +777,10 @@ static int fat_stat(void *ctx, const char *rel, fdfs_stat_t *out)
     }
     out->size = (e.attr & FAT_ATTR_DIR) ? 0 : e.size;
     out->mode = (e.attr & FAT_ATTR_DIR) ? FDISK_MODE_DIR : FDISK_MODE_FILE;
-    out->reserved = 0;
+    out->perm = (e.attr & FAT_ATTR_DIR) ? 0755u : 0644u;
+    out->uid = 0;
+    out->gid = 0;
+    out->mtime = 0;
     return 0;
 }
 
@@ -793,7 +796,10 @@ static int fat_ls_cb2(void *ctx, const char *name, uint32_t size,
     fdfs_stat_t st;
     st.size = (attr & FAT_ATTR_DIR) ? 0 : size;
     st.mode = (attr & FAT_ATTR_DIR) ? FDISK_MODE_DIR : FDISK_MODE_FILE;
-    st.reserved = 0;
+    st.perm = (attr & FAT_ATTR_DIR) ? 0755u : 0644u;
+    st.uid = 0;
+    st.gid = 0;
+    st.mtime = 0;
     l->cb(l->cbctx, name, &st);
     return 0;
 }

@@ -41,6 +41,10 @@ check "ext4 nested read" grep -q "nested ext4 file" \
     <("$FINTE" disk "$IMG" cat hd0p2 docs/readme.txt)
 check "ntfs hello" grep -q "hello from ntfs" \
     <("$FINTE" disk "$IMG" cat hd0p3 hello.txt)
+check "lfc1 metadata" grep -q "mode=0644 uid=0 gid=0 mtime=0" \
+    <("$FINTE" disk "$IMG" stat hd0p1 hello.txt)
+check "ext4 metadata" grep -q "mode=0777 uid=.* gid=.* mtime=" \
+    <("$FINTE" disk "$IMG" stat hd0p2 hello.txt)
 
 check "lfc1 info" grep -q "fstype=lfc1" \
     <("$FINTE" disk "$IMG" info hd0p1)

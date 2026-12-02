@@ -12,6 +12,7 @@
 
 #define LX_EFAULT   14
 #define LX_EINVAL   22
+#define LX_EACCES   13
 #define LX_ENOMEM   12
 #define LX_EBADF     9
 #define LX_EPERM     1
@@ -147,6 +148,8 @@ static int lx_copy_path(fflow_t *f, char *dst, size_t cap, uint64_t uva)
     return -LX_ERANGE;
 }
 
+static int lx_perm_check(fproc_t *p, const fdfs_stat_t *st, uint32_t access);
+
 static int64_t lx_openat(fflow_t *f, fproc_t *p, uint64_t dirfd,
                          uint64_t path_uva, uint64_t flags)
 {
@@ -174,6 +177,22 @@ static int64_t lx_openat(fflow_t *f, fproc_t *p, uint64_t dirfd,
     } else {
         finte_strlcpy(full, path, sizeof(full));
     }
+    fdfs_stat_t info;
+    if (finte_proc_path_stat(p, full, &info) == 0) {
+        if (info.mode == FDISK_MODE_DIR) {
+            return lx_err(LX_EISDIR);
+        }
+        uint32_t access = (uint32_t)flags & 3u;
+        if (flags & LX_O_TRUNC) {
+            access = 1; /* requires write permission */
+        }
+        rc = lx_perm_check(p, &info, access);
+        if (rc != 0) {
+            return rc;
+        }
+    } else if (!(flags & LX_O_CREAT)) {
+        return lx_err(LX_ENOENT);
+    }
     uint32_t fflags = 0;
     if ((flags & 3u) != 0) {
         fflags |= FPROC_OPEN_WRITE;
@@ -191,28 +210,63 @@ static int64_t lx_openat(fflow_t *f, fproc_t *p, uint64_t dirfd,
     return fd;
 }
 
-static void lx_fill_stat(lx_stat_t *st, uint64_t size, uint32_t mode)
+static void lx_fill_stat(lx_stat_t *st, uint64_t size, uint32_t type,
+                         uint32_t perm, uint32_t uid, uint32_t gid,
+                         uint64_t mtime)
 {
     finte_memset(st, 0, sizeof(*st));
     st->dev = 1;
     st->ino = 1;
     st->nlink = 1;
-    st->mode = mode;
+    st->mode = type | (perm & 07777u);
+    st->uid = uid;
+    st->gid = gid;
     st->size = size;
     st->blksize = 4096;
     st->blocks = (size + 511u) / 512u;
+    st->atime_sec = (int64_t)mtime;
+    st->mtime_sec = (int64_t)mtime;
+    st->ctime_sec = (int64_t)mtime;
+}
+
+static int lx_perm_check(fproc_t *p, const fdfs_stat_t *st, uint32_t access)
+{
+    if (!p || !st) {
+        return -LX_EINVAL;
+    }
+    if (p->uid == 0) {
+        return 0; /* root bypasses the permission bits */
+    }
+    uint32_t need = 0;
+    if ((access & 3u) == 0 || (access & 3u) == 2) {
+        need |= 4; /* read */
+    }
+    if ((access & 3u) == 1 || (access & 3u) == 2) {
+        need |= 2; /* write */
+    }
+    uint32_t perm = st->perm ? st->perm : 0644u;
+    uint32_t bits;
+    if (p->uid == st->uid) {
+        bits = (perm >> 6) & 7u;
+    } else if (p->gid == st->gid) {
+        bits = (perm >> 3) & 7u;
+    } else {
+        bits = perm & 7u;
+    }
+    return (bits & need) == need ? 0 : -LX_EACCES;
 }
 
 static int64_t lx_stat_fd(fflow_t *f, fproc_t *p, uint64_t fd, uint64_t uva)
 {
-    uint64_t size = 0;
-    if (!p || finte_proc_fd_size(p, (int)fd, &size) != 0) {
+    fdfs_stat_t info;
+    if (!p || finte_proc_fd_stat(p, (int)fd, &info) != 0) {
         return lx_err(LX_EBADF);
     }
     lx_stat_t st;
-    uint32_t mode = fd <= 2 ? (LX_S_IFCHR | 0620u)
-                            : (LX_S_IFREG | 0444u);
-    lx_fill_stat(&st, size, mode);
+    uint32_t type = fd <= 2 ? LX_S_IFCHR : LX_S_IFREG;
+    uint32_t perm = fd <= 2 ? 0620u : info.perm;
+    lx_fill_stat(&st, info.size, type, perm, info.uid, info.gid,
+                 info.mtime);
     if (lx_copy_out(f, uva, &st, sizeof(st)) != 0) {
         return lx_err(LX_EFAULT);
     }
@@ -234,17 +288,15 @@ static int64_t lx_stat_path(fflow_t *f, fproc_t *p, uint64_t path_uva,
     } else {
         finte_strlcpy(full, path, sizeof(full));
     }
-    uint64_t size = 0;
-    uint32_t mode = 0;
-    if (finte_proc_path_stat(p, full, &size, &mode) != 0) {
+    fdfs_stat_t info;
+    if (finte_proc_path_stat(p, full, &info) != 0) {
         return lx_err(LX_ENOENT);
     }
     lx_stat_t st;
-    if (mode == FDISK_MODE_DIR) {
-        lx_fill_stat(&st, 0, LX_S_IFDIR | 0555u);
-    } else {
-        lx_fill_stat(&st, size, LX_S_IFREG | 0444u);
-    }
+    uint32_t type = info.mode == FDISK_MODE_DIR ? LX_S_IFDIR : LX_S_IFREG;
+    uint32_t perm = info.perm ? info.perm
+                              : (type == LX_S_IFDIR ? 0755u : 0644u);
+    lx_fill_stat(&st, info.size, type, perm, info.uid, info.gid, info.mtime);
     if (lx_copy_out(f, st_uva, &st, sizeof(st)) != 0) {
         return lx_err(LX_EFAULT);
     }
@@ -647,15 +699,25 @@ static int64_t lx_access(fflow_t *f, fproc_t *p, const uint64_t args[6])
     } else {
         finte_strlcpy(full, path, sizeof(full));
     }
-    uint64_t size = 0;
-    uint32_t mode = 0;
-    if (finte_proc_path_stat(p, full, &size, &mode) != 0) {
+    fdfs_stat_t info;
+    if (finte_proc_path_stat(p, full, &info) != 0) {
         return lx_err(LX_ENOENT);
     }
-    if (args[1] & 2u) { /* W_OK: the exported tree is read-only */
-        return lx_err(30); /* EROFS */
+    uint32_t need = (uint32_t)args[1] & 7u;
+    if (need == 0 || p->uid == 0) {
+        return 0;
     }
-    return 0;
+    uint32_t perm = info.perm ? info.perm
+                              : (info.mode == FDISK_MODE_DIR ? 0755u : 0644u);
+    uint32_t bits;
+    if (p->uid == info.uid) {
+        bits = (perm >> 6) & 7u;
+    } else if (p->gid == info.gid) {
+        bits = (perm >> 3) & 7u;
+    } else {
+        bits = perm & 7u;
+    }
+    return (bits & need) == need ? 0 : lx_err(LX_EACCES);
 }
 
 uint64_t finte_linux_proc_syscall(fproc_t *p, uint64_t nr,
@@ -715,8 +777,21 @@ uint64_t finte_linux_proc_syscall(fproc_t *p, uint64_t nr,
         return 0;
     case FINTE_NR_getuid:
     case FINTE_NR_geteuid:
+        return p->uid;
     case FINTE_NR_getgid:
     case FINTE_NR_getegid:
+        return p->gid;
+    case FINTE_NR_setuid:
+        if (p->uid != 0 && p->uid != (uint32_t)args[0]) {
+            return (uint64_t)lx_err(LX_EPERM);
+        }
+        p->uid = (uint32_t)args[0];
+        return 0;
+    case FINTE_NR_setgid:
+        if (p->uid != 0 && p->gid != (uint32_t)args[0]) {
+            return (uint64_t)lx_err(LX_EPERM);
+        }
+        p->gid = (uint32_t)args[0];
         return 0;
     case FINTE_NR_arch_prctl:
         return (uint64_t)lx_arch_prctl(f, p, args);

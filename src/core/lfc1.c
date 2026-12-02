@@ -14,7 +14,7 @@
 #include "fs_internal.h"
 
 #define LFC1_MAGIC 0x3143464Cu
-#define LFC1_VERSION 4
+#define LFC1_VERSION 5
 #define LFC1_DIR_MAGIC 0x3144524Cu
 #define LFC1_DIR_MAX (64u * 1024u)
 #define LFC1_NAME_MAX 255u
@@ -84,7 +84,22 @@ typedef struct __attribute__((packed)) lfc1_de {
     uint8_t flags;
     uint8_t name_len;
     uint16_t reserved;
+    uint16_t mode;       /* POSIX permission bits, v5+ */
+    uint16_t reserved2;
+    uint32_t uid;
+    uint32_t gid;
+    uint32_t mtime;
 } lfc1_de_t;
+
+/* v1-v4 directory entry, kept for read compatibility. */
+typedef struct __attribute__((packed)) lfc1_de_v4 {
+    uint32_t name_off;
+    uint32_t start;
+    uint32_t size;
+    uint8_t flags;
+    uint8_t name_len;
+    uint16_t reserved;
+} lfc1_de_v4_t;
 
 typedef struct lfc1_node {
     uint8_t used;
@@ -94,6 +109,10 @@ typedef struct lfc1_node {
     uint32_t size;
     uint32_t start;
     uint32_t blob_size;
+    uint16_t mode;
+    uint32_t uid;
+    uint32_t gid;
+    uint32_t mtime;
     char name[LFC1_NAME_MAX + 1];
     uint8_t *data;
     struct lfc1_node *parent;
@@ -105,6 +124,12 @@ typedef struct lfc1_gap {
     uint32_t start;
     uint32_t end;
 } lfc1_gap_t;
+
+static uint32_t lfc1_now(void)
+{
+    /* No RTC is exposed yet; use a stable Unix-shaped epoch plus uptime. */
+    return 1700000000u + (uint32_t)(hal_now_ns() / 1000000000ull);
+}
 
 #define LFC1_MAX_GAPS (LFC1_MAX_NODES + 1)
 
@@ -271,6 +296,8 @@ static lfc1_node_t *node_alloc(lfc1_ctx_t *c, const char *name, int is_dir)
         finte_memset(n, 0, sizeof(*n));
         n->used = 1;
         n->is_dir = (uint8_t)is_dir;
+        n->mode = is_dir ? 0755u : 0644u;
+        n->mtime = lfc1_now();
         finte_memcpy(n->name, name, len + 1);
         c->node_count++;
         return n;
@@ -300,69 +327,103 @@ static int load_dir(lfc1_ctx_t *c, lfc1_node_t *dir, uint32_t start,
         return FINTE_ERR_IO;
     }
     const lfc1_dhdr_t *h = (const lfc1_dhdr_t *)buf;
-    if (h->magic != LFC1_DIR_MAGIC || h->count > LFC1_DIR_MAX / 16u) {
+    uint32_t esize = c->sb.version >= 5 ? (uint32_t)sizeof(lfc1_de_t)
+                                       : (uint32_t)sizeof(lfc1_de_v4_t);
+    if (h->magic != LFC1_DIR_MAGIC || esize == 0 ||
+        h->count > LFC1_DIR_MAX / esize) {
         hal_pages_free(buf, (size + 4095u) & ~4095u);
         return FINTE_ERR_IO;
     }
     uint64_t entries_end = sizeof(lfc1_dhdr_t) +
-                           (uint64_t)h->count * sizeof(lfc1_de_t);
+                           (uint64_t)h->count * esize;
     if (entries_end > size || h->names_off < entries_end ||
         h->names_off > size) {
         hal_pages_free(buf, (size + 4095u) & ~4095u);
         return FINTE_ERR_IO;
     }
     for (uint32_t i = 0; i < h->count; i++) {
-        const lfc1_de_t *e = (const lfc1_de_t *)(buf + sizeof(*h) +
-                                                 (uint64_t)i * sizeof(*e));
-        if (e->name_len == 0 ||
-            (uint64_t)h->names_off + e->name_off + e->name_len > size) {
+        const uint8_t *ep = buf + sizeof(*h) + (uint64_t)i * esize;
+        uint32_t name_off;
+        uint32_t fstart;
+        uint32_t fsize;
+        uint8_t flags;
+        uint8_t name_len;
+        uint16_t mode = 0;
+        uint32_t uid = 0;
+        uint32_t gid = 0;
+        uint32_t mtime = 0;
+        if (c->sb.version >= 5) {
+            const lfc1_de_t *e = (const lfc1_de_t *)ep;
+            name_off = e->name_off;
+            fstart = e->start;
+            fsize = e->size;
+            flags = e->flags;
+            name_len = e->name_len;
+            mode = e->mode;
+            uid = e->uid;
+            gid = e->gid;
+            mtime = e->mtime;
+        } else {
+            const lfc1_de_v4_t *e = (const lfc1_de_v4_t *)ep;
+            name_off = e->name_off;
+            fstart = e->start;
+            fsize = e->size;
+            flags = e->flags;
+            name_len = e->name_len;
+        }
+        if (name_len == 0 ||
+            (uint64_t)h->names_off + name_off + name_len > size) {
             hal_pages_free(buf, (size + 4095u) & ~4095u);
             return FINTE_ERR_IO;
         }
         char name[LFC1_NAME_MAX + 1];
-        finte_memcpy(name, buf + h->names_off + e->name_off, e->name_len);
-        name[e->name_len] = 0;
+        finte_memcpy(name, buf + h->names_off + name_off, name_len);
+        name[name_len] = 0;
         if (node_child(dir, name)) {
             hal_pages_free(buf, (size + 4095u) & ~4095u);
             return FINTE_ERR_IO;
         }
-        lfc1_node_t *n = node_alloc(c, name, (e->flags & LFC1_ENTRY_DIR) != 0);
+        lfc1_node_t *n = node_alloc(c, name, (flags & LFC1_ENTRY_DIR) != 0);
         if (!n) {
             hal_pages_free(buf, (size + 4095u) & ~4095u);
             return FINTE_ERR_NOMEM;
         }
         node_attach(dir, n);
-        n->size = e->size;
-        n->start = e->start;
-        if ((uint64_t)e->start * 512u + e->size >
+        n->size = fsize;
+        n->start = fstart;
+        n->mode = mode;
+        n->uid = uid;
+        n->gid = gid;
+        n->mtime = mtime;
+        if ((uint64_t)fstart * 512u + fsize >
             (uint64_t)c->sb.total_sectors * 512u) {
             hal_pages_free(buf, (size + 4095u) & ~4095u);
             return FINTE_ERR_IO;
         }
         if (n->is_dir) {
-            int rc = load_dir(c, n, e->start, e->size, depth + 1);
+            int rc = load_dir(c, n, fstart, fsize, depth + 1);
             if (rc != 0) {
                 hal_pages_free(buf, (size + 4095u) & ~4095u);
                 return rc;
             }
-        } else if (e->size) {
-            if (e->size > c->max_data ||
-                c->data_bytes + e->size > LFC1_MAX_DATA) {
+        } else if (fsize) {
+            if (fsize > c->max_data ||
+                c->data_bytes + fsize > LFC1_MAX_DATA) {
                 hal_pages_free(buf, (size + 4095u) & ~4095u);
                 return FINTE_ERR_NOMEM;
             }
-            uint32_t alloc = (e->size + 4095u) & ~4095u;
+            uint32_t alloc = (fsize + 4095u) & ~4095u;
             n->data = (uint8_t *)hal_pages_alloc(alloc);
             if (!n->data) {
                 hal_pages_free(buf, (size + 4095u) & ~4095u);
                 return FINTE_ERR_NOMEM;
             }
-            if (fdfs_read_bytes(c->fs, (uint64_t)e->start * 512u,
-                                n->data, e->size) != 0) {
+            if (fdfs_read_bytes(c->fs, (uint64_t)fstart * 512u,
+                                n->data, fsize) != 0) {
                 hal_pages_free(buf, (size + 4095u) & ~4095u);
                 return FINTE_ERR_IO;
             }
-            c->data_bytes += e->size;
+            c->data_bytes += fsize;
         }
     }
     hal_pages_free(buf, (size + 4095u) & ~4095u);
@@ -457,7 +518,7 @@ static uint32_t blob_size(const lfc1_node_t *dir)
         count++;
         names += (uint32_t)finte_strlen(n->name);
     }
-    return 16u + count * 16u + names;
+    return 16u + count * (uint32_t)sizeof(lfc1_de_t) + names;
 }
 
 static void compute_blob_sizes(lfc1_node_t *n)
@@ -510,7 +571,7 @@ static int build_blob(lfc1_ctx_t *c, lfc1_node_t *dir, uint8_t *buf,
         return FINTE_ERR_LIMIT;
     }
     sort_children(dir, c->sort_buf, count);
-    uint32_t names_off = 16u + count * 16u;
+    uint32_t names_off = 16u + count * (uint32_t)sizeof(lfc1_de_t);
     uint32_t names = 0;
     for (uint32_t i = 0; i < count; i++) {
         names += (uint32_t)finte_strlen(c->sort_buf[i]->name);
@@ -527,7 +588,8 @@ static int build_blob(lfc1_ctx_t *c, lfc1_node_t *dir, uint8_t *buf,
     uint32_t name_at = 0;
     for (uint32_t i = 0; i < count; i++) {
         lfc1_node_t *n = c->sort_buf[i];
-        lfc1_de_t *e = (lfc1_de_t *)(buf + 16u + i * 16u);
+        lfc1_de_t *e = (lfc1_de_t *)(buf + 16u +
+                                     i * sizeof(lfc1_de_t));
         size_t nl = finte_strlen(n->name);
         e->name_off = name_at;
         e->start = n->start;
@@ -535,6 +597,12 @@ static int build_blob(lfc1_ctx_t *c, lfc1_node_t *dir, uint8_t *buf,
         e->flags = n->is_dir ? LFC1_ENTRY_DIR : 0;
         e->name_len = (uint8_t)nl;
         e->reserved = 0;
+        e->mode = n->is_dir ? (n->mode ? n->mode : 0755u)
+                            : (n->mode ? n->mode : 0644u);
+        e->reserved2 = 0;
+        e->uid = n->uid;
+        e->gid = n->gid;
+        e->mtime = n->mtime;
         finte_memcpy(buf + names_off + name_at, n->name, nl);
         name_at += (uint32_t)nl;
     }
@@ -816,7 +884,8 @@ static int lfc1_journal_valid(const uint8_t *rec, uint32_t *seq,
     }
     const lfc1_sb_t *s = (const lfc1_sb_t *)(const void *)j->sb;
     if (s->magic != LFC1_MAGIC ||
-        (s->version != 1 && s->version != 2 && s->version != 3 && s->version != 4)) {
+        (s->version != 1 && s->version != 2 && s->version != 3 &&
+         s->version != 4 && s->version != 5)) {
         return -1;
     }
     if (s->flags & 1u) {
@@ -1085,7 +1154,8 @@ static int lfc1_mount(fdfs_t *fs)
     }
     const lfc1_sb_t *s = (const lfc1_sb_t *)sbraw;
     if (s->magic != LFC1_MAGIC ||
-        (s->version != 1 && s->version != 2 && s->version != 3 && s->version != 4)) {
+        (s->version != 1 && s->version != 2 && s->version != 3 &&
+         s->version != 4 && s->version != 5)) {
         return FINTE_ERR_TYPE;
     }
     if (s->version >= 2 && s->journal_start != 0) {
@@ -1152,6 +1222,10 @@ static int lfc1_mount(fdfs_t *fs)
         hal_pages_free(c, sizeof(*c));
         return rc;
     }
+    if (c->writable && c->sb.version < LFC1_VERSION) {
+        c->sb.version = LFC1_VERSION;
+        c->dirty = 1;
+    }
     uint32_t end = 0;
     build_gaps(c, c->sb.data_start, data_limit(c), c->gaps,
                &c->gap_count, &end);
@@ -1190,7 +1264,10 @@ static int lfc1_stat(void *ctx, const char *rel, fdfs_stat_t *out)
     }
     out->size = n->size;
     out->mode = n->is_dir ? FDISK_MODE_DIR : FDISK_MODE_FILE;
-    out->reserved = 0;
+    out->perm = n->mode ? n->mode : (n->is_dir ? 0755u : 0644u);
+    out->uid = n->uid;
+    out->gid = n->gid;
+    out->mtime = n->mtime;
     return 0;
 }
 
@@ -1209,7 +1286,10 @@ static int lfc1_ls(void *ctx, const char *rel, fdfs_dir_cb cb, void *cbctx)
         fdfs_stat_t st;
         st.size = ch->size;
         st.mode = ch->is_dir ? FDISK_MODE_DIR : FDISK_MODE_FILE;
-        st.reserved = 0;
+        st.perm = ch->mode ? ch->mode : (ch->is_dir ? 0755u : 0644u);
+        st.uid = ch->uid;
+        st.gid = ch->gid;
+        st.mtime = ch->mtime;
         cb(cbctx, ch->name, &st);
     }
     return 0;
@@ -1406,6 +1486,7 @@ static int64_t lfc1_write(void *ctx, const char *rel, uint64_t off,
     node_free_data(c, n);
     n->data = nb;
     n->size = new_size;
+    n->mtime = lfc1_now();
     n->dirty = 1;
     c->data_bytes += new_size;
     c->dirty = 1;
@@ -1431,6 +1512,7 @@ static int lfc1_truncate(void *ctx, const char *rel, uint64_t size)
     }
     if (size == 0) {
         node_free_data(c, n);
+        n->mtime = lfc1_now();
         n->dirty = 1;
         c->dirty = 1;
         return 0;
@@ -1452,6 +1534,7 @@ static int lfc1_truncate(void *ctx, const char *rel, uint64_t size)
     node_free_data(c, n);
     n->data = nb;
     n->size = (uint32_t)size;
+    n->mtime = lfc1_now();
     n->dirty = 1;
     c->data_bytes += (uint32_t)size;
     c->dirty = 1;

@@ -53,6 +53,8 @@ enum {
     FINTE_NR_gettimeofday = 96,
     FINTE_NR_getuid = 102,
     FINTE_NR_getgid = 104,
+    FINTE_NR_setuid = 105,
+    FINTE_NR_setgid = 106,
     FINTE_NR_geteuid = 107,
     FINTE_NR_getegid = 108,
     FINTE_NR_getppid = 110,

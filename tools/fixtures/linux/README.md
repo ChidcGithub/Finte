@@ -11,6 +11,8 @@ musl-gcc -march=x86-64 -mtune=generic -mno-avx -mno-avx2 \
 musl-gcc -march=x86-64 -mtune=generic -mno-avx -mno-avx2 \
   -static-pie -Os -s -o musl_exec.elf ../../../tools/musl_exec.c
 musl-gcc -march=x86-64 -mtune=generic -mno-avx -mno-avx2 \
+  -static-pie -Os -s -o musl_perm.elf ../../../tools/musl_perm.c
+musl-gcc -march=x86-64 -mtune=generic -mno-avx -mno-avx2 \
   -O2 -s -o dyn_hello.elf ../../../tools/musl_hello.c
 musl-gcc -march=x86-64 -mtune=generic -mno-avx -mno-avx2 \
   -shared -fPIC -Wl,-soname,libfoo.so -o libfoo.so ../../../tools/musl_foo.c
@@ -25,6 +27,13 @@ musl-gcc -march=x86-64 -mtune=generic -mno-avx -mno-avx2 \
 (`.../x86_64-linux-musl/libc.so`); `build/linux-root.img` puts it at
 `lib/ld-musl-x86_64.so.1`, `libfoo.so` at `lib/libfoo.so`, and the dynamic
 programs at `/dyn_hello` and `/dyn_shared`.
+
+`musl_perm.elf` is the static permission fixture. The same lfc1 image carries
+`root-owned.txt` (uid 0, mode 0644, mtime 1700000000) and `user-owned.txt`
+(uid/gid 1000, mode 0664, mtime 1700000001); `.lfc1-meta.json` supplies that
+metadata. The test starts as root, drops to uid/gid 1000, and checks that a
+write to the root-owned file fails with `EACCES` while the user-owned write
+succeeds and advances its mtime.
 
 The sources are unmodified ordinary C using musl's stdio, pthreads, TLS,
 `malloc`, `open`/`read`/`fstat`/`mmap`, `execve`, `clock_gettime` and

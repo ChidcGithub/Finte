@@ -43,7 +43,10 @@ typedef struct fdisk_dev {
 typedef struct fdfs_stat {
     uint64_t size;
     uint32_t mode;           /* FDISK_MODE_DIR or FDISK_MODE_FILE */
-    uint32_t reserved;
+    uint32_t perm;           /* POSIX permission bits, e.g. 0644 */
+    uint32_t uid;
+    uint32_t gid;
+    uint64_t mtime;          /* Unix seconds */
 } fdfs_stat_t;
 
 typedef struct fdfs_info {

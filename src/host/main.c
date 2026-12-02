@@ -430,9 +430,12 @@ static int cmd_disk(int argc, char **argv)
             printf("stat: %s (%d)\n", finte_disk_error(rc), rc);
             return 1;
         }
-        printf("%s: %s, %llu bytes\n", rel,
+        printf("%s: %s, %llu bytes, mode=0%o uid=%u gid=%u mtime=%llu\n",
+               rel,
                st.mode == FDISK_MODE_DIR ? "directory" : "file",
-               (unsigned long long)st.size);
+               (unsigned long long)st.size, (unsigned)st.perm,
+               (unsigned)st.uid, (unsigned)st.gid,
+               (unsigned long long)st.mtime);
         return 0;
     }
     if (strcmp(op, "info") == 0) {

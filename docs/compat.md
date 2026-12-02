@@ -49,6 +49,11 @@ The shell runs it with `linux <file>`:
   anonymous `mmap` uses the per-process ASLR mapping area; file-backed
   `mmap` stores the file offset and demand-loads pages through the fd;
   `mprotect`/`munmap` update the map metadata.
+- **Credentials and permissions**: each `fproc` has uid/gid; `getuid`/`getgid`
+  and `setuid`/`setgid` are supported. `openat` checks the target's mode
+  against owner/group/other read/write bits; root bypasses the bits. lfc1 v5
+  and ext4 stat expose mode/uid/gid/mtime, and writes refresh mtime. The
+  native shell is still single-user, with no ACLs or setuid execution.
 - **execve**: replaces the current ELF image (static or `PT_INTERP`) in
   place, transfers the address-space reference, resets TLS/signals/CLOEXEC
   fds and returns through the syscall frame at the new entry with a new
@@ -75,10 +80,13 @@ command. The static fixtures are built from `tools/musl_hello.c`,
 hello source linked dynamically against the bundled `libc.so` (also used as
 `/lib/ld-musl-x86_64.so.1` on the disk). `dyn_shared.elf` links
 `tools/musl_foo.c` as `libfoo.so` to exercise the interpreter's own shared
-library loader. `make linux-fixtures` regenerates the static/dynamic test
-programs with a baseline `-march=x86-64 -mno-avx` toolchain. Expected evidence:
+library loader. The permission fixture drops to uid 1000 and checks a
+root-owned write, a user-owned write and mtime update. `make linux-fixtures`
+regenerates the static/dynamic test programs with a baseline
+`-march=x86-64 -mno-avx` toolchain. Expected evidence:
 `hello from musl ...`, `arg0=exec-child arg1=extra`, `arg0=dyn_hello`,
-`shared=42`, `pthread value=42 ret=42`, and five `linux: OK` lines.
+`shared=42`, `perm ... root_denied=1 user_write=1 user_mtime=...`,
+`pthread value=42 ret=42`, and six `linux: OK` lines.
 
 ## Enabling the persona
 
@@ -206,6 +214,9 @@ The core's `fret_t` status/value split is preserved underneath; the persona flat
   can be opened with `O_CREAT`/`O_TRUNC`/write flags. There is no Linux
   `mkdir`, `unlink` or `rename` syscall, and sockets/most `ioctl` requests
   still return `ENOSYS`.
+- **No full multi-user security.** Mode/uid/gid/mtime and read/write checks
+  exist, but there are no ACLs, `chown`/`chmod`, setuid execution, user
+  namespaces or a login/session model.
 - **Read-only capability-persona RAMFS.** The old translator keeps its flat,
   read-only RAMFS. Disk lfc1/ext4/FAT files are writable through native verbs
   and the shell, and read-only through the new Linux file calls.

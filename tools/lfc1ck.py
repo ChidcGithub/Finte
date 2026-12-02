@@ -25,7 +25,7 @@ def fnv1a(buf):
     return h
 
 
-def parse_dir(img, start, size, depth, ranges, errors):
+def parse_dir(img, start, size, depth, ranges, errors, version):
     if depth > 24:
         errors.append("directory nesting too deep")
         return None
@@ -42,7 +42,8 @@ def parse_dir(img, start, size, depth, ranges, errors):
         return None
     count = rd32(blob, 4)
     names_off = rd32(blob, 8)
-    entries_end = 16 + count * 16
+    esize = 32 if version >= 5 else 16
+    entries_end = 16 + count * esize
     if entries_end > size or names_off < entries_end or names_off > size:
         errors.append(f"bad directory header at sector {start}")
         return None
@@ -51,9 +52,17 @@ def parse_dir(img, start, size, depth, ranges, errors):
     children = []
     names = []
     for i in range(count):
-        name_off, fstart, fsize = struct.unpack_from("<III", blob, 16 + i * 16)
-        flags = blob[16 + i * 16 + 12]
-        nlen = blob[16 + i * 16 + 13]
+        eoff = 16 + i * esize
+        name_off, fstart, fsize = struct.unpack_from("<III", blob, eoff)
+        flags = blob[eoff + 12]
+        nlen = blob[eoff + 13]
+        mode = 0
+        uid = 0
+        gid = 0
+        mtime = 0
+        if version >= 5:
+            mode = struct.unpack_from("<H", blob, eoff + 16)[0]
+            uid, gid, mtime = struct.unpack_from("<III", blob, eoff + 20)
         if nlen == 0 or names_off + name_off + nlen > size:
             errors.append(f"bad name in directory at sector {start}")
             return None
@@ -61,20 +70,25 @@ def parse_dir(img, start, size, depth, ranges, errors):
             "utf-8", "replace")
         names.append(name)
         is_dir = bool(flags & 1)
+        if mode == 0:
+            mode = 0o755 if is_dir else 0o644
         if fsize and fstart + (fsize + SECTOR - 1) // SECTOR > len(img) // SECTOR:
             errors.append(f"extent outside image: {name}")
         if is_dir:
-            child = parse_dir(img, fstart, fsize, depth + 1, ranges, errors)
+            child = parse_dir(img, fstart, fsize, depth + 1, ranges, errors,
+                              version)
             if child is None:
                 return None
-            ent = mklfc1.Entry(name.encode(), True, child.size, child=child)
+            ent = mklfc1.Entry(name.encode(), True, child.size, child=child,
+                               mode=mode, uid=uid, gid=gid, mtime=mtime)
         else:
             if fsize:
                 fsectors = (fsize + SECTOR - 1) // SECTOR
                 ranges.append((fstart, fstart + ((fsectors + 7) // 8) * 8,
                                name))
             data = bytes(img[fstart * SECTOR:fstart * SECTOR + fsize])
-            ent = mklfc1.Entry(name.encode(), False, fsize, data=data)
+            ent = mklfc1.Entry(name.encode(), False, fsize, data=data,
+                               mode=mode, uid=uid, gid=gid, mtime=mtime)
         children.append(ent)
     if names != sorted(names):
         errors.append(f"directory not sorted at sector {start}")
@@ -110,7 +124,7 @@ def main():
         print("lfc1ck: bad magic")
         return 1
     version, flags = struct.unpack_from("<HH", sb, 4)
-    if version not in (1, 2, 3, 4):
+    if version not in (1, 2, 3, 4, 5):
         errors.append(f"unsupported version {version}")
     if flags & 1 and fnv1a(sb[:508]) != rd32(sb, 508):
         errors.append("bad superblock checksum")
@@ -143,7 +157,7 @@ def main():
         if max_data > payload:
             errors.append("lfc1 extent limit exceeds the journal")
     ranges = []
-    root = parse_dir(img, root_start, root_size, 0, ranges, errors)
+    root = parse_dir(img, root_start, root_size, 0, ranges, errors, version)
     if root is not None:
         used_end = max((b for _, b, _ in ranges), default=0)
         largest = mklfc1.largest_file(root)

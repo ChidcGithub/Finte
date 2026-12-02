@@ -2,6 +2,17 @@
 
 Short notes only. GitHub releases carry the per-commit changes.
 
+## 2026-12-02 — filesystem permissions and timestamps
+- lfc1 v5 directory entries carry POSIX mode, uid, gid and mtime. The builder
+  reads a `.lfc1-meta.json` manifest; writable v4 images upgrade on mount.
+  Writes/truncates refresh mtime.
+- ext4 inode mode/uid/gid/mtime are loaded, exposed through stat, and refreshed
+  by writes/truncates.
+- The Linux persona has per-process uid/gid, `setuid`/`setgid`, permission
+  checks in `openat`, metadata in `stat`/`fstat`, and a `musl_perm` QEMU test
+  that drops to uid 1000 and proves a root-owned write is denied while a
+  user-owned write and mtime update succeed.
+
 ## 2026-12-02 — static Linux userspace
 - Added a ring-3 Linux static ELF path (`linux_user.c`): ET_DYN static-pie and
   in-window ET_EXEC loading, a Linux initial stack/auxv, the `syscall`

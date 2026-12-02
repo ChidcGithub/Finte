@@ -167,7 +167,7 @@ Reads:
 
 - superblock, feature checks, 64-bit block numbers;
 - group descriptors, including 64-byte descriptors with `bg_inode_table_hi`;
-- inode table and inode fields used for size/mode/extents;
+- inode table and inode fields used for size/mode/uid/gid/mtime/extents;
 - extent trees of any depth, unwritten extents, sparse holes;
 - direct and single-indirect block maps as a fallback for ext2/3-style inodes;
 - linear directory entries in every data block, including htree leaf blocks
@@ -176,6 +176,8 @@ Reads:
 Writes (extent volumes with a clean journal):
 
 - `create`, `write`, `truncate`, `unlink`, `rename` and `mkdir`;
+- inode mode/uid/gid/mtime are exposed through `stat`, and writes/truncates
+  refresh mtime;
 - inode and block allocation from the on-disk bitmaps, with group-descriptor
   and superblock free counts updated;
 - one contiguous run per allocation when possible, up to four inline extents
@@ -205,18 +207,23 @@ sequential read speed:
 - no inode table, allocation bitmap or indirect blocks; a reserved tail journal
   holds superblock commits and a data redo record;
 - one contiguous extent per file;
-- 16-byte directory entries sorted by name;
+- 32-byte directory entries sorted by name, carrying mode, uid, gid and mtime;
 - 4 KiB metadata alignment; 512-byte sector addressing;
 - FNV-1a checksums over the superblock, journal records and redo payload.
 
 Version 1 is read-only. Version 2 adds copy-on-write updates and a two-slot
 write-ahead journal for the superblock commit. Version 3 adds a data redo
 record. Version 4 adds incremental sync: only changed extents are rewritten,
-and a free-space list reuses extents released by earlier commits. `mklfc1.py`
-writes v4. Mounting loads the whole tree into RAM: at most **4096 nodes**,
-**64 MiB of file data**, **64 KiB per directory blob**, depth 24, and 255-byte
-names. v4 also caps a single file at the volume's recorded extent limit,
-roughly one third of the data area; the builder and `lfc1ck.py` enforce it.
+and a free-space list reuses extents released by earlier commits. Version 5
+adds POSIX mode, uid, gid and mtime to each directory entry; writable v4
+volumes are upgraded to v5 on mount and rewritten with v5 metadata.
+`mklfc1.py` writes v5. Mounting loads the whole tree into RAM: at most
+**4096 nodes**, **64 MiB of file data**, **64 KiB per directory blob**, depth
+24, and 255-byte names. v5 also caps a single file at the volume's recorded
+extent limit, roughly one third of the data area; the builder and `lfc1ck.py`
+enforce it. The source builder accepts a `.lfc1-meta.json` manifest mapping
+paths to `mode`, `uid`, `gid` and `mtime`; files default to `0644` and
+directories to `0755` with uid/gid 0.
 
 ### On-disk layout
 
@@ -232,7 +239,7 @@ Superblock (little-endian):
 | Offset | Size | Field |
 | --- | --- | --- |
 | 0x00 | 4 | magic `LFC1` |
-| 0x04 | 2 | version (1, 2, 3 or 4) |
+| 0x04 | 2 | version (1, 2, 3, 4 or 5) |
 | 0x06 | 2 | flags (bit 0 = checksum present) |
 | 0x08 | 4 | block size (4096) |
 | 0x0C | 4 | total 512-byte sectors |
@@ -242,7 +249,7 @@ Superblock (little-endian):
 | 0x1C | 32 | label, NUL padded |
 | 0x3C | 16 | UUID |
 | 0x4C | 8 | creation time (0 for reproducible images) |
-| 0x54 | 4 | highest live extent end (v4 high-water) |
+| 0x54 | 4 | highest live extent end (v4/v5 high-water) |
 | 0x58 | 4 | generation (incremented on each sync) |
 | 0x5C | 4 | free sectors in the data area |
 | 0x60 | 4 | journal start sector |

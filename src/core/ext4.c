@@ -48,15 +48,24 @@
 #define EXT4_EXT_DEPTH_MAX 4u
 #define EXT4_TIME 1700000000u
 
+static uint32_t ext4_now(void)
+{
+    /* No RTC is exposed yet; keep a Unix-shaped clock for stat/mtime. */
+    return EXT4_TIME + (uint32_t)(hal_now_ns() / 1000000000ull);
+}
+
 typedef struct ext4_inode {
     uint32_t ino;
     uint16_t mode;
     uint16_t links;
+    uint16_t uid;
+    uint16_t gid;
     uint32_t flags;
     uint32_t generation;
     uint16_t extra_isize;
     uint64_t size;
     uint32_t blocks;
+    uint32_t mtime;
     uint8_t block[60];
 } ext4_inode_t;
 
@@ -186,6 +195,9 @@ static int ext4_load_inode(ext4_ctx_t *c, uint32_t ino, ext4_inode_t *out)
     const uint8_t *p = c->inode;
     out->ino = ino;
     out->mode = rd16(p + 0);
+    out->uid = rd16(p + 2);
+    out->gid = rd16(p + 24);
+    out->mtime = rd32(p + 16);
     out->links = rd16(p + 26);
     out->flags = rd32(p + 32);
     out->generation = rd32(p + 100);
@@ -674,13 +686,14 @@ static void ext4_inode_init(ext4_ctx_t *c, uint8_t *raw, uint16_t mode,
                             uint16_t links, uint64_t size, uint32_t blocks)
 {
     finte_memset(raw, 0, c->inode_size);
+    uint32_t now = ext4_now();
     wr16(raw + 0, mode);
     wr16(raw + 0x1A, links);
-    wr32(raw + 0x08, EXT4_TIME);
-    wr32(raw + 0x0C, EXT4_TIME);
-    wr32(raw + 0x10, EXT4_TIME);
+    wr32(raw + 0x08, now);
+    wr32(raw + 0x0C, now);
+    wr32(raw + 0x10, now);
     if (c->inode_size >= 0x98) {
-        wr32(raw + 0x90, EXT4_TIME);
+        wr32(raw + 0x90, now);
     }
     wr32(raw + 4, (uint32_t)size);
     wr32(raw + 0x1C, blocks);
@@ -838,6 +851,10 @@ static int ext4_extent_free(ext4_ctx_t *c, const ext4_inode_t *inode)
 static void ext4_inode_apply(ext4_ctx_t *c, const ext4_inode_t *ino,
                              uint8_t *raw)
 {
+    wr16(raw + 0, ino->mode);
+    wr16(raw + 2, ino->uid);
+    wr16(raw + 24, ino->gid);
+    wr32(raw + 16, ino->mtime);
     wr16(raw + 0x1A, ino->links);
     wr32(raw + 4, (uint32_t)ino->size);
     if ((ino->mode & 0xF000) == 0x8000) {
@@ -1234,7 +1251,10 @@ static int ext4_dir_scan(ext4_ctx_t *c, const ext4_inode_t *dir,
                         st.size = child.size;
                         st.mode = (child.mode & 0xF000) == 0x4000
                                       ? FDISK_MODE_DIR : FDISK_MODE_FILE;
-                        st.reserved = 0;
+                        st.perm = child.mode & 07777u;
+                        st.uid = child.uid;
+                        st.gid = child.gid;
+                        st.mtime = child.mtime;
                         cb(cbctx, name, &st);
                     }
                 }
@@ -1458,7 +1478,10 @@ static int ext4_stat(void *ctx, const char *rel, fdfs_stat_t *out)
     out->size = ino.size;
     out->mode = (ino.mode & 0xF000) == 0x4000 ? FDISK_MODE_DIR
                                                 : FDISK_MODE_FILE;
-    out->reserved = 0;
+    out->perm = ino.mode & 07777u;
+    out->uid = ino.uid;
+    out->gid = ino.gid;
+    out->mtime = ino.mtime;
     return 0;
 }
 
@@ -1691,6 +1714,7 @@ static int ext4_create(void *ctx, const char *rel, int is_dir)
     child.ino = child_ino;
     child.mode = is_dir ? 0x41ED : 0x81A4;
     child.links = is_dir ? 2 : 1;
+    child.mtime = ext4_now();
     child.flags = EXT4_EXTENTS_FL;
     uint32_t child_block = 0;
     if (is_dir) {
@@ -1929,6 +1953,7 @@ static int64_t ext4_write(void *ctx, const char *rel, uint64_t off,
     if ((ino.mode & 0xF000) != 0x8000) {
         return FINTE_ERR_TYPE;
     }
+    ino.mtime = ext4_now();
     if (!(ino.flags & EXT4_EXTENTS_FL) || rd16(ino.block) != 0xF30A ||
         rd16(ino.block + 6) != 0) {
         return FINTE_ERR_LIMIT; /* extent trees are read-only */
@@ -2008,6 +2033,11 @@ static int64_t ext4_write(void *ctx, const char *rel, uint64_t off,
         if (new_size != ino.size) {
             ino.size = new_size;
             rc = ext4_inode_sync(c, &ino);
+            if (rc != 0) {
+                return rc;
+            }
+        } else {
+            rc = ext4_inode_sync(c, &ino); /* persist mtime */
             if (rc != 0) {
                 return rc;
             }
@@ -2092,6 +2122,7 @@ static int ext4_truncate(void *ctx, const char *rel, uint64_t size)
     if ((ino.mode & 0xF000) != 0x8000) {
         return FINTE_ERR_TYPE;
     }
+    ino.mtime = ext4_now();
     if (!(ino.flags & EXT4_EXTENTS_FL) || rd16(ino.block) != 0xF30A ||
         rd16(ino.block + 6) != 0) {
         return FINTE_ERR_LIMIT;
