@@ -10,11 +10,13 @@ PORT=${NET_PORT:-45678}
 LOG=build/net-server.log
 OUT=build/net-test.log
 IMG=build/finte.img
+FIFO=${TMPDIR:-/tmp}/finte-net-$$.in
 
-rm -f "$LOG" "$OUT"
+rm -f "$LOG" "$OUT" "$FIFO"
+mkfifo "$FIFO" || exit 1
 python3 tools/net_echo_server.py "$PORT" "$LOG" &
 SERVER=$!
-trap 'kill "$SERVER" 2>/dev/null || true' EXIT
+trap 'kill "$SERVER" 2>/dev/null || true; rm -f "$FIFO"' EXIT
 
 for _ in $(seq 1 50); do
     [ -f "$LOG" ] && break
@@ -29,11 +31,50 @@ if [ "$PORT" != "45678" ]; then
     echo "network test: the userland client uses port 45678"
     exit 1
 fi
-(sleep 4; echo "netuser"; sleep 10; echo "shutdown") |
-    timeout 40 "$QEMU" -m 256M \
-        -drive format=raw,file="$IMG",if=ide,index=0,media=disk \
-        -boot c -display none -serial stdio -monitor none -no-reboot \
-        -netdev user,id=n0 -device pcnet,netdev=n0 >"$OUT" 2>&1
+
+timeout 60 "$QEMU" -m 256M \
+    -drive format=raw,file="$IMG",if=ide,index=0,media=disk \
+    -boot c -display none -serial stdio -monitor none -no-reboot \
+    -netdev user,id=n0 -device pcnet,netdev=n0 < "$FIFO" >"$OUT" 2>&1 &
+QPID=$!
+exec 3<>"$FIFO"
+
+for _ in $(seq 1 300); do
+    if grep -q "finte>" "$OUT" 2>/dev/null; then
+        break
+    fi
+    if ! kill -0 "$QPID" 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+if ! grep -q "finte>" "$OUT" 2>/dev/null; then
+    echo "network test: shell prompt did not appear"
+    tail -20 "$OUT"
+    kill "$QPID" 2>/dev/null || true
+    exit 1
+fi
+
+printf 'netuser\n' >&3 || true
+for _ in $(seq 1 300); do
+    if grep -q "user net: OK" "$OUT" 2>/dev/null; then
+        break
+    fi
+    if ! kill -0 "$QPID" 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+printf 'shutdown\n' >&3 || true
+for _ in $(seq 1 100); do
+    if grep -q "power off" "$OUT" 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
+exec 3>&-
+kill "$QPID" 2>/dev/null || true
+wait "$QPID" 2>/dev/null || true
 
 if ! grep -q "user net: OK" "$OUT"; then
     echo "network test: userland client did not complete the TCP exchange"
