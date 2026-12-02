@@ -145,9 +145,11 @@ got=$(ntfscat "$P3" ntfs-dir/sub/deep.bin | sha256sum | cut -d' ' -f1)
 [ "$want" = "$got" ] || fail "nested file content mismatch after fsck"
 got=$(ntfscat "$P3" frag-c.bin | sha256sum | cut -d' ' -f1)
 [ "$want_frag" = "$got" ] || fail "fragmented file content mismatch"
-runs=$(ntfscluster -F frag-c.bin "$P3" |
-       grep -cE '^ +[0-9]+ +[0-9]+ +[0-9]+$')
-[ "$runs" -ge 2 ] || fail "fragmented file did not use multiple runs"
+if command -v ntfscluster >/dev/null 2>&1; then
+    runs=$(ntfscluster -F frag-c.bin "$P3" |
+           grep -cE '^ +[0-9]+ +[0-9]+ +[0-9]+$')
+    [ "$runs" -ge 2 ] || fail "fragmented file did not use multiple runs"
+fi
 
 if command -v ntfs-3g >/dev/null 2>&1 && [ -e /dev/fuse ]; then
     MNT=build/ntfs-write-mnt
