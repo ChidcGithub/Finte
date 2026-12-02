@@ -50,6 +50,7 @@ jobs:
         run: make capacity-test
       - name: Show Linux ELF layout
         run: |
+          make build/musl_hello.elf build/musl_pthread.elf
           readelf -h build/musl_hello.elf
           readelf -l build/musl_hello.elf
           objdump -d build/musl_hello.elf | sed -n '/<_start>:/,+40p'
