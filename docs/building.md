@@ -69,6 +69,7 @@ make ext4-write-test # ext4 writes followed by e2fsck -fn
 make fat-test       # FAT32 writes followed by fsck.fat -n
 make net-test       # userland TCP client over a PCI NIC against a host peer
 make recovery-test  # UEFI loader falls back to KERNEL.BAK under OVMF
+make update-test    # RSA-signed A/B slots; corrupt A rolls back to B
 make install-test   # installer dry-run, write and boot-area backup
 make capacity-test  # 10 MiB of files on a 32 MiB lfc1 image
 make linux-test     # bundled static-pie musl hello + execve + pthread
@@ -234,7 +235,9 @@ python3 tools/install_usb.py --image build/finte-x86_64.img \
 
 The UEFI loader checks `KERNEL.CRC` and falls back to `KERNEL.BAK` +
 `RAMDISK.BAK` when the primary pair is missing or corrupt (`make
-recovery-test`). The manifest is an integrity check, not a signature.
+recovery-test`). The FNV manifest is an integrity check. Signed A/B update
+slots use RSA-2048/SHA-256 signatures and are exercised by `make update-test`;
+the loader itself is still unsigned.
 
 **Target the USB device only.** Finte does not install itself. Mounted lfc1
 partitions are writable; NTFS is read-only and ext4/FAT32 are writable with

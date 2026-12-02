@@ -56,6 +56,26 @@ text + COM1.
 Verified in QEMU/OVMF: boot protocol v1, `fw=0`, GOP framebuffer, shell via
 serial and PS/2, and AHCI disk access after `ExitBootServices`.
 
+### Signed A/B update slots
+
+The loader also supports update media containing:
+
+```
+EFI/FINTE/BOOTCTL          "A" or "B"
+EFI/FINTE/A/KERNEL.BIN     signed kernel
+EFI/FINTE/A/KERNEL.SIG     RSA-2048/SHA-256 signature
+EFI/FINTE/A/RAMDISK.BIN
+EFI/FINTE/A/RAMDISK.SIG
+EFI/FINTE/B/...            second complete slot
+```
+
+The active slot's kernel and ramdisk signatures are verified before boot. If
+either fails, the loader tries the other slot, prints
+`UEFI: rollback slot B` (or A), and boots it. `tools/mkupdate.py` signs a slot;
+`tools/gen_update_pubkey.py` emits the public modulus into the loader. The
+test key is only for CI (`tools/update-test-key.pem`); production images must
+replace it. The loader binary itself is not signed for UEFI Secure Boot yet.
+
 ## ISO and arm64 media
 
 `make images` builds four release files:

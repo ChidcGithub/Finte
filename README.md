@@ -86,6 +86,7 @@ make ext4-write-test # ext4 create/append/rename/truncate/unlink + e2fsck
 make fat-test       # FAT32 create/append/rename/truncate/unlink + fsck.fat
 make net-test       # userland TCP client over a PCI NIC, host loopback peer
 make recovery-test  # UEFI loader falls back to KERNEL.BAK
+make update-test   # signed A/B slots; corrupt A rolls back to B
 make install-test   # installer dry-run, write and boot-area backup
 make capacity-test  # 10 MiB of files on a 32 MiB lfc1 image
 make linux-test     # static-pie musl hello + execve + pthread in QEMU
@@ -247,9 +248,11 @@ python3 tools/install_usb.py --image build/finte-x86_64.img \
 
 The UEFI loader verifies `KERNEL.CRC` and falls back to a matching
 `KERNEL.BAK`/`RAMDISK.BAK` pair, so a damaged primary kernel still reaches the
-recovery shell; `make recovery-test` exercises that path. The installer is a
-raw image writer, not a package updater; the backup can be written back
-manually.
+recovery shell; `make recovery-test` exercises that path. Signed A/B update
+slots add RSA-2048/SHA-256 verification and automatic fallback to the other
+slot; `make update-test` corrupts slot A and checks the rollback. The raw
+installer remains an image writer, not a package channel; the backup can be
+written back manually.
 
 More detail: [docs/bootloader.md](docs/bootloader.md).
 
@@ -604,11 +607,15 @@ The performance argument is structural: handles are direct indexes, capability c
 - **UEFI ownership.** Both UEFI loaders call `ExitBootServices` and clear the
   firmware pointers. The GOP framebuffer remains valid memory; no firmware
   IDT or Boot Services calls are used after handoff.
-- **Secure Boot and updates.** The UEFI loader is unsigned; disable Secure
-  Boot or sign it. Deployment is a raw image write with a boot-area backup and
-  a `KERNEL.BAK`/`RAMDISK.BAK` fallback selected by an FNV-1a manifest. There is
-  no package/update channel, A/B slot manager or automatic rollback on a failed
-  boot.
+- **Secure Boot and updates.** The UEFI loader itself is still unsigned;
+  disable Secure Boot or sign it. Update payloads now use RSA-2048/SHA-256
+  signatures and A/B ESP slots: `/EFI/FINTE/A` and `/B` each carry
+  `KERNEL.BIN`, `RAMDISK.BIN` and `.SIG` files, selected by
+  `/EFI/FINTE/BOOTCTL`. If the active slot's signature fails, the loader boots
+  the other slot and prints `UEFI: rollback slot B`; `make update-test`
+  validates this. `tools/mkupdate.py` creates signed slot payloads. There is
+  still no package channel or boot-success health check, so rollback is
+  triggered by signature failure rather than a kernel that hangs after boot.
 - **Physical arm64 validation.** x86_64 `hwtest` passes on real hardware and
   under VMware Workstation UEFI; see
   [hardware-validation.md](docs/hardware-validation.md). Physical arm64 still

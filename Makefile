@@ -87,7 +87,7 @@ ARM64_OBJ := $(patsubst %.c,$(BUILD)/arm64/obj/%.o,$(ARM64_SRC)) \
 .PHONY: all host kernel kernel-elf image uefi bootloader initrd test selfcheck \
         bench demo compat qemu qemu-uefi qemu-uefi-test qemu-kernel qemu-test \
         disk-image disk-test qemu-disk-test qemu-uefi-disk-test journal-test \
-        ext4-write-test net-test fat-test recovery-test install-test \
+        ext4-write-test net-test fat-test recovery-test update-test install-test \
         capacity-test linux-test linux-fixtures \
         user clean FORCE \
         arm64 arm64-test arm64-uefi-test arm64-disk-test arm64-uefi-disk-test \
@@ -260,11 +260,18 @@ $(BUILD)/uefi/loader.obj: src/uefi/loader.c $(HEADERS)
 	@mkdir -p $(dir $@)
 	$(CLANG) $(UEFI_CFLAGS) $< -o $@
 
+$(BUILD)/uefi/update_sig.obj: src/uefi/update_sig.c src/uefi/update_sig.h \
+                              src/uefi/update_pubkey.h
+	@mkdir -p $(dir $@)
+	$(CLANG) $(UEFI_CFLAGS) $< -o $@
+
 $(BUILD)/uefi/jump.obj: src/uefi/jump.S
 	@mkdir -p $(dir $@)
 	$(CLANG) -target x86_64-pc-windows-msvc -c $< -o $@
 
-$(BUILD)/uefi/BOOTX64.EFI: $(BUILD)/uefi/loader.obj $(BUILD)/uefi/jump.obj
+$(BUILD)/uefi/BOOTX64.EFI: $(BUILD)/uefi/loader.obj \
+                           $(BUILD)/uefi/update_sig.obj \
+                           $(BUILD)/uefi/jump.obj
 	$(LLD_LINK) /nologo /subsystem:efi_application /entry:efi_main \
 	  /nodefaultlib /out:$@ $^
 
@@ -510,6 +517,9 @@ fat-test: host
 
 recovery-test: images
 	bash tools/qemu_recovery_test.sh
+
+update-test: images
+	bash tools/qemu_update_test.sh
 
 install-test: images
 	bash tools/install_test.sh

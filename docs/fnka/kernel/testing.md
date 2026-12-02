@@ -50,6 +50,7 @@ make ext4-write-test      # ext4 create/append/rename/unlink + e2fsck
 make fat-test             # FAT32 create/append/rename/unlink + fsck.fat
 make net-test             # userland TCP client over PCnet against a host peer
 make recovery-test        # UEFI KERNEL.BAK fallback through OVMF
+make update-test          # signed A/B slots; corrupt A rolls back to B
 make install-test         # installer write, backup and dry-run
 make capacity-test        # 10 MiB of data on a 32 MiB lfc1 image
 make linux-test           # static-pie musl hello + execve + pthread (clone/futex)

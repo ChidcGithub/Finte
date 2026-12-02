@@ -1,5 +1,6 @@
 #include "finte/uefi.h"
 #include "finte/boot.h"
+#include "update_sig.h"
 
 #define KERNEL_BASE FINTE_KERNEL_BASE
 #define KERNEL_RESERVE 0x2400000ull /* code + 32 MiB heap + stack */
@@ -461,6 +462,82 @@ static int esp_crc_ok(EFI_FILE_PROTOCOL *root, const CHAR16 *path,
     return esp_fnv1a((const uint8_t *)data, size) == want;
 }
 
+static const CHAR16 slot_a_kernel[] = {
+    '\\','E','F','I','\\','F','I','N','T','E','\\','A','\\',
+    'K','E','R','N','E','L','.','B','I','N',0
+};
+static const CHAR16 slot_a_ksig[] = {
+    '\\','E','F','I','\\','F','I','N','T','E','\\','A','\\',
+    'K','E','R','N','E','L','.','S','I','G',0
+};
+static const CHAR16 slot_a_ramdisk[] = {
+    '\\','E','F','I','\\','F','I','N','T','E','\\','A','\\',
+    'R','A','M','D','I','S','K','.','B','I','N',0
+};
+static const CHAR16 slot_a_rsig[] = {
+    '\\','E','F','I','\\','F','I','N','T','E','\\','A','\\',
+    'R','A','M','D','I','S','K','.','S','I','G',0
+};
+static const CHAR16 slot_b_kernel[] = {
+    '\\','E','F','I','\\','F','I','N','T','E','\\','B','\\',
+    'K','E','R','N','E','L','.','B','I','N',0
+};
+static const CHAR16 slot_b_ksig[] = {
+    '\\','E','F','I','\\','F','I','N','T','E','\\','B','\\',
+    'K','E','R','N','E','L','.','S','I','G',0
+};
+static const CHAR16 slot_b_ramdisk[] = {
+    '\\','E','F','I','\\','F','I','N','T','E','\\','B','\\',
+    'R','A','M','D','I','S','K','.','B','I','N',0
+};
+static const CHAR16 slot_b_rsig[] = {
+    '\\','E','F','I','\\','F','I','N','T','E','\\','B','\\',
+    'R','A','M','D','I','S','K','.','S','I','G',0
+};
+static const CHAR16 bootctl_path[] = {
+    '\\','E','F','I','\\','F','I','N','T','E','\\','B','O','O','T','C','T','L',0
+};
+
+static int signed_kernel_ok(EFI_FILE_PROTOCOL *root, int slot,
+                            UINTN *ksize)
+{
+    const CHAR16 *kp = slot ? slot_b_kernel : slot_a_kernel;
+    const CHAR16 *sp = slot ? slot_b_ksig : slot_a_ksig;
+    uint8_t sig[256];
+    UINTN sn = 0;
+    EFI_STATUS s = esp_read(root, kp, (void *)(uintptr_t)KERNEL_BASE,
+                            (UINTN)KERNEL_RESERVE, ksize);
+    if (!efi_ok(s) || *ksize < 4096) {
+        return 0;
+    }
+    s = esp_read(root, sp, sig, sizeof(sig), &sn);
+    if (!efi_ok(s) || sn != sizeof(sig)) {
+        return 0;
+    }
+    return finte_update_verify((const void *)(uintptr_t)KERNEL_BASE,
+                               (uint32_t)*ksize, sig);
+}
+
+static int signed_ramdisk_ok(EFI_FILE_PROTOCOL *root, int slot,
+                             uint64_t raddr, UINTN *rsize)
+{
+    const CHAR16 *rp = slot ? slot_b_ramdisk : slot_a_ramdisk;
+    const CHAR16 *sp = slot ? slot_b_rsig : slot_a_rsig;
+    uint8_t sig[256];
+    UINTN sn = 0;
+    EFI_STATUS s = esp_read(root, rp, (void *)(uintptr_t)raddr,
+                            (UINTN)RAMDISK_MAX, rsize);
+    if (!efi_ok(s) || *rsize == 0) {
+        return 0;
+    }
+    s = esp_read(root, sp, sig, sizeof(sig), &sn);
+    if (!efi_ok(s) || sn != sizeof(sig)) {
+        return 0;
+    }
+    return finte_update_verify((const void *)(uintptr_t)raddr,
+                               (uint32_t)*rsize, sig);
+}
+
 EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 {
     serial_init();
@@ -501,23 +578,50 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
                         'K','B','A','K','.','C','R','C',0};
     UINTN ksize = 0;
     int recovery = 0;
-    s = esp_read(root, kpath, (void *)(uintptr_t)KERNEL_BASE,
-                 (UINTN)KERNEL_RESERVE, &ksize);
-    if (!efi_ok(s) || ksize < 4096 ||
-        !esp_crc_ok(root, kcrc, (void *)(uintptr_t)KERNEL_BASE, ksize)) {
-        recovery = 1;
-        ksize = 0;
-        s = esp_read(root, kbak, (void *)(uintptr_t)KERNEL_BASE,
+    int signed_slot = -1;
+    int boot_slot = 0;
+    char ctl[8];
+    UINTN ctl_n = 0;
+    if (efi_ok(esp_read(root, bootctl_path, ctl, sizeof(ctl) - 1, &ctl_n)) &&
+        ctl_n > 0) {
+        ctl[ctl_n] = 0;
+        boot_slot = ctl[0] == 'B' ? 1 : 0;
+        if (signed_kernel_ok(root, boot_slot, &ksize)) {
+            signed_slot = boot_slot;
+            serial_puts(boot_slot ? "UEFI: slot B\r\n"
+                                  : "UEFI: slot A\r\n");
+        } else if (signed_kernel_ok(root, boot_slot ^ 1, &ksize)) {
+            signed_slot = boot_slot ^ 1;
+            if (signed_slot == 1) {
+                serial_puts("UEFI: rollback slot B\r\n");
+                conout(st, "Finte: rollback to slot B\r\n");
+            } else {
+                serial_puts("UEFI: rollback slot A\r\n");
+                conout(st, "Finte: rollback to slot A\r\n");
+            }
+        }
+    }
+    if (signed_slot >= 0) {
+        serial_puts("UEFI: signed kernel verified\r\n");
+    } else {
+        s = esp_read(root, kpath, (void *)(uintptr_t)KERNEL_BASE,
                      (UINTN)KERNEL_RESERVE, &ksize);
         if (!efi_ok(s) || ksize < 4096 ||
-            !esp_crc_ok(root, kbakcrc, (void *)(uintptr_t)KERNEL_BASE,
-                        ksize)) {
-            fail(st, "kernel and recovery kernel failed");
+            !esp_crc_ok(root, kcrc, (void *)(uintptr_t)KERNEL_BASE, ksize)) {
+            recovery = 1;
+            ksize = 0;
+            s = esp_read(root, kbak, (void *)(uintptr_t)KERNEL_BASE,
+                         (UINTN)KERNEL_RESERVE, &ksize);
+            if (!efi_ok(s) || ksize < 4096 ||
+                !esp_crc_ok(root, kbakcrc, (void *)(uintptr_t)KERNEL_BASE,
+                            ksize)) {
+                fail(st, "kernel and recovery kernel failed");
+            }
+            serial_puts("UEFI: recovery kernel\r\n");
+            conout(st, "Finte: using recovery kernel\r\n");
+        } else {
+            serial_puts("UEFI: kernel verified\r\n");
         }
-        serial_puts("UEFI: recovery kernel\r\n");
-        conout(st, "Finte: using recovery kernel\r\n");
-    } else {
-        serial_puts("UEFI: kernel verified\r\n");
     }
     serial_puts("UEFI: kernel size ");
     serial_hex(ksize);
@@ -541,6 +645,26 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
                         'R','B','A','K','.','C','R','C',0};
     UINTN rn = 0;
     int rok = 0;
+    if (signed_slot >= 0) {
+        if (signed_ramdisk_ok(root, signed_slot, raddr, &rn)) {
+            rok = 1;
+        } else {
+            UINTN other_size = 0;
+            if (signed_kernel_ok(root, signed_slot ^ 1, &other_size) &&
+                signed_ramdisk_ok(root, signed_slot ^ 1, raddr, &rn)) {
+                signed_slot ^= 1;
+                ksize = other_size;
+                if (signed_slot == 1) {
+                    serial_puts("UEFI: rollback slot B\r\n");
+                    conout(st, "Finte: rollback to slot B\r\n");
+                } else {
+                    serial_puts("UEFI: rollback slot A\r\n");
+                    conout(st, "Finte: rollback to slot A\r\n");
+                }
+                rok = 1;
+            }
+        }
+    }
     if (recovery) {
         s = esp_read(root, rbak, (void *)(uintptr_t)raddr,
                      (UINTN)RAMDISK_MAX, &rn);

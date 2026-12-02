@@ -2,6 +2,18 @@
 
 Short notes only. GitHub releases carry the per-commit changes.
 
+## 2026-12-02 — signed A/B update slots
+- The x86_64 UEFI loader verifies RSA-2048/SHA-256 signatures for A/B slot
+  kernels and ramdisks. `BOOTCTL` selects A or B; an invalid active slot falls
+  back to the other and prints `UEFI: rollback slot B`.
+- `tools/mkupdate.py` creates a signed slot payload from a kernel, ramdisk and
+  private key. Test-only key: `tools/update-test-key.pem`; replace it for
+  production. The public modulus is generated into
+  `src/uefi/update_pubkey.h` by `tools/gen_update_pubkey.py`.
+- `make update-test` builds a 16 MiB ESP with a corrupted A slot and a valid B
+  slot, boots it under OVMF and requires the rollback message plus the shell.
+  The loader itself is still unsigned for Secure Boot.
+
 ## 2026-12-02 — filesystem permissions and timestamps
 - lfc1 v5 directory entries carry POSIX mode, uid, gid and mtime. The builder
   reads a `.lfc1-meta.json` manifest; writable v4 images upgrade on mount.
