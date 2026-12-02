@@ -52,10 +52,12 @@ The build target is:
 make linux-test
 ```
 
-It builds `tools/musl_hello.c` and `tools/musl_pthread.c` with the stock
-`musl-gcc -static-pie` and boots `build/finte-linux.img` in QEMU. Expected
-evidence: `hello from musl ...`, `pthread value=42 ret=42`, and two
-`linux: OK` lines.
+It boots `build/finte-linux.img` with the baseline static-pie fixtures in
+`tools/fixtures/linux/` and runs both through the `linux` shell command. The
+fixtures are built from `tools/musl_hello.c` and `tools/musl_pthread.c` with
+stock `musl-gcc -static-pie`; `make linux-fixtures` regenerates them with a
+baseline `-march=x86-64 -mno-avx` toolchain. Expected evidence:
+`hello from musl ...`, `pthread value=42 ret=42`, and two `linux: OK` lines.
 
 ## Enabling the persona
 

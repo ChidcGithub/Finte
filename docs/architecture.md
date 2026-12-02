@@ -382,8 +382,9 @@ helpers in `src/core/process.c`.
   XMM registers even when the kernel is built `-mgeneral-regs-only`. When
   CPUID reports OSXSAVE+AVX, the CPU also enables `CR4.OSXSAVE`, sets
   `XCR0=7`, and the context switch uses an 832-byte `XSAVE`/`XRSTOR` area per
-  context; otherwise it uses `FXSAVE`/`FXRSTOR`. The QEMU Linux test boots
-  with `-cpu max` so AVX-using distro musl code is exercised.
+  context; otherwise it uses `FXSAVE`/`FXRSTOR`. The bundled Linux test
+  fixtures stay at the x86-64/SSE2 baseline so they run on every QEMU CPU
+  model; a binary that actually uses AVX runs when the host/QEMU exposes it.
 - `clone(CLONE_VM)` creates another Flow in the same `fproc`/address space,
   copies the parent's syscall register frame with `RAX=0`, restores the
   supplied TLS base, and writes the child TID for `pthread_join`. `futex` is

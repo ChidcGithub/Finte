@@ -52,7 +52,7 @@ make net-test             # userland TCP client over PCnet against a host peer
 make recovery-test        # UEFI KERNEL.BAK fallback through OVMF
 make install-test         # installer write, backup and dry-run
 make capacity-test        # 10 MiB of data on a 32 MiB lfc1 image
-make linux-test           # real static-pie musl hello + pthread (clone/futex)
+make linux-test           # bundled static-pie musl hello + pthread (clone/futex)
 make xhci-test            # x86_64 UEFI + USB HID keyboard + USB BOT storage
 make arm64-test           # arm64 4 CPUs: MMU/timer/SMP + EL0 user/procs/ABI + core checks
 make arm64-uefi-test      # same arm64 platform checks under AAVMF

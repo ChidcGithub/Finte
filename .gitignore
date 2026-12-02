@@ -9,3 +9,5 @@ __pycache__/
 private-docs/
 *.pyc
 AGENTS.md
+# Committed minimal-ABI test fixtures
+!tools/fixtures/linux/*.elf

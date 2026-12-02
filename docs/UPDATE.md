@@ -13,9 +13,11 @@ Short notes only. GitHub releases carry the per-commit changes.
   the kernel is built `-mgeneral-regs-only`.
 - Implemented `clone(CLONE_VM)` threads sharing one process address space
   with per-thread TLS and TID. `futex` is a bounded cooperative poll for now.
-- `make linux-test` builds `tools/musl_hello.c` and `tools/musl_pthread.c`
-  with stock `musl-gcc -static-pie` and verifies TLS/malloc and
-  pthread create/join in QEMU. CI installs `musl-tools` and runs the target.
+- `make linux-test` runs baseline static-pie fixtures built from
+  `tools/musl_hello.c` and `tools/musl_pthread.c` with stock
+  `musl-gcc -static-pie` and verifies TLS/malloc and pthread create/join in
+  QEMU. `make linux-fixtures` regenerates them; CI does not need a musl
+  cross-toolchain.
 
 ## 2026-12-02 — lfc1 capacity
 - Raised the in-memory lfc1 limits from 512 nodes/8 MiB to 4096 nodes/64 MiB

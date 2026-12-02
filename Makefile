@@ -88,7 +88,7 @@ ARM64_OBJ := $(patsubst %.c,$(BUILD)/arm64/obj/%.o,$(ARM64_SRC)) \
         bench demo compat qemu qemu-uefi qemu-uefi-test qemu-kernel qemu-test \
         disk-image disk-test qemu-disk-test qemu-uefi-disk-test journal-test \
         ext4-write-test net-test fat-test recovery-test install-test \
-        capacity-test linux-test \
+        capacity-test linux-test linux-fixtures \
         user clean FORCE \
         arm64 arm64-test arm64-uefi-test arm64-disk-test arm64-uefi-disk-test \
         abi-test qemu-arm64 images iso vmware nvme-test xhci-test
@@ -296,17 +296,26 @@ $(BUILD)/finte.img: $(BUILD)/boot.bin $(BUILD)/stage2.bin $(BUILD)/kernel64.bin 
 
 # Linux static-pie validation image. Kept separate from the normal image so a
 # cross-musl toolchain is only needed for this target.
-# Keep validation binaries at the x86-64 baseline. Some distro compilers
-# default to x86-64-v3, and Finte does not yet enable XSAVE/AVX state.
+# The CI runner's distro musl package is built with AVX, while TCG under older
+# QEMU does not necessarily execute AVX. Keep two baseline static-pie fixtures
+# in the tree and rebuild them explicitly with `make linux-fixtures` when a
+# baseline musl-gcc is available.
 MUSL_ARCH_FLAGS ?= -march=x86-64 -mtune=generic -mno-avx -mno-avx2
+LINUX_FIXTURES := tools/fixtures/linux
 
-$(BUILD)/musl_hello.elf: tools/musl_hello.c
+$(BUILD)/musl_hello.elf: $(LINUX_FIXTURES)/musl_hello.elf
 	@mkdir -p $(BUILD)
-	$(MUSL_CC) $(MUSL_ARCH_FLAGS) -static-pie -O2 -o $@ $<
+	cp $< $@
 
-$(BUILD)/musl_pthread.elf: tools/musl_pthread.c
+$(BUILD)/musl_pthread.elf: $(LINUX_FIXTURES)/musl_pthread.elf
 	@mkdir -p $(BUILD)
-	$(MUSL_CC) $(MUSL_ARCH_FLAGS) -static-pie -O2 -pthread -o $@ $<
+	cp $< $@
+
+linux-fixtures:
+	$(MUSL_CC) $(MUSL_ARCH_FLAGS) -static-pie -Os -s -o \
+	  $(LINUX_FIXTURES)/musl_hello.elf tools/musl_hello.c
+	$(MUSL_CC) $(MUSL_ARCH_FLAGS) -static-pie -Os -s -pthread -o \
+	  $(LINUX_FIXTURES)/musl_pthread.elf tools/musl_pthread.c
 
 $(BUILD)/initrd-linux.bin: $(wildcard src/ramdisk/*) $(BUILD)/musl_hello.elf \
                            $(BUILD)/musl_pthread.elf tools/mkinitrd.py

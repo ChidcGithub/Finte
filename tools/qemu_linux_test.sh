@@ -13,7 +13,7 @@ rm -f "$LOG"
     echo 'linux musl_pthread.elf'
     sleep 6
     echo 'shutdown'
-) | timeout 150 qemu-system-x86_64 -m 256M -smp 4 -cpu max \
+) | timeout 150 qemu-system-x86_64 -m 256M -smp 4 \
     -drive format=raw,file=build/finte-linux.img,if=ide,index=0,media=disk \
     -boot c -display none -serial stdio -monitor none -no-reboot \
     -device isa-debug-exit,iobase=0xf4,iosize=0x04 \

@@ -448,11 +448,13 @@ with an FS-based TLS base. The current surface covers `read`/`write`/`writev`,
 `clock_gettime`, `getrandom`, `uname`, `ioctl(TTY)`, `set_tid_address`,
 `CLONE_VM` threads, a polling `futex`, `exit` and `exit_group`.
 
-`make linux-test` builds two unmodified programs with the real musl toolchain
-(`musl-gcc -static-pie`) and runs them in QEMU. The first exercises TLS,
-`malloc`/`brk`, the monotonic clock and `getrandom`; the second creates and
-joins a `pthread`, proving `clone`/FS base restoration. The older `finte
-compat` capability-flow guest still runs on bare metal.
+`make linux-test` runs two bundled static-pie musl fixtures in QEMU. They are
+built from `tools/musl_hello.c` and `tools/musl_pthread.c` with stock
+`musl-gcc -static-pie`; `make linux-fixtures` regenerates them when a
+baseline musl toolchain is installed. The first exercises TLS, `malloc`/`brk`,
+the monotonic clock and `getrandom`; the second creates and joins a `pthread`,
+proving `clone`/FS base restoration. The older `finte compat`
+capability-flow guest still runs on bare metal.
 
 This is still **ABI-shaped compatibility**, not full binary compatibility.
 Signals, file-backed Linux syscalls, `execve` and the dynamic linker are not
