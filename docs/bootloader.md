@@ -88,9 +88,9 @@ C:\Users\chidc\.finte\secureboot\finte-secureboot.cer   (DER for firmware db)
 SHA-256: `1D:20:E9:D8:DB:84:B9:06:7E:42:40:01:60:51:B6:D8:2C:B8:F6:FC:72:E8:EB:91:ED:97:56:85:F7:89:FB:A0`
 ```
 
-The private key is never copied into the tree. Enroll `finte-secureboot.cer`
-in the firmware's `db` (or use KeyTool/firmware setup), then sign the loader
-with `sbsigntool`:
+The private key is never copied into the tree. Install `sbsigntool`, enroll
+`finte-secureboot.cer` in the firmware's `db` (or use KeyTool/firmware setup),
+then sign the loader:
 
 ```bash
 make uefi
