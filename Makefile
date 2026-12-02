@@ -322,12 +322,16 @@ $(BUILD)/dyn_hello.elf: $(LINUX_FIXTURES)/dyn_hello.elf
 # One lfc1 image carries the dynamic test and the musl interpreter/libc. The
 # kernel uses it through the mounted disk path for PT_INTERP loading.
 $(BUILD)/linux-root.img: $(LINUX_FIXTURES)/dyn_hello.elf \
+                         $(LINUX_FIXTURES)/dyn_shared.elf \
+                         $(LINUX_FIXTURES)/libfoo.so \
                          $(LINUX_FIXTURES)/libc.so tools/mklfc1.py
 	rm -rf $(BUILD)/linux-root-src
 	mkdir -p $(BUILD)/linux-root-src/lib
 	cp $(LINUX_FIXTURES)/dyn_hello.elf $(BUILD)/linux-root-src/dyn_hello
+	cp $(LINUX_FIXTURES)/dyn_shared.elf $(BUILD)/linux-root-src/dyn_shared
 	cp $(LINUX_FIXTURES)/libc.so \
 	  $(BUILD)/linux-root-src/lib/ld-musl-x86_64.so.1
+	cp $(LINUX_FIXTURES)/libfoo.so $(BUILD)/linux-root-src/lib/libfoo.so
 	$(PYTHON) tools/mklfc1.py --source $(BUILD)/linux-root-src \
 	  --out $@ --label LINUX --size 8388608
 
@@ -338,6 +342,12 @@ linux-fixtures:
 	  $(LINUX_FIXTURES)/musl_pthread.elf tools/musl_pthread.c
 	$(MUSL_CC) $(MUSL_ARCH_FLAGS) -static-pie -Os -s -o \
 	  $(LINUX_FIXTURES)/musl_exec.elf tools/musl_exec.c
+	$(MUSL_CC) $(MUSL_ARCH_FLAGS) -shared -fPIC -Wl,-soname,libfoo.so \
+	  -o $(LINUX_FIXTURES)/libfoo.so tools/musl_foo.c
+	$(MUSL_CC) $(MUSL_ARCH_FLAGS) -O2 -s \
+	  -Wl,--dynamic-linker=/lib/ld-musl-x86_64.so.1 \
+	  -L$(LINUX_FIXTURES) -o $(LINUX_FIXTURES)/dyn_shared.elf \
+	  tools/musl_shared.c -lfoo
 	$(MUSL_CC) $(MUSL_ARCH_FLAGS) -O2 -s -o \
 	  $(LINUX_FIXTURES)/dyn_hello.elf tools/musl_hello.c
 

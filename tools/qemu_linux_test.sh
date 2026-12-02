@@ -15,7 +15,9 @@ rm -f "$LOG"
     echo 'mount hd1 /'
     sleep 1
     echo 'linux dyn_hello'
-    sleep 4
+    sleep 3
+    echo 'linux dyn_shared'
+    sleep 3
     echo 'linux musl_pthread.elf'
     sleep 6
     echo 'shutdown'
@@ -29,8 +31,9 @@ rm -f "$LOG"
 if grep -q "file=31 size=103 read0=H map0=H argc=1 arg0=musl_hello.elf" "$LOG" &&
    grep -q "argc=2 arg0=exec-child arg1=extra" "$LOG" &&
    grep -q "arg0=dyn_hello" "$LOG" &&
+   grep -q "shared=42" "$LOG" &&
    grep -q "pthread value=42 ret=42" "$LOG" &&
-   [ "$(grep -c 'linux: OK' "$LOG")" -ge 4 ]; then
+   [ "$(grep -c 'linux: OK' "$LOG")" -ge 5 ]; then
     echo "Linux musl test: OK"
     grep -E "hello from musl|pthread value|linux: OK" "$LOG"
     exit 0

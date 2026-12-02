@@ -380,7 +380,9 @@ helpers in `src/core/process.c`.
   `FPROC_INTERP_BASE` (`0x106000000`), sets `AT_BASE` to that base, keeps
   `AT_PHDR`/`AT_ENTRY` on the main image, and starts at the interpreter
   entry. musl's `ld-musl`/`libc.so` self-relocates and runs the main image;
-  the QEMU test mounts the disk carrying `/lib/ld-musl-x86_64.so.1`.
+  the QEMU test mounts the disk carrying `/lib/ld-musl-x86_64.so.1`. A second
+  fixture links `/lib/libfoo.so`, which musl opens and maps through
+  `MAP_FIXED` file mappings handled by `proc_unmap_range`.
 - `proc_setup_linux_stack` builds `argc/argv/envp/auxv`, including
   `AT_PAGESZ`, `AT_ENTRY`, `AT_RANDOM`, `AT_EXECFN` and `AT_PLATFORM`.
 - File-backed syscalls use the existing process fd table: initrd files are
@@ -403,10 +405,10 @@ helpers in `src/core/process.c`.
   supplied TLS base, and writes the child TID for `pthread_join`. `futex` is
   currently a bounded cooperative poll; the real wait-queue object is still
   on the roadmap.
-- `make linux-test` runs static-pie hello/exec/pthread fixtures plus a
-  dynamically linked `dyn_hello.elf` against the bundled musl
-  `libc.so` on a mounted lfc1 disk. `make linux-fixtures` regenerates the
-  test programs.
+- `make linux-test` runs static-pie hello/exec/pthread fixtures, a
+  dynamically linked `dyn_hello.elf` against the bundled musl `libc.so` on a
+  mounted lfc1 disk, and a `dyn_shared.elf` that makes musl load
+  `/lib/libfoo.so`. `make linux-fixtures` regenerates the test programs.
 
 ## 9. Boot path
 

@@ -20,6 +20,9 @@ Short notes only. GitHub releases carry the per-commit changes.
   `FPROC_INTERP_BASE`, `AT_BASE` is set, and the main image's
   `AT_PHDR`/`AT_ENTRY` are preserved. `linux-test` mounts an lfc1 disk with
   `/lib/ld-musl-x86_64.so.1` and runs a real dynamically linked musl binary.
+- Honored fixed file mappings with page-range replacement so musl can load
+  `/lib/libfoo.so`; `linux-test` now verifies a shared-library program
+  (`shared=42`) in addition to the dynamic hello.
 - Added `tools/musl_exec.c`, the dynamic fixture/libc, and raised the BIOS
   kernel limit to 0x50000 bytes; the stage-2 ramdisk still starts at 0x60000.
 - `make linux-test` runs baseline static-pie fixtures built from

@@ -31,8 +31,9 @@ The shell runs it with `linux <file>`:
   (`0x106000000`), `AT_BASE` points at it, `AT_PHDR`/`AT_ENTRY` describe the
   main image, and execution starts at the interpreter entry. The QEMU test
   mounts an lfc1 disk with `/lib/ld-musl-x86_64.so.1` (musl libc) and runs a
-  dynamically linked musl program. The interpreter's own loader resolves the
-  main image's imports; additional shared libraries are not exercised yet.
+  dynamically linked musl program. A second fixture links `libfoo.so`; musl's
+  loader finds it in `/lib`, opens it, and maps its segments through the
+  file-backed syscalls with `MAP_FIXED`.
 - **Initial stack**: `argc`, `argv`, `envp`, and `auxv` with `AT_PHDR`,
   `AT_PHENT`, `AT_PHNUM`, `AT_PAGESZ`, `AT_ENTRY`, `AT_BASE`, `AT_RANDOM`,
   `AT_EXECFN`, `AT_PLATFORM`, uid/gid 0 and no vDSO. `execve` rebuilds the
@@ -72,10 +73,12 @@ It boots `build/finte-linux.img` plus an lfc1 disk from
 command. The static fixtures are built from `tools/musl_hello.c`,
 `tools/musl_exec.c` and `tools/musl_pthread.c`; `dyn_hello.elf` is the same
 hello source linked dynamically against the bundled `libc.so` (also used as
-`/lib/ld-musl-x86_64.so.1` on the disk). `make linux-fixtures` regenerates the
-static/dynamic test programs with a baseline `-march=x86-64 -mno-avx`
-toolchain. Expected evidence: `hello from musl ...`, `arg0=exec-child arg1=extra`,
-`arg0=dyn_hello`, `pthread value=42 ret=42`, and four `linux: OK` lines.
+`/lib/ld-musl-x86_64.so.1` on the disk). `dyn_shared.elf` links
+`tools/musl_foo.c` as `libfoo.so` to exercise the interpreter's own shared
+library loader. `make linux-fixtures` regenerates the static/dynamic test
+programs with a baseline `-march=x86-64 -mno-avx` toolchain. Expected evidence:
+`hello from musl ...`, `arg0=exec-child arg1=extra`, `arg0=dyn_hello`,
+`shared=42`, `pthread value=42 ret=42`, and five `linux: OK` lines.
 
 ## Enabling the persona
 

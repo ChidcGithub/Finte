@@ -308,7 +308,8 @@ int finte_proc_fd_write(fproc_t *p, uint64_t fd, uint64_t uva, uint64_t len);
 uint64_t finte_proc_mmap_anon(fproc_t *p, uint64_t addr, uint64_t len,
                               uint64_t prot);
 uint64_t finte_proc_mmap_file_at(fproc_t *p, uint64_t fd, uint64_t len,
-                                 uint64_t prot, uint64_t offset);
+                                 uint64_t prot, uint64_t offset, uint64_t addr,
+                                 int fixed);
 int finte_proc_munmap(fproc_t *p, uint64_t addr, uint64_t len);
 int finte_proc_fd_open(fproc_t *p, const char *path, uint32_t flags);
 int finte_proc_fd_close(fproc_t *p, int fd);

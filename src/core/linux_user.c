@@ -367,7 +367,10 @@ static int64_t lx_mmap(fflow_t *f, fproc_t *p, const uint64_t args[6])
         if ((int64_t)fd < 0 || (offset & 0xFFFull) != 0) {
             return lx_err(LX_EBADF);
         }
-        uint64_t va = finte_proc_mmap_file_at(p, fd, len, fprot, offset);
+        int fixed = (flags & LX_MAP_FIXED) != 0;
+        uint64_t want = fixed ? (addr & ~0xFFFull) : 0;
+        uint64_t va = finte_proc_mmap_file_at(p, fd, len, fprot, offset, want,
+                                              fixed);
         return va == 0 ? lx_err(LX_ENOMEM) : (int64_t)va;
     }
     uint64_t fixed = (flags & LX_MAP_FIXED) ? (addr & ~0xFFFull) : 0;

@@ -1958,17 +1958,20 @@ static fmap_t *proc_find_map(fproc_t *p, uint64_t va, uint32_t *page_index)
     if (!p) {
         return NULL;
     }
+    fmap_t *best = NULL;
     for (int i = 0; i < FPROC_MAX_MAPS; i++) {
         fmap_t *m = &p->maps[i];
         if (!m->used || va < m->va || va >= m->va + m->len) {
             continue;
         }
-        if (page_index) {
-            *page_index = (uint32_t)((va - m->va) / 4096u);
+        if (!best || m->len < best->len) {
+            best = m;
         }
-        return m;
     }
-    return NULL;
+    if (best && page_index) {
+        *page_index = (uint32_t)((va - best->va) / 4096u);
+    }
+    return best;
 }
 
 static void proc_maps_release(fproc_t *p)
@@ -2594,11 +2597,71 @@ uint64_t finte_proc_mmap_anon(fproc_t *p, uint64_t addr, uint64_t len,
     return sys_mmap(p, addr, len, prot);
 }
 
+static void proc_drop_map(fproc_t *p, fmap_t *m)
+{
+    for (uint32_t j = 0; j < m->page_count; j++) {
+        uint64_t page_va = m->va + j * 4096u;
+        uint64_t pa = 0;
+        if (finte_as_unmap(p->space, page_va, &pa) == 0 && pa) {
+            finte_as_free_page(p->space, (void *)(uintptr_t)pa);
+        }
+        if (m->swapped[j]) {
+            swap_slot_put((int)m->swapped[j] - 1);
+        }
+    }
+    if (m->kind == FPROC_MAP_FILE && finte_handle_valid(m->file)) {
+        (void)finte_file_handle_close(m->file);
+    }
+    finte_memset(m, 0, sizeof(*m));
+}
+
+static void proc_unmap_map_pages(fproc_t *p, fmap_t *m, uint64_t va,
+                                 uint64_t end)
+{
+    for (uint32_t j = 0; j < m->page_count; j++) {
+        uint64_t page_va = m->va + j * 4096u;
+        if (page_va < va || page_va >= end) {
+            continue;
+        }
+        uint64_t pa = 0;
+        if (finte_as_unmap(p->space, page_va, &pa) == 0 && pa) {
+            finte_as_free_page(p->space, (void *)(uintptr_t)pa);
+        }
+        if (m->swapped[j]) {
+            swap_slot_put((int)m->swapped[j] - 1);
+            m->swapped[j] = 0;
+        }
+    }
+}
+
+static int proc_unmap_range(fproc_t *p, uint64_t va, uint64_t end)
+{
+    if (!p || end <= va) {
+        return -1;
+    }
+    /* MAP_FIXED replacement: a loader reserves a range and then overlays
+     * segments. If the whole map is covered, drop it; otherwise unmap only
+     * the covered pages so the reservation's other pages stay valid. */
+    for (int i = 0; i < FPROC_MAX_MAPS; i++) {
+        fmap_t *m = &p->maps[i];
+        if (!m->used || m->va >= end || m->va + m->len <= va) {
+            continue;
+        }
+        if (m->va >= va && m->va + m->len <= end) {
+            proc_drop_map(p, m);
+        } else {
+            proc_unmap_map_pages(p, m, va, end);
+        }
+    }
+    return 0;
+}
+
 static uint64_t sys_mmap_file_at(fproc_t *p, uint64_t fd, uint64_t len,
-                                 uint64_t prot, uint64_t offset)
+                                 uint64_t prot, uint64_t offset,
+                                 uint64_t addr, int fixed)
 {
     if (!p || !p->space || fd >= FPROC_MAX_FDS || len == 0 ||
-        (offset & 0xFFFull) != 0) {
+        (offset & 0xFFFull) != 0 || (addr & 0xFFFull) != 0) {
         return (uint64_t)-1;
     }
     ffd_t *e = fd_at(p, (int)fd);
@@ -2616,6 +2679,15 @@ static uint64_t sys_mmap_file_at(fproc_t *p, uint64_t fd, uint64_t len,
         return (uint64_t)-1;
     }
     uint32_t pages = (uint32_t)pages64;
+    uint64_t va = fixed ? addr
+                        : ((p->mmap_next + 0xFFFu) & ~0xFFFull);
+    uint64_t end = va + (uint64_t)pages * 4096u;
+    if (end < va || va < FPROC_MMAP_BASE || end > FPROC_MMAP_LIMIT) {
+        return (uint64_t)-1;
+    }
+    if (fixed && proc_unmap_range(p, va, end) != 0) {
+        return (uint64_t)-1;
+    }
     int slot = -1;
     for (int i = 0; i < FPROC_MAX_MAPS; i++) {
         if (!p->maps[i].used) {
@@ -2624,11 +2696,6 @@ static uint64_t sys_mmap_file_at(fproc_t *p, uint64_t fd, uint64_t len,
         }
     }
     if (slot < 0) {
-        return (uint64_t)-1;
-    }
-    uint64_t va = (p->mmap_next + 0xFFFu) & ~0xFFFull;
-    uint64_t end = va + (uint64_t)pages * 4096u;
-    if (end < va || va < FPROC_MMAP_BASE || end > FPROC_MMAP_LIMIT) {
         return (uint64_t)-1;
     }
     fmap_t *m = &p->maps[slot];
@@ -2648,20 +2715,23 @@ static uint64_t sys_mmap_file_at(fproc_t *p, uint64_t fd, uint64_t len,
         m->file = e->ofd->handle;
         finte_node_ref(m->file);
     }
-    p->mmap_next = end;
+    if (!fixed) {
+        p->mmap_next = end;
+    }
     return va;
 }
 
 static uint64_t sys_mmap_file(fproc_t *p, uint64_t fd, uint64_t len,
                               uint64_t prot)
 {
-    return sys_mmap_file_at(p, fd, len, prot, 0);
+    return sys_mmap_file_at(p, fd, len, prot, 0, 0, 0);
 }
 
 uint64_t finte_proc_mmap_file_at(fproc_t *p, uint64_t fd, uint64_t len,
-                                 uint64_t prot, uint64_t offset)
+                                 uint64_t prot, uint64_t offset, uint64_t addr,
+                                 int fixed)
 {
-    return sys_mmap_file_at(p, fd, len, prot, offset);
+    return sys_mmap_file_at(p, fd, len, prot, offset, addr, fixed);
 }
 
 static int sys_munmap(fproc_t *p, uint64_t va, uint64_t len)
