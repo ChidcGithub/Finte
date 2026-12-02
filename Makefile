@@ -89,7 +89,7 @@ ARM64_OBJ := $(patsubst %.c,$(BUILD)/arm64/obj/%.o,$(ARM64_SRC)) \
         disk-image disk-test qemu-disk-test qemu-uefi-disk-test \
         qemu-uefi-disk-iommu-test journal-test \
         ext4-write-test ntfs-write-test qemu-ntfs-write-test net-test \
-        net-iommu-test fat-test recovery-test \
+        net-iommu-test fat-test recovery-test sign-loader signed-images \
         update-test iommu-test install-test capacity-test linux-test linux-fixtures \
         user clean FORCE \
         arm64 arm64-test arm64-uefi-test arm64-disk-test arm64-uefi-disk-test \
@@ -216,6 +216,13 @@ vmware: images
 iso: $(BUILD)/finte-x86_64.iso $(BUILD)/finte-arm64.iso
 
 uefi: $(BUILD)/uefi/BOOTX64.EFI $(BUILD)/uefi/BOOTAA64.EFI
+
+sign-loader: uefi
+	SB_KEY="$(SB_KEY)" SB_CERT="$(SB_CERT)" SBSIGN="$(SBSIGN)" \
+	  SBVERIFY="$(SBVERIFY)" bash tools/sign_loader.sh
+
+signed-images: sign-loader
+	$(MAKE) images
 
 bootloader: $(BUILD)/boot.bin $(BUILD)/stage2.bin
 

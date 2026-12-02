@@ -338,7 +338,10 @@ Install `ntfs-3g` (for `mkntfs`/`ntfscp`) and `e2fsprogs` (for `mkfs.ext4`).
 The host disk test skips no steps: all three filesystems must build.
 
 **Secure Boot rejects `BOOTX64.EFI`**  
-The loader is unsigned. Disable Secure Boot or sign the PE image.
+The default build is unsigned. Enroll the production certificate in the
+firmware `db` and sign with `make sign-loader` (see
+[bootloader.md](bootloader.md#signing-the-uefi-loader)), or disable Secure
+Boot.
 
 **`make clean` says `Permission denied` on `/mnt/d/.../build`**  
 A Windows process is holding the directory. Close QEMU/editors or remove

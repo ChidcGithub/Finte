@@ -50,8 +50,9 @@ Finte is a from-scratch x86_64/arm64 system core and a small CLI OS. It has its 
 
 **Physical-hardware status:** verified under QEMU BIOS/UEFI, VMware UEFI and a
 physical x86_64 machine (`hwtest`). The UEFI path has native AHCI, polled NVMe
-and xHCI USB HID/storage; Secure Boot must be off (the UEFI loader is
-unsigned).
+and xHCI USB HID/storage. A production Secure Boot signing key exists outside
+the tree; default media are unsigned, so either sign the loader and enroll its
+certificate or disable Secure Boot.
 
 ## Quick start
 
@@ -240,8 +241,10 @@ Use **Rufus** on Windows:
 3. When Rufus asks between **ISO Image mode** and **DD Image mode**, choose
    **DD Image mode**. The image already contains its own MBR, EFI System
    Partition and FAT32 filesystem; ISO mode would re-partition and destroy it.
-4. **Disable Secure Boot** in firmware, or the unsigned UEFI loader will be
-   rejected. For a BIOS/CSM machine, enable Legacy/CSM boot.
+4. **Secure Boot:** enroll the production certificate in the firmware `db`
+   and use a signed loader (`make sign-loader` / `make signed-images`), or
+   disable Secure Boot for the unsigned default build. For a BIOS/CSM machine,
+   enable Legacy/CSM boot.
 5. Boot the USB entry. On UEFI you get the GOP framebuffer console; on BIOS/CSM
    you get the VGA text console. Serial is also mirrored on COM1.
 
@@ -631,8 +634,12 @@ The performance argument is structural: handles are direct indexes, capability c
 - **UEFI ownership.** Both UEFI loaders call `ExitBootServices` and clear the
   firmware pointers. The GOP framebuffer remains valid memory; no firmware
   IDT or Boot Services calls are used after handoff.
-- **Secure Boot and updates.** The UEFI loader itself is still unsigned;
-  disable Secure Boot or sign it. Update payloads now use RSA-2048/SHA-256
+- **Secure Boot and updates.** A production RSA-2048 Secure Boot key and
+  self-signed certificate are stored outside the tree at
+  `C:\Users\chidc\.finte\secureboot` (private key user-only). Enroll the
+  `.cer` in the firmware `db` and run `make sign-loader` (or
+  `make signed-images`); the default build remains unsigned because CI has no
+  private key. Update payloads use RSA-2048/SHA-256
   signatures and A/B ESP slots: `/EFI/FINTE/A` and `/B` each carry
   `KERNEL.BIN`, `RAMDISK.BIN` and `.SIG` files, selected by
   `/EFI/FINTE/BOOTCTL`. If the active slot's signature fails, the loader boots

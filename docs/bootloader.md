@@ -74,7 +74,36 @@ either fails, the loader tries the other slot, prints
 `UEFI: rollback slot B` (or A), and boots it. `tools/mkupdate.py` signs a slot;
 `tools/gen_update_pubkey.py` emits the public modulus into the loader. The
 test key is only for CI (`tools/update-test-key.pem`); production images must
-replace it. The loader binary itself is not signed for UEFI Secure Boot yet.
+replace it.
+
+### Signing the UEFI loader
+
+A production RSA-2048 self-signed code-signing key and certificate have been
+generated outside the repository:
+
+```text
+C:\Users\chidc\.finte\secureboot\finte-secureboot.key   (private, user-only ACL)
+C:\Users\chidc\.finte\secureboot\finte-secureboot.crt   (PEM certificate)
+C:\Users\chidc\.finte\secureboot\finte-secureboot.cer   (DER for firmware db)
+SHA-256: `1D:20:E9:D8:DB:84:B9:06:7E:42:40:01:60:51:B6:D8:2C:B8:F6:FC:72:E8:EB:91:ED:97:56:85:F7:89:FB:A0`
+```
+
+The private key is never copied into the tree. Enroll `finte-secureboot.cer`
+in the firmware's `db` (or use KeyTool/firmware setup), then sign the loader
+with `sbsigntool`:
+
+```bash
+make uefi
+SB_KEY=/mnt/c/Users/chidc/.finte/secureboot/finte-secureboot.key \
+SB_CERT=/mnt/c/Users/chidc/.finte/secureboot/finte-secureboot.crt \
+SBSIGN=/usr/bin/sbsign make sign-loader
+# or: make signed-images   (rebuild media after signing)
+```
+
+`make sign-loader` keeps an unsigned backup at
+`build/uefi/BOOTX64.EFI.unsigned`, signs in place and verifies with
+`sbverify --cert`. The default `make images` output remains unsigned because
+the private key is not in the repository; CI does not have access to it.
 
 ## ISO and arm64 media
 
@@ -111,7 +140,8 @@ Use **DD Image mode**, not ISO mode. The image contains its own MBR, partition
 table and FAT32 ESP. ISO mode would repartition/reformat and destroy the
 embedded boot layout.
 
-- Disable Secure Boot for the unsigned UEFI loader, or sign `BOOTX64.EFI`.
+- Enroll the production certificate in the firmware `db` and use a signed
+  `BOOTX64.EFI`, or disable Secure Boot for the unsigned default build.
 - On a UEFI-only laptop, select the USB's UEFI boot entry.
 - On a CSM/legacy laptop, select the USB's legacy/BIOS boot entry.
 - **Do not write the image to the internal disk.** Target the USB device only.
