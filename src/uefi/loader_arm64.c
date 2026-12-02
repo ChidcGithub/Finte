@@ -9,7 +9,7 @@
 #include "finte/boot.h"
 
 #define KERNEL_BASE 0x40080000ull
-#define KERNEL_FILE_MAX (2u * 1024u * 1024u)
+#define KERNEL_FILE_MAX (4u * 1024u * 1024u)
 #define MEMORY_MAP_MAX (64u * 1024u)
 #define ELF_PT_LOAD 1u
 #define ELF_MACHINE_AARCH64 183u
