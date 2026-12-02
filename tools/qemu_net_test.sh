@@ -55,6 +55,16 @@ if ! grep -q "finte>" "$OUT" 2>/dev/null; then
     exit 1
 fi
 
+printf 'net dhcp\n' >&3 || true
+for _ in $(seq 1 300); do
+    if grep -q "net: dhcp ip" "$OUT" 2>/dev/null; then
+        break
+    fi
+    if ! kill -0 "$QPID" 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
 printf 'netuser\n' >&3 || true
 for _ in $(seq 1 300); do
     if grep -q "user net: OK" "$OUT" 2>/dev/null; then
@@ -76,6 +86,11 @@ exec 3>&-
 kill "$QPID" 2>/dev/null || true
 wait "$QPID" 2>/dev/null || true
 
+if ! grep -q "net: dhcp ip 10.0.2.15" "$OUT"; then
+    echo "network test: DHCP did not assign the QEMU lease"
+    grep -a "net:" "$OUT" | tail -10
+    exit 1
+fi
 if ! grep -q "user net: OK" "$OUT"; then
     echo "network test: userland client did not complete the TCP exchange"
     tail -20 "$OUT"

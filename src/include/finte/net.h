@@ -16,7 +16,21 @@ typedef struct fnet_info {
     uint32_t ip;
     uint32_t mask;
     uint32_t gateway;
+    uint32_t dns[2];
+    uint8_t dns_count;
+    uint8_t dhcp;
+    uint32_t lease_secs;
 } fnet_info_t;
+
+typedef struct fnet_dhcp_lease {
+    uint32_t ip;
+    uint32_t mask;
+    uint32_t gateway;
+    uint32_t server;
+    uint32_t dns[2];
+    uint8_t dns_count;
+    uint32_t lease_secs;
+} fnet_dhcp_lease_t;
 
 typedef struct fnet_hw {
     uint8_t mac[6];
@@ -39,6 +53,18 @@ int finte_net_config(uint32_t ip, uint32_t mask, uint32_t gateway);
 /* Resolve an IPv4 address to a MAC. Returns 0 on success. */
 int finte_net_arp(uint32_t ip, uint8_t mac[6], uint32_t timeout_ms);
 int finte_net_ping(uint32_t ip, uint32_t timeout_ms);
+
+/* DHCP client and DNS resolver. */
+int finte_net_dhcp(uint32_t timeout_ms);
+int finte_net_resolve(const char *name, uint32_t *ip, uint32_t timeout_ms);
+int finte_net_set_dns(uint32_t dns);
+
+/* Pure packet helpers, also exercised by the host tests. */
+int fnet_dhcp_parse(const uint8_t *p, size_t len, uint32_t xid,
+                    uint8_t want, fnet_dhcp_lease_t *out);
+int fnet_dns_build_query(const char *name, uint16_t id, uint8_t *buf,
+                         size_t cap);
+int fnet_dns_parse(const uint8_t *p, size_t len, uint16_t id, uint32_t *ip);
 
 /* TCP client sockets. A handle is positive; 0 is invalid. */
 int finte_net_tcp_connect(uint32_t ip, uint16_t port, uint32_t timeout_ms);

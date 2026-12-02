@@ -1714,7 +1714,7 @@ static const sh_command_t sh_command_table[] = {
     { "mem", "heap and core counters", cmd_mem },
     { "mkdir", "create a directory", cmd_mkdir },
     { "motd", "print the message of the day", cmd_motd },
-    { "net", "network info, ARP, ping and TCP test", cmd_net },
+    { "net", "network info, DHCP, DNS, ARP, ping and TCP test", cmd_net },
     { "netuser", "run the userland TCP client", cmd_netuser },
     { "stacktest", "grow a user stack past its initial pages", cmd_stacktest },
     { "aslrtest", "compare anonymous mapping addresses across processes", cmd_aslrtest },

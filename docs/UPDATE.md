@@ -2,6 +2,15 @@
 
 Short notes only. GitHub releases carry the per-commit changes.
 
+## 2026-12-03 — DHCP client and DNS resolver
+- The IPv4 stack gained an internal UDP receive path, a DHCP
+  DISCOVER/OFFER/REQUEST/ACK client and an A-record DNS resolver. `net dhcp`
+  applies the lease, mask, gateway, DNS server and lease time; `net dns`,
+  `net resolve` and host-name `net ping` use the resolver.
+- `make net-test` now requires a QEMU lease before running the existing
+  userland TCP exchange. Host tests cover DHCP option parsing and DNS query
+  building/answer parsing with compressed names.
+
 ## 2026-12-02 — stack ASLR and PIE validation
 - The initial user stack top is randomized per process over a 16 MiB window;
   the growable-stack guard and Linux brk limit are now per-process.

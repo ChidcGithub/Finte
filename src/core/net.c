@@ -22,6 +22,16 @@
 #define TCP_SOCKS 4u
 #define TCP_RX_MAX 4096u
 
+#define DHCP_CLIENT_PORT 68u
+#define DHCP_SERVER_PORT 67u
+#define DHCP_MAGIC 0x63825363u
+#define DHCP_MSG_OFFER 2u
+#define DHCP_MSG_ACK 5u
+#define DHCP_TX_MIN 300u
+#define DHCP_RX_MAX 600u
+#define DNS_PORT 53u
+#define DNS_RX_MAX 512u
+
 typedef struct arp_entry {
     int used;
     uint32_t ip;
@@ -46,6 +56,19 @@ typedef struct tcp_sock {
     uint32_t rxoff;
 } tcp_sock_t;
 
+/* One pending UDP receive. DHCP and DNS run one transaction at a time, so a
+ * single waiter keeps the stack allocation-free. */
+typedef struct udp_wait {
+    int active;
+    int done;
+    uint16_t lport;
+    uint8_t *buf;
+    size_t cap;
+    size_t len;
+    uint32_t src_ip;
+    uint16_t src_port;
+} udp_wait_t;
+
 enum {
     TCP_CLOSED = 0,
     TCP_SYN_SENT,
@@ -67,6 +90,7 @@ static uint32_t g_iss = 0x12340000;
 static uint32_t g_ping_id;
 static uint32_t g_ping_seq;
 static int g_ping_reply;
+static udp_wait_t g_udp_wait;
 
 #if defined(_WIN32)
 int fnet_hw_init(fnet_hw_t *hw)
@@ -308,6 +332,7 @@ static void icmp_rx(uint32_t src, const uint8_t *p, size_t len)
 }
 
 static void tcp_rx(uint32_t src, const uint8_t *p, size_t len);
+static void udp_rx(uint32_t src, uint32_t dst, const uint8_t *p, size_t len);
 
 static void ip_rx(const uint8_t *p, size_t len)
 {
@@ -323,7 +348,7 @@ static void ip_rx(const uint8_t *p, size_t len)
         return;
     }
     uint32_t dst = be32(p + 16);
-    if (dst != g_info.ip && dst != 0xFFFFFFFFu) {
+    if (dst != g_info.ip && dst != 0xFFFFFFFFu && !g_udp_wait.active) {
         return;
     }
     uint32_t src = be32(p + 12);
@@ -333,6 +358,8 @@ static void ip_rx(const uint8_t *p, size_t len)
         icmp_rx(src, payload, plen);
     } else if (p[9] == IP_TCP) {
         tcp_rx(src, payload, plen);
+    } else if (p[9] == IP_UDP) {
+        udp_rx(src, dst, payload, plen);
     }
 }
 
@@ -363,18 +390,23 @@ void finte_net_poll(void)
     g_poll_depth--;
 }
 
-int net_ip_send(uint32_t dst, uint8_t proto, const void *data, size_t len)
+static int ip_send_src(uint32_t src, uint32_t dst, uint8_t proto,
+                       const void *data, size_t len)
 {
     uint8_t mac[6];
-    uint32_t next = ((dst & g_info.mask) == (g_info.ip & g_info.mask))
-                        ? dst
-                        : g_info.gateway;
-    if (arp_lookup(next, mac) != 0) {
-        if (g_poll_depth) {
-            return -1;
-        }
-        if (finte_net_arp(next, mac, 2000) != 0) {
-            return -1;
+    if (dst == 0xFFFFFFFFu) {
+        finte_memset(mac, 0xFF, sizeof(mac));
+    } else {
+        uint32_t next = ((dst & g_info.mask) == (src & g_info.mask))
+                            ? dst
+                            : g_info.gateway;
+        if (arp_lookup(next, mac) != 0) {
+            if (g_poll_depth) {
+                return -1;
+            }
+            if (finte_net_arp(next, mac, 2000) != 0) {
+                return -1;
+            }
         }
     }
     if (len > FNET_MTU - 20) {
@@ -385,15 +417,134 @@ int net_ip_send(uint32_t dst, uint8_t proto, const void *data, size_t len)
     pkt[1] = 0;
     put16(pkt + 2, (uint16_t)(20 + len));
     put16(pkt + 4, (uint16_t)(g_ip_id++ & 0xFFFF));
-    put16(pkt + 6, 0x4000);
+    pkt[6] = 0x40;
+    pkt[7] = 0;
     pkt[8] = 64;
     pkt[9] = proto;
     put16(pkt + 10, 0);
-    put32(pkt + 12, g_info.ip);
+    put32(pkt + 12, src);
     put32(pkt + 16, dst);
     put16(pkt + 10, csum_finish(csum_add(0, pkt, 20)));
     finte_memcpy(pkt + 20, data, len);
     return eth_send(mac, ETH_IP, pkt, 20 + len);
+}
+
+int net_ip_send(uint32_t dst, uint8_t proto, const void *data, size_t len)
+{
+    return ip_send_src(g_info.ip, dst, proto, data, len);
+}
+
+static uint16_t udp_csum(uint32_t src, uint32_t dst, const uint8_t *seg,
+                         size_t len)
+{
+    uint8_t pseudo[12];
+    put32(pseudo, src);
+    put32(pseudo + 4, dst);
+    pseudo[8] = 0;
+    pseudo[9] = IP_UDP;
+    put16(pseudo + 10, (uint16_t)len);
+    uint32_t sum = csum_add(0, pseudo, sizeof(pseudo));
+    return csum_finish(csum_add(sum, seg, len));
+}
+
+static int udp_emit_from(uint32_t src, uint16_t lport, uint32_t dst,
+                         uint16_t rport, const void *data, size_t len)
+{
+    if (len > FNET_MTU - 28) {
+        return FINTE_ERR_LIMIT;
+    }
+    uint8_t seg[8 + FNET_MTU];
+    put16(seg, lport);
+    put16(seg + 2, rport);
+    put16(seg + 4, (uint16_t)(8 + len));
+    put16(seg + 6, 0);
+    finte_memcpy(seg + 8, data, len);
+    uint16_t c = udp_csum(src, dst, seg, 8 + len);
+    if (c == 0) {
+        c = 0xFFFF;
+    }
+    put16(seg + 6, c);
+    return ip_send_src(src, dst, IP_UDP, seg, 8 + len);
+}
+
+static int udp_emit(uint16_t lport, uint32_t dst, uint16_t rport,
+                    const void *data, size_t len)
+{
+    return udp_emit_from(g_info.ip, lport, dst, rport, data, len);
+}
+
+static int udp_wait_begin(uint16_t lport, void *buf, size_t cap)
+{
+    if (!g_up || !buf || cap == 0) {
+        return FINTE_ERR_INVAL;
+    }
+    if (g_udp_wait.active) {
+        return FINTE_ERR_BUSY;
+    }
+    g_udp_wait.active = 1;
+    g_udp_wait.done = 0;
+    g_udp_wait.lport = lport;
+    g_udp_wait.buf = (uint8_t *)buf;
+    g_udp_wait.cap = cap;
+    g_udp_wait.len = 0;
+    g_udp_wait.src_ip = 0;
+    g_udp_wait.src_port = 0;
+    return 0;
+}
+
+static int udp_wait_finish(uint32_t timeout_ms, uint32_t *src_ip,
+                           uint16_t *src_port)
+{
+    uint64_t deadline = hal_cycles() + ms_cycles(timeout_ms);
+    while (!g_udp_wait.done && hal_cycles() < deadline) {
+        finte_net_poll();
+        hal_yield();
+    }
+    int len = g_udp_wait.done ? (int)g_udp_wait.len : FINTE_ERR_NOENT;
+    if (src_ip) {
+        *src_ip = g_udp_wait.src_ip;
+    }
+    if (src_port) {
+        *src_port = g_udp_wait.src_port;
+    }
+    g_udp_wait.active = 0;
+    g_udp_wait.done = 0;
+    return len;
+}
+
+static void udp_wait_cancel(void)
+{
+    g_udp_wait.active = 0;
+    g_udp_wait.done = 0;
+}
+
+static void udp_rx(uint32_t src, uint32_t dst, const uint8_t *p, size_t len)
+{
+    if (len < 8) {
+        return;
+    }
+    uint16_t sport = be16(p);
+    uint16_t dport = be16(p + 2);
+    uint16_t ulen = be16(p + 4);
+    if (ulen < 8 || ulen > len) {
+        return;
+    }
+    uint16_t c = be16(p + 6);
+    if (c != 0 && udp_csum(src, dst, p, ulen) != 0) {
+        return;
+    }
+    if (!g_udp_wait.active || dport != g_udp_wait.lport) {
+        return;
+    }
+    size_t n = ulen - 8;
+    if (n > g_udp_wait.cap) {
+        n = g_udp_wait.cap;
+    }
+    finte_memcpy(g_udp_wait.buf, p + 8, n);
+    g_udp_wait.len = n;
+    g_udp_wait.src_ip = src;
+    g_udp_wait.src_port = sport;
+    g_udp_wait.done = 1;
 }
 
 int finte_net_arp(uint32_t ip, uint8_t mac[6], uint32_t timeout_ms)
@@ -447,6 +598,339 @@ int finte_net_ping(uint32_t ip, uint32_t timeout_ms)
         }
     }
     return FINTE_ERR_NOENT;
+}
+
+static const uint8_t *dns_skip_name(const uint8_t *p, const uint8_t *end)
+{
+    while (p < end) {
+        uint8_t c = *p++;
+        if (c == 0) {
+            return p;
+        }
+        if ((c & 0xC0) == 0xC0) {
+            return p < end ? p + 1 : NULL;
+        }
+        if (c & 0xC0) {
+            return NULL;
+        }
+        if ((size_t)c > (size_t)(end - p)) {
+            return NULL;
+        }
+        p += c;
+    }
+    return NULL;
+}
+
+int fnet_dhcp_parse(const uint8_t *p, size_t len, uint32_t xid,
+                    uint8_t want, fnet_dhcp_lease_t *out)
+{
+    if (!p || !out || len < 240) {
+        return FINTE_ERR_INVAL;
+    }
+    if (p[0] != 2 || be32(p + 4) != xid ||
+        be32(p + 236) != DHCP_MAGIC) {
+        return FINTE_ERR_NOENT;
+    }
+    finte_memset(out, 0, sizeof(*out));
+    out->ip = be32(p + 16);
+    uint8_t type = 0;
+    const uint8_t *o = p + 240;
+    const uint8_t *end = p + len;
+    while (o < end) {
+        uint8_t code = *o++;
+        if (code == 0) {
+            continue;
+        }
+        if (code == 255) {
+            break;
+        }
+        if (o >= end) {
+            break;
+        }
+        uint8_t olen = *o++;
+        if ((size_t)olen > (size_t)(end - o)) {
+            break;
+        }
+        if (code == 53 && olen >= 1) {
+            type = o[0];
+        } else if (code == 54 && olen >= 4) {
+            out->server = be32(o);
+        } else if (code == 1 && olen >= 4) {
+            out->mask = be32(o);
+        } else if (code == 3 && olen >= 4) {
+            out->gateway = be32(o);
+        } else if (code == 6 && olen >= 4) {
+            uint8_t n = (uint8_t)(olen / 4);
+            if (n > 2) {
+                n = 2;
+            }
+            out->dns_count = n;
+            for (uint8_t i = 0; i < n; i++) {
+                out->dns[i] = be32(o + (uint32_t)i * 4);
+            }
+        } else if (code == 51 && olen >= 4) {
+            out->lease_secs = be32(o);
+        }
+        o += olen;
+    }
+    if (type != want) {
+        return FINTE_ERR_NOENT;
+    }
+    if (out->ip == 0) {
+        return FINTE_ERR_IO;
+    }
+    if (out->mask == 0) {
+        out->mask = FNET_IP(255, 255, 255, 0);
+    }
+    return 0;
+}
+
+static void dhcp_build(uint8_t *p, uint32_t xid, uint8_t type,
+                       uint32_t requested, uint32_t server)
+{
+    finte_memset(p, 0, DHCP_TX_MIN);
+    p[0] = 1; /* BOOTREQUEST */
+    p[1] = 1; /* Ethernet */
+    p[2] = 6; /* MAC length */
+    put32(p + 4, xid);
+    put16(p + 10, 0x8000); /* broadcast reply */
+    finte_memcpy(p + 28, g_info.mac, 6);
+    put32(p + 236, DHCP_MAGIC);
+    uint8_t *o = p + 240;
+    *o++ = 53;
+    *o++ = 1;
+    *o++ = type;
+    if (type == 3) { /* DHCPREQUEST */
+        *o++ = 50;
+        *o++ = 4;
+        put32(o, requested);
+        o += 4;
+        if (server) {
+            *o++ = 54;
+            *o++ = 4;
+            put32(o, server);
+            o += 4;
+        }
+    }
+    *o++ = 55; /* parameter request list */
+    *o++ = 4;
+    *o++ = 1; /* subnet mask */
+    *o++ = 3; /* router */
+    *o++ = 6; /* DNS */
+    *o++ = 42;
+    *o++ = 255;
+}
+
+int finte_net_dhcp(uint32_t timeout_ms)
+{
+    if (!g_up) {
+        return FINTE_ERR_NOENT;
+    }
+    if (timeout_ms == 0) {
+        timeout_ms = 5000;
+    }
+    uint32_t per = timeout_ms / 3;
+    if (per < 500) {
+        per = 500;
+    }
+    uint32_t xid = (uint32_t)(hal_now_ns() >> 8) ^ 0x46544E45u;
+    uint8_t pkt[DHCP_TX_MIN];
+    uint8_t rx[DHCP_RX_MAX];
+    fnet_dhcp_lease_t offer;
+    fnet_dhcp_lease_t lease;
+    int got = 0;
+
+    for (int attempt = 0; attempt < 3 && !got; attempt++) {
+        dhcp_build(pkt, xid, 1, 0, 0); /* DHCPDISCOVER */
+        if (udp_wait_begin(DHCP_CLIENT_PORT, rx, sizeof(rx)) != 0) {
+            return FINTE_ERR_BUSY;
+        }
+        if (udp_emit_from(0, DHCP_CLIENT_PORT, 0xFFFFFFFFu,
+                          DHCP_SERVER_PORT, pkt, sizeof(pkt)) != 0) {
+            udp_wait_cancel();
+            return FINTE_ERR_IO;
+        }
+        int n = udp_wait_finish(per, NULL, NULL);
+        if (n >= 240 && finte_memcmp(rx + 28, g_info.mac, 6) == 0 &&
+            fnet_dhcp_parse(rx, (size_t)n, xid, DHCP_MSG_OFFER,
+                            &offer) == 0) {
+            got = 1;
+        }
+    }
+    if (!got) {
+        return FINTE_ERR_NOENT;
+    }
+
+    got = 0;
+    for (int attempt = 0; attempt < 3 && !got; attempt++) {
+        dhcp_build(pkt, xid, 3, offer.ip, offer.server); /* DHCPREQUEST */
+        if (udp_wait_begin(DHCP_CLIENT_PORT, rx, sizeof(rx)) != 0) {
+            return FINTE_ERR_BUSY;
+        }
+        if (udp_emit_from(0, DHCP_CLIENT_PORT, 0xFFFFFFFFu,
+                          DHCP_SERVER_PORT, pkt, sizeof(pkt)) != 0) {
+            udp_wait_cancel();
+            return FINTE_ERR_IO;
+        }
+        int n = udp_wait_finish(per, NULL, NULL);
+        if (n >= 240 && finte_memcmp(rx + 28, g_info.mac, 6) == 0 &&
+            fnet_dhcp_parse(rx, (size_t)n, xid, DHCP_MSG_ACK,
+                            &lease) == 0) {
+            got = 1;
+        }
+    }
+    if (!got) {
+        return FINTE_ERR_NOENT;
+    }
+
+    if (lease.mask == 0) {
+        lease.mask = FNET_IP(255, 255, 255, 0);
+    }
+    finte_net_config(lease.ip, lease.mask, lease.gateway);
+    g_info.dhcp = 1;
+    g_info.lease_secs = lease.lease_secs;
+    g_info.dns_count = lease.dns_count;
+    g_info.dns[0] = lease.dns[0];
+    g_info.dns[1] = lease.dns[1];
+    return 0;
+}
+
+int fnet_dns_build_query(const char *name, uint16_t id, uint8_t *buf,
+                         size_t cap)
+{
+    if (!name || !buf) {
+        return FINTE_ERR_INVAL;
+    }
+    size_t nlen = finte_strlen(name);
+    if (nlen == 0 || nlen > 253 || cap < 12 + nlen + 2 + 4) {
+        return FINTE_ERR_LIMIT;
+    }
+    finte_memset(buf, 0, 12);
+    put16(buf, id);
+    put16(buf + 2, 0x0100); /* standard query, recursion desired */
+    put16(buf + 4, 1);
+    uint8_t *o = buf + 12;
+    const char *s = name;
+    while (*s) {
+        const char *dot = s;
+        while (*dot && *dot != '.') {
+            dot++;
+        }
+        size_t l = (size_t)(dot - s);
+        if (l == 0 || l > 63) {
+            return FINTE_ERR_INVAL;
+        }
+        *o++ = (uint8_t)l;
+        for (size_t i = 0; i < l; i++) {
+            *o++ = (uint8_t)s[i];
+        }
+        if (*dot == '.') {
+            s = dot + 1;
+            if (*s == 0) {
+                break;
+            }
+        } else {
+            s = dot;
+        }
+    }
+    *o++ = 0;
+    put16(o, 1); /* A */
+    o += 2;
+    put16(o, 1); /* IN */
+    o += 2;
+    if ((size_t)(o - (buf + 12)) > 255) {
+        return FINTE_ERR_LIMIT;
+    }
+    return (int)(o - buf);
+}
+
+int fnet_dns_parse(const uint8_t *p, size_t len, uint16_t id, uint32_t *ip)
+{
+    if (!p || !ip || len < 12) {
+        return FINTE_ERR_INVAL;
+    }
+    if (be16(p) != id) {
+        return FINTE_ERR_NOENT;
+    }
+    uint16_t flags = be16(p + 2);
+    if (!(flags & 0x8000) || (flags & 0x000F) != 0) {
+        return FINTE_ERR_NOENT;
+    }
+    uint16_t qd = be16(p + 4);
+    uint16_t an = be16(p + 6);
+    if (qd < 1 || an < 1) {
+        return FINTE_ERR_NOENT;
+    }
+    const uint8_t *end = p + len;
+    const uint8_t *q = dns_skip_name(p + 12, end);
+    if (!q || q + 4 > end) {
+        return FINTE_ERR_IO;
+    }
+    q += 4;
+    for (uint16_t i = 0; i < an; i++) {
+        q = dns_skip_name(q, end);
+        if (!q || q + 10 > end) {
+            return FINTE_ERR_IO;
+        }
+        uint16_t type = be16(q);
+        uint16_t cls = be16(q + 2);
+        uint16_t rdlen = be16(q + 8);
+        q += 10;
+        if (q + rdlen > end) {
+            return FINTE_ERR_IO;
+        }
+        if (type == 1 && cls == 1 && rdlen == 4) {
+            *ip = be32(q);
+            return 0;
+        }
+        q += rdlen;
+    }
+    return FINTE_ERR_NOENT;
+}
+
+int finte_net_resolve(const char *name, uint32_t *ip, uint32_t timeout_ms)
+{
+    if (!g_up || !name || !ip) {
+        return FINTE_ERR_INVAL;
+    }
+    uint32_t server = g_info.dns_count ? g_info.dns[0] : g_info.gateway;
+    if (server == 0) {
+        return FINTE_ERR_NOENT;
+    }
+    uint8_t q[DNS_RX_MAX];
+    uint16_t id = (uint16_t)(hal_now_ns() >> 7);
+    int qlen = fnet_dns_build_query(name, id, q, sizeof(q));
+    if (qlen < 0) {
+        return qlen;
+    }
+    uint16_t lport = g_next_port++;
+    if (g_next_port < 49152) {
+        g_next_port = 49152;
+    }
+    uint8_t rx[DNS_RX_MAX];
+    if (udp_wait_begin(lport, rx, sizeof(rx)) != 0) {
+        return FINTE_ERR_BUSY;
+    }
+    if (udp_emit(lport, server, DNS_PORT, q, (size_t)qlen) != 0) {
+        udp_wait_cancel();
+        return FINTE_ERR_IO;
+    }
+    int n = udp_wait_finish(timeout_ms, NULL, NULL);
+    if (n <= 0) {
+        return FINTE_ERR_NOENT;
+    }
+    return fnet_dns_parse(rx, (size_t)n, id, ip);
+}
+
+int finte_net_set_dns(uint32_t dns)
+{
+    if (!g_up) {
+        return FINTE_ERR_NOENT;
+    }
+    g_info.dns[0] = dns;
+    g_info.dns[1] = 0;
+    g_info.dns_count = dns ? 1 : 0;
+    return 0;
 }
 
 static tcp_sock_t *tcp_find(uint16_t lport, uint32_t rip, uint16_t rport)
@@ -838,18 +1322,87 @@ void finte_net_command(int argc, char **argv)
         print_ip(g_info.gateway, line, sizeof(line));
         net_print(" gateway ");
         net_print(line);
-        net_print("\n");
+        if (g_info.dns_count) {
+            print_ip(g_info.dns[0], line, sizeof(line));
+            net_print(" dns ");
+            net_print(line);
+        }
+        net_print(g_info.dhcp ? " dhcp 1\n" : " dhcp 0\n");
         return;
     }
     if (finte_strcmp(sub, "config") == 0 && argc >= 5) {
-        uint32_t ip = 0, mask = 0, gw = 0;
+        uint32_t ip = 0, mask = 0, gw = 0, dns = 0;
         if (parse_ip(argv[2], &ip) != 0 || parse_ip(argv[3], &mask) != 0 ||
-            parse_ip(argv[4], &gw) != 0) {
+            parse_ip(argv[4], &gw) != 0 ||
+            (argc >= 6 && parse_ip(argv[5], &dns) != 0)) {
             net_print("net: bad address\n");
             return;
         }
         finte_net_config(ip, mask, gw);
+        g_info.dhcp = 0;
+        if (argc >= 6) {
+            finte_net_set_dns(dns);
+        }
         net_print("net: configured\n");
+        return;
+    }
+    if (finte_strcmp(sub, "dhcp") == 0) {
+        uint32_t timeout = 5000;
+        if (argc >= 3) {
+            timeout = 0;
+            for (const char *p = argv[2]; *p; p++) {
+                if (*p < '0' || *p > '9') {
+                    net_print("net: bad timeout\n");
+                    return;
+                }
+                timeout = timeout * 10 + (uint32_t)(*p - '0');
+            }
+        }
+        if (finte_net_dhcp(timeout) != 0) {
+            net_print("net: dhcp failed\n");
+            return;
+        }
+        print_ip(g_info.ip, line, sizeof(line));
+        net_print("net: dhcp ip ");
+        net_print(line);
+        print_ip(g_info.mask, line, sizeof(line));
+        net_print(" mask ");
+        net_print(line);
+        print_ip(g_info.gateway, line, sizeof(line));
+        net_print(" gateway ");
+        net_print(line);
+        if (g_info.dns_count) {
+            print_ip(g_info.dns[0], line, sizeof(line));
+            net_print(" dns ");
+            net_print(line);
+        }
+        finte_format(line, sizeof(line), " lease %u\n",
+                     (unsigned)g_info.lease_secs);
+        net_print(line);
+        return;
+    }
+    if (finte_strcmp(sub, "dns") == 0 && argc >= 3) {
+        uint32_t dns = 0;
+        if (parse_ip(argv[2], &dns) != 0) {
+            net_print("net: bad address\n");
+            return;
+        }
+        finte_net_set_dns(dns);
+        net_print("net: dns configured\n");
+        return;
+    }
+    if (finte_strcmp(sub, "resolve") == 0 && argc >= 3) {
+        uint32_t ip = 0;
+        if (finte_net_resolve(argv[2], &ip, 5000) != 0) {
+            net_print("net: resolve failed\n");
+            return;
+        }
+        print_ip(ip, line, sizeof(line));
+        net_print("net: ");
+        net_print(argv[2]);
+        net_print(" ");
+        net_print(line);
+        net_print("\n");
         return;
     }
     if (finte_strcmp(sub, "arp") == 0 && argc >= 3) {
@@ -871,8 +1424,9 @@ void finte_net_command(int argc, char **argv)
     }
     if (finte_strcmp(sub, "ping") == 0 && argc >= 3) {
         uint32_t ip = 0;
-        if (parse_ip(argv[2], &ip) != 0) {
-            net_print("net: bad address\n");
+        if (parse_ip(argv[2], &ip) != 0 &&
+            finte_net_resolve(argv[2], &ip, 5000) != 0) {
+            net_print("net: resolve failed\n");
             return;
         }
         if (finte_net_ping(ip, 2000) == 0) {
@@ -897,6 +1451,7 @@ void finte_net_command(int argc, char **argv)
         net_test((uint16_t)port);
         return;
     }
-    net_print("usage: net info | net config <ip> <mask> <gw> | "
-              "net arp <ip> | net ping <ip> | net test [port]\n");
+    net_print("usage: net info | net config <ip> <mask> <gw> [dns] | "
+              "net dhcp | net dns <ip> | net resolve <host> | "
+              "net arp <ip> | net ping <ip|host> | net test [port]\n");
 }

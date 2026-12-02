@@ -542,20 +542,23 @@ The disk manager is a thin layer over block devices and filesystems:
   names stay on the current disk directory or the ramdisk.
 - **Filesystems**: NTFS, ext4 and lfc1 implement `fdfs_ops_t` in
   `src/core/fs_internal.h`. NTFS is writable for files and directories:
-  files can use multiple non-resident runs allocated through `$Bitmap`, and
-  new directories get a resident `$INDEX_ROOT`; new index allocation blocks
-  and directory rename/unlink are not implemented. lfc1 v5 is writable with
+  files can use multiple non-resident runs allocated through `$Bitmap`, new
+  directories get a resident `$INDEX_ROOT`, and a full root grows into one
+  `$INDEX_ALLOCATION` block. Directory rename and empty-directory unlink are
+  supported; multi-block B-tree splits are not. lfc1 v5 is writable with
   mode/uid/gid/mtime and a
   superblock commit journal, a data redo record, incremental sync and
   free-space reuse. ext4 is writable for extent volumes with a clean journal;
   it updates the bitmaps, group descriptors and checksums directly. FAT32 is
   writable with 8.3 short names.
 - **Network**: a PCI scan finds the AMD PCnet-PCI NIC; a polled driver feeds
-  Ethernet/ARP/IPv4/ICMP and a TCP client. The `net` shell command drives it.
-  Socket descriptors live in the process open-file table; native `socket`,
-  `connect`, `send` and `recv` syscalls use the same stack, and `netuser` runs
-  the ring-3 `net.elf` client. `make net-test` checks the userland exchange
-  against a host peer.
+  Ethernet/ARP/IPv4/ICMP, an internal UDP path, a DHCP client, a DNS resolver
+  and a TCP client. The `net` shell command can request a lease, set a static
+  address or resolver, resolve names, ping and run a TCP exchange. Socket
+  descriptors live in the process open-file table; native `socket`, `connect`,
+  `send` and `recv` syscalls use the TCP stack, and `netuser` runs the ring-3
+  `net.elf` client. `make net-test` checks the DHCP lease and the userland TCP
+  exchange against a host peer.
 - **lfc1 writes**: mount loads the whole tree into RAM (4096 nodes, 64 MiB data,
   64 KiB directory blobs) and builds a free-space list. Mutations update RAM
   only. `sync` allocates new extents only for dirty files and the directory

@@ -3,6 +3,7 @@
 #include "finte/boot.h"
 #include "finte/demo.h"
 #include "finte/guest.h"
+#include "finte/net.h"
 
 #include <stdio.h>
 
@@ -944,6 +945,98 @@ static void test_format(void)
               "ok A -12 42 beef BEEF 0000beef -1234567890123 0x1234 %") == 0);
 }
 
+static void t_put16(uint8_t *p, uint16_t v)
+{
+    p[0] = (uint8_t)(v >> 8);
+    p[1] = (uint8_t)v;
+}
+
+static void t_put32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)(v >> 24);
+    p[1] = (uint8_t)(v >> 16);
+    p[2] = (uint8_t)(v >> 8);
+    p[3] = (uint8_t)v;
+}
+
+static void t_put_ip(uint8_t *p, uint32_t ip)
+{
+    t_put32(p, ip);
+}
+
+static void test_net_packet_parsing(void)
+{
+    const uint32_t xid = 0xC0FFEE42u;
+    const uint32_t lease_ip = FNET_IP(10, 0, 2, 15);
+    uint8_t dhcp[300];
+    finte_memset(dhcp, 0, sizeof(dhcp));
+    dhcp[0] = 2; /* BOOTREPLY */
+    dhcp[1] = 1;
+    dhcp[2] = 6;
+    t_put32(dhcp + 4, xid);
+    t_put_ip(dhcp + 16, lease_ip);
+    t_put_ip(dhcp + 20, FNET_IP(10, 0, 2, 2));
+    dhcp[28] = 0x52; /* chaddr; the client checks this itself */
+    t_put32(dhcp + 236, 0x63825363u);
+    uint8_t *o = dhcp + 240;
+    *o++ = 53; *o++ = 1; *o++ = 5; /* ACK */
+    *o++ = 54; *o++ = 4; t_put_ip(o, FNET_IP(10, 0, 2, 2)); o += 4;
+    *o++ = 1; *o++ = 4; t_put_ip(o, FNET_IP(255, 255, 255, 0)); o += 4;
+    *o++ = 3; *o++ = 4; t_put_ip(o, FNET_IP(10, 0, 2, 2)); o += 4;
+    *o++ = 6; *o++ = 8;
+    t_put_ip(o, FNET_IP(10, 0, 2, 3)); o += 4;
+    t_put_ip(o, FNET_IP(1, 1, 1, 1)); o += 4;
+    *o++ = 51; *o++ = 4; t_put32(o, 86400); o += 4;
+    *o++ = 255;
+
+    fnet_dhcp_lease_t lease;
+    CHECK(fnet_dhcp_parse(dhcp, sizeof(dhcp), xid, 5, &lease) == 0);
+    CHECK(lease.ip == lease_ip);
+    CHECK(lease.mask == FNET_IP(255, 255, 255, 0));
+    CHECK(lease.gateway == FNET_IP(10, 0, 2, 2));
+    CHECK(lease.server == FNET_IP(10, 0, 2, 2));
+    CHECK(lease.dns_count == 2);
+    CHECK(lease.dns[0] == FNET_IP(10, 0, 2, 3));
+    CHECK(lease.dns[1] == FNET_IP(1, 1, 1, 1));
+    CHECK(lease.lease_secs == 86400);
+    CHECK(fnet_dhcp_parse(dhcp, sizeof(dhcp), xid + 1, 5, &lease) ==
+          FINTE_ERR_NOENT);
+    CHECK(fnet_dhcp_parse(dhcp, sizeof(dhcp), xid, 2, &lease) ==
+          FINTE_ERR_NOENT);
+
+    uint8_t query[128];
+    int qlen = fnet_dns_build_query("www.example.com", 0x1234, query,
+                                    sizeof(query));
+    CHECK(qlen == 33);
+    CHECK(query[0] == 0x12 && query[1] == 0x34);
+    CHECK(query[2] == 0x01 && query[3] == 0x00);
+    CHECK(query[4] == 0 && query[5] == 1);
+    CHECK(finte_memcmp(query + 12,
+                       "\x03www\x07" "example\x03" "com\x00", 17) == 0);
+
+    uint8_t reply[128];
+    finte_memcpy(reply, query, 12);
+    t_put16(reply + 2, 0x8180); /* QR, RD, RA, NOERROR */
+    t_put16(reply + 6, 1);      /* ANCOUNT */
+    finte_memcpy(reply + 12, query + 12, (size_t)qlen - 12);
+    uint8_t *a = reply + qlen;
+    *a++ = 0xC0; *a++ = 0x0C; /* compressed name -> question */
+    t_put16(a, 1); a += 2;    /* A */
+    t_put16(a, 1); a += 2;    /* IN */
+    t_put32(a, 60); a += 4;   /* TTL */
+    t_put16(a, 4); a += 2;    /* RDLENGTH */
+    t_put_ip(a, FNET_IP(93, 184, 216, 34)); a += 4;
+
+    uint32_t ip = 0;
+    CHECK(fnet_dns_parse(reply, (size_t)(a - reply), 0x1234, &ip) == 0);
+    CHECK(ip == FNET_IP(93, 184, 216, 34));
+    CHECK(fnet_dns_parse(reply, (size_t)(a - reply), 0x1235, &ip) ==
+          FINTE_ERR_NOENT);
+    t_put16(reply + 2, 0x8183); /* NXDOMAIN */
+    CHECK(fnet_dns_parse(reply, (size_t)(a - reply), 0x1234, &ip) ==
+          FINTE_ERR_NOENT);
+}
+
 struct testcase {
     const char *name;
     void (*fn)(void);
@@ -973,6 +1066,7 @@ static const struct testcase g_tests[] = {
     { "physical memory manager", test_pmm },
     { "PMM churn and fragmentation", test_pmm_churn },
     { "process address spaces", test_process_space },
+    { "network packet parsing", test_net_packet_parsing },
     { "formatter", test_format },
 };
 

@@ -25,7 +25,7 @@ Finte is a from-scratch x86_64/arm64 system core and a small CLI OS. It has its 
 - **Boots in QEMU** under SeaBIOS and OVMF, and runs a **CLI shell** with VGA text (BIOS) or a GOP framebuffer (UEFI).
 - **Startup POST** checks boot protocol, boot info, CPU mode, GDT/IDT, kernel mapping, TSC and heap, then runs **147 core checks** before the shell starts.
 - **Disk manager** with MBR/GPT partitions, ATA PIO (BIOS), AHCI (UEFI; firmware Block I/O only if `fw_services`), writable **lfc1 v5** with mode/uid/gid/mtime metadata, a data redo record and incremental sync, writable **ext4** for extent volumes with a clean journal, writable **FAT32**, and writable **NTFS** files (resident and allocated non-resident data). An 8-entry read cache, superblock-last sync, host `lfc1ck.py` validation/compaction, and capability-backed file handles.
-- **Networking**: PCI configuration space discovery of the AMD PCnet-PCI NIC, a polled Ethernet driver, ARP, IPv4, ICMP echo and a TCP client. The shell's `net` command prints the MAC/address, configures a static IPv4 address, resolves ARP, pings, and runs a TCP exchange. Native `socket`/`connect`/`send`/`recv` syscalls expose the same stack to user programs, and `netuser` runs a ring-3 TCP client (`user net.elf`). `make net-test` checks the userland client against a host loopback server; `make net-iommu-test` runs the same exchange with the NIC behind a VT-d second-level domain.
+- **Networking**: PCI configuration space discovery of the AMD PCnet-PCI NIC, a polled Ethernet driver, ARP, IPv4, ICMP echo, a DHCP client, DNS A-record resolution and a TCP client. The shell's `net` command prints the MAC/address, runs DHCP or configures a static IPv4 address, sets the resolver, resolves host names, resolves ARP, pings, and runs a TCP exchange. Native `socket`/`connect`/`send`/`recv` syscalls expose the TCP stack to user programs, and `netuser` runs a ring-3 TCP client (`user net.elf`). `make net-test` obtains a QEMU DHCP lease, checks the lease, then runs the userland client against a host loopback server; `make net-iommu-test` runs the same exchange with the NIC behind a VT-d second-level domain.
 - **Static and dynamic Linux userspace**: the `linux` shell command runs real static-pie musl binaries and dynamically linked musl binaries in a private ring-3 address space with a Linux initial stack/auxv, `syscall` entry, FS-based TLS, `clone(CLONE_VM)` threads and a polling `futex`. `openat`/`read`/`fstat` and file-backed `mmap` work against initrd and disk files; `execve` replaces the image, and `PT_INTERP` loads `/lib/ld-musl-x86_64.so.1` from the mounted disk, the musl loader opens/maps `/lib/libfoo.so` through the file-backed syscalls, and the initial stack top is randomized over a 16 MiB window. `make linux-test` validates a musl hello (TLS/malloc/clock/getrandom/file mmap), an `execve` transition, dynamic and shared-library musl programs, and a `pthread_create`/`pthread_join`. This is separate from the older capability-flow `compat` persona.
 - **Shell** with `cd`/`pwd`, `write`, `mkdir`, `rm`, `touch`, `cp`, `mv`, `head`, `tail`, `hexdump`, `tree`, `df`, `sync`, history, arrows, home/end/delete and tab completion, in addition to the diagnostic commands.
 - **Timer preemption**: PIT at 100 Hz on the x86 BSP, calibrated LAPIC timers on x86 APs, and the AArch64 generic timer through GICv2 PPI 30. Flows run with interrupts enabled; the scheduler and verb dispatcher run with them off. The `preempt` command proves two non-yielding flows make progress.
@@ -88,7 +88,7 @@ make ext4-write-test # ext4 create/append/rename/truncate/unlink + e2fsck
 make ntfs-write-test # host NTFS create/write/truncate/rename/unlink + ntfsfix
 make qemu-ntfs-write-test # the same NTFS operations through the booted shell
 make fat-test       # FAT32 create/append/rename/truncate/unlink + fsck.fat
-make net-test       # userland TCP client over a PCI NIC, host loopback peer
+make net-test       # DHCP lease, then userland TCP over a PCI NIC
 make net-iommu-test # same TCP exchange with the PCnet rings behind VT-d
 make recovery-test  # UEFI loader falls back to KERNEL.BAK
 make update-test   # signed A/B slots; corrupt A rolls back to B
@@ -616,11 +616,13 @@ The performance argument is structural: handles are direct indexes, capability c
   journal; it updates bitmaps, group descriptors and checksums but does not
   replay or write the jbd2 journal, so a crash can require `e2fsck`. FAT32
   writes use 8.3 short names and update FAT/FSInfo; long-name creation and
-  exFAT are not implemented. NTFS allocates multiple data runs but does not
-  allocate new directory index blocks; there is no trim.
-- **Networking scope.** IPv4 only, one statically configured address per boot,
-  no DHCP client, IPv6, fragmentation, UDP sockets, `bind`/`listen`/`accept`,
-  `poll`/`select` or non-blocking sockets. The userland ABI has `socket`,
+  exFAT are not implemented. NTFS allocates multiple data runs and grows a
+  full directory index root into one `$INDEX_ALLOCATION` block; multi-block
+  B-tree splits are not implemented, and there is no trim.
+- **Networking scope.** IPv4 only, DHCP or a static address, DNS A-record
+  resolution, no IPv6, fragmentation, user-visible UDP sockets,
+  `bind`/`listen`/`accept`, `poll`/`select` or non-blocking sockets. The stack
+  has an internal UDP path used by DHCP and DNS. The userland ABI has `socket`,
   `connect`, `send` and `recv` (plus `read`/`write`/`close`). The PCnet driver
   is polled, x86-only and uses one receive/transmit ring; there is no NIC IRQ
   or device hotplug.
