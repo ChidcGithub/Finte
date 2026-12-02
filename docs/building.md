@@ -276,6 +276,7 @@ partitions, then reads all three through the host simulator. It needs
 make disk-test
 make qemu-disk-test       # BIOS / ATA PIO
 make qemu-uefi-disk-test  # UEFI / AHCI
+make qemu-uefi-disk-iommu-test # UEFI / AHCI through VT-d
 ```
 
 The QEMU targets attach `build/disk-test.img` as the second IDE/SATA disk and

@@ -6,6 +6,7 @@
 #include "finte/uefi.h"
 #include "blk.h"
 #include "hal_x86.h"
+#include "iommu.h"
 #include "xhci.h"
 
 #define ATA_MAX 4
@@ -302,17 +303,29 @@ typedef struct ahci_dev {
     uint8_t *fis;
     uint8_t *ct;
     uint8_t *idbuf;
+    uint8_t *bounce;
     char name[FBLK_NAME_MAX];
 } ahci_dev_t;
+
+#define AHCI_BOUNCE_BYTES (128u * 512u)
+
+/* Every address the HBA may DMA to lives in this one block: command lists,
+ * FIS, command tables, ID buffers and the bounce buffer used for sector data.
+ * The IOMMU maps only this block, so PRDT entries cannot name kernel memory. */
+typedef struct ahci_dma {
+    uint8_t cl[AHCI_MAX_DEV][1024] __attribute__((aligned(1024)));
+    uint8_t fis[AHCI_MAX_DEV][256] __attribute__((aligned(256)));
+    uint8_t ct[AHCI_MAX_DEV][1024] __attribute__((aligned(128)));
+    uint8_t id[AHCI_MAX_DEV][512] __attribute__((aligned(16)));
+    uint8_t bounce[AHCI_MAX_DEV][AHCI_BOUNCE_BYTES]
+        __attribute__((aligned(4096)));
+} ahci_dma_t;
 
 static ahci_dev_t g_ahci[AHCI_MAX_DEV];
 static int g_ahci_count;
 static fboot_blk_t g_fw[FINTE_BOOT_BLK_MAX];
 static int g_fw_count;
-static uint8_t g_cl[AHCI_MAX_DEV][1024] __attribute__((aligned(1024)));
-static uint8_t g_fis[AHCI_MAX_DEV][256] __attribute__((aligned(256)));
-static uint8_t g_ct[AHCI_MAX_DEV][1024] __attribute__((aligned(128)));
-static uint8_t g_id[AHCI_MAX_DEV][512] __attribute__((aligned(16)));
+static ahci_dma_t *g_ahci_dma;
 
 static uint32_t pci_read32(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t off)
 {
@@ -350,10 +363,16 @@ static int ahci_cmd(ahci_dev_t *d, uint8_t cmd, uint64_t lba,
 {
     uint32_t bytes = (uint32_t)count * 512u;
     uint32_t slot = 0;
+    if (bytes > AHCI_BOUNCE_BYTES) {
+        return -1;
+    }
     if (d->port[0x38 / 4] != 0) {
         if (ahci_wait_ci(d, slot) != 0) {
             return -1;
         }
+    }
+    if (write) {
+        finte_memcpy(d->bounce, buf, bytes);
     }
     finte_memset(d->cl, 0, 32);
     finte_memset(d->ct, 0, 0x80 + 16);
@@ -382,7 +401,7 @@ static int ahci_cmd(ahci_dev_t *d, uint8_t cmd, uint64_t lba,
     }
 
     uint8_t *prdt = d->ct + 0x80;
-    uint64_t addr = (uint64_t)(uintptr_t)buf;
+    uint64_t addr = (uint64_t)(uintptr_t)d->bounce;
     for (int i = 0; i < 8; i++) {
         prdt[i] = (uint8_t)(addr >> (8 * i));
     }
@@ -404,6 +423,9 @@ static int ahci_cmd(ahci_dev_t *d, uint8_t cmd, uint64_t lba,
     uint32_t tfd = d->port[0x20 / 4];
     if ((is & (1u << 30)) || (tfd & 0x21)) {
         return -1;
+    }
+    if (!write) {
+        finte_memcpy(buf, d->bounce, bytes);
     }
     return 0;
 }
@@ -483,10 +505,10 @@ static void ahci_init_port(volatile uint32_t *mmio, uint32_t port_no,
     }
     p[0x10 / 4] = 0xFFFFFFFFu;
     p[0x30 / 4] = 0xFFFFFFFFu;
-    p[0x00 / 4] = (uint32_t)(uintptr_t)g_cl[idx];
-    p[0x04 / 4] = (uint32_t)((uint64_t)(uintptr_t)g_cl[idx] >> 32);
-    p[0x08 / 4] = (uint32_t)(uintptr_t)g_fis[idx];
-    p[0x0C / 4] = (uint32_t)((uint64_t)(uintptr_t)g_fis[idx] >> 32);
+    p[0x00 / 4] = (uint32_t)(uintptr_t)g_ahci_dma->cl[idx];
+    p[0x04 / 4] = (uint32_t)((uint64_t)(uintptr_t)g_ahci_dma->cl[idx] >> 32);
+    p[0x08 / 4] = (uint32_t)(uintptr_t)g_ahci_dma->fis[idx];
+    p[0x0C / 4] = (uint32_t)((uint64_t)(uintptr_t)g_ahci_dma->fis[idx] >> 32);
     p[0x38 / 4] = 0;
     p[0x18 / 4] = 1u << 4; /* FRE */
     for (int i = 0; i < 100000 && (p[0x18 / 4] & (1u << 14)) == 0; i++) {
@@ -501,10 +523,11 @@ static void ahci_init_port(volatile uint32_t *mmio, uint32_t port_no,
     ahci_dev_t *d = &g_ahci[idx];
     finte_memset(d, 0, sizeof(*d));
     d->port = p;
-    d->cl = g_cl[idx];
-    d->fis = g_fis[idx];
-    d->ct = g_ct[idx];
-    d->idbuf = g_id[idx];
+    d->cl = g_ahci_dma->cl[idx];
+    d->fis = g_ahci_dma->fis[idx];
+    d->ct = g_ahci_dma->ct[idx];
+    d->idbuf = g_ahci_dma->id[idx];
+    d->bounce = g_ahci_dma->bounce[idx];
     uint16_t id[256];
     if (ahci_identify(d, id) != 0 || (id[0] & 0x8000)) {
         return;
@@ -559,6 +582,32 @@ static void ahci_scan(void)
                                                     (uint8_t)fn, 0x04);
                 pci_write16((uint8_t)bus, (uint8_t)dev, (uint8_t)fn, 0x04,
                             (uint16_t)(cmd | 0x6));
+                if (!g_ahci_dma) {
+                    g_ahci_dma = (ahci_dma_t *)hal_pages_alloc(
+                        sizeof(ahci_dma_t));
+                    if (!g_ahci_dma) {
+                        return;
+                    }
+                }
+                uint64_t dma_phys = (uint64_t)(uintptr_t)g_ahci_dma;
+                if (dma_phys > 0xFFFFFFFFull - sizeof(ahci_dma_t)) {
+                    return;
+                }
+                finte_dma_region_t region = {
+                    dma_phys, (uint64_t)sizeof(ahci_dma_t)
+                };
+                int iommu = finte_iommu_protect((uint8_t)bus, (uint8_t)dev,
+                                                (uint8_t)fn, &region, 1);
+                if (iommu < 0) {
+                    /* Never start the HBA if its domain could not be built. */
+                    return;
+                }
+                if (iommu == 0) {
+                    char msg[64];
+                    int n = finte_format(msg, sizeof(msg),
+                                         "ahci: VT-d domain active\n");
+                    hal_console_write(msg, (size_t)n);
+                }
                 volatile uint32_t *mmio = (volatile uint32_t *)(uintptr_t)abar;
                 uint32_t cap = mmio[0];
                 mmio[1] |= 1u << 31; /* AHCI enable */

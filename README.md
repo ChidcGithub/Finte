@@ -95,6 +95,7 @@ make linux-test     # static-pie musl hello + execve + pthread in QEMU
 make linux-fixtures # rebuild those fixtures with musl-gcc (optional)
 make qemu-disk-test      # BIOS + ATA PIO + three filesystems
 make qemu-uefi-disk-test # UEFI + AHCI + three filesystems
+make qemu-uefi-disk-iommu-test # same AHCI disk test with VT-d enabled
 make demo           # host-side native pipeline
 make compat         # host-side Linux persona
 make bench          # host microbenchmarks
@@ -622,14 +623,17 @@ The performance argument is structural: handles are direct indexes, capability c
   triggered by signature failure rather than a kernel that hangs after boot.
 - **DMA isolation (x86_64).** The kernel discovers the ACPI DMAR unit and
   programs VT-d second-level page tables that map only explicit DMA windows.
-  PCnet allocates its rings, packet buffers and init block from one page block
-  and maps only that block before starting the NIC; all other PCI functions are
-  marked pass-through so existing drivers keep working. `make net-iommu-test`
-  verifies the TCP exchange through the translated NIC and then runs the
-  `edu` blocking test in the same boot: mapped DMA succeeds, a DMA aimed at an
-  unmapped kernel page is blocked and recorded as a translation fault.
-  AHCI/NVMe/xHCI still program physical addresses directly and are not
-  isolated yet.
+  PCnet allocates its ring, buffer and init pages in one block and maps only
+  that block before starting the NIC. AHCI keeps its command lists, FIS,
+  command tables, ID buffers and a 64 KiB bounce buffer in one mapped block;
+  sector data is copied through that bounce buffer. Devices that are not
+  protected yet are marked pass-through so existing drivers keep working.
+  `make net-iommu-test` checks the TCP exchange through the translated NIC and
+  then runs the `edu` blocking test in the same boot; mapped DMA succeeds and
+  a DMA aimed at an unmapped kernel page is blocked and recorded as a
+  translation fault. `make qemu-uefi-disk-iommu-test` mounts lfc1/ext4/NTFS
+  and writes and reads a file through the translated AHCI path. NVMe and xHCI
+  still program physical addresses directly and are not isolated yet.
 - **Physical arm64 validation.** x86_64 `hwtest` passes on real hardware and
   under VMware Workstation UEFI; see
   [hardware-validation.md](docs/hardware-validation.md). Physical arm64 still
