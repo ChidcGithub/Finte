@@ -26,7 +26,7 @@ Finte is a from-scratch x86_64/arm64 system core and a small CLI OS. It has its 
 - **Startup POST** checks boot protocol, boot info, CPU mode, GDT/IDT, kernel mapping, TSC and heap, then runs **147 core checks** before the shell starts.
 - **Disk manager** with MBR/GPT partitions, ATA PIO (BIOS), AHCI (UEFI; firmware Block I/O only if `fw_services`), writable **lfc1 v4** with a data redo record and incremental sync, writable **ext4** for extent volumes with a clean journal, writable **FAT32**, and read-only **NTFS**. An 8-entry read cache, superblock-last sync, host `lfc1ck.py` validation/compaction, and capability-backed file handles.
 - **Networking**: PCI configuration space discovery of the AMD PCnet-PCI NIC, a polled Ethernet driver, ARP, IPv4, ICMP echo and a TCP client. The shell's `net` command prints the MAC/address, configures a static IPv4 address, resolves ARP, pings, and runs a TCP exchange. Native `socket`/`connect`/`send`/`recv` syscalls expose the same stack to user programs, and `netuser` runs a ring-3 TCP client (`user net.elf`). `make net-test` checks the userland client against a host loopback server.
-- **Static Linux userspace**: the `linux` shell command runs real static-pie musl binaries in a private ring-3 address space with a Linux initial stack/auxv, `syscall` entry, FS-based TLS, `clone(CLONE_VM)` threads and a polling `futex`. `make linux-test` validates a musl hello (TLS/malloc/clock/getrandom) and a real `pthread_create`/`pthread_join`. This is separate from the older capability-flow `compat` persona.
+- **Static Linux userspace**: the `linux` shell command runs real static-pie musl binaries in a private ring-3 address space with a Linux initial stack/auxv, `syscall` entry, FS-based TLS, `clone(CLONE_VM)` threads and a polling `futex`. `openat`/`read`/`fstat` and file-backed `mmap` work against initrd and disk files, and `execve` replaces the image with another static ELF. `make linux-test` validates a musl hello (TLS/malloc/clock/getrandom/file mmap), an `execve` transition and a real `pthread_create`/`pthread_join`. This is separate from the older capability-flow `compat` persona.
 - **Shell** with `cd`/`pwd`, `write`, `mkdir`, `rm`, `touch`, `cp`, `mv`, `head`, `tail`, `hexdump`, `tree`, `df`, `sync`, history, arrows, home/end/delete and tab completion, in addition to the diagnostic commands.
 - **Timer preemption**: PIT at 100 Hz on the x86 BSP, calibrated LAPIC timers on x86 APs, and the AArch64 generic timer through GICv2 PPI 30. Flows run with interrupts enabled; the scheduler and verb dispatcher run with them off. The `preempt` command proves two non-yielding flows make progress.
 - **Flow/Thread split**: each Flow now owns an internal `fthread_t` with its own context, stack, CPU affinity, scheduling state and runtime accounting; Fuel, capabilities and task state stay on the Flow. User-visible Thread creation and Parallel Flows are future work.
@@ -88,7 +88,8 @@ make net-test       # userland TCP client over a PCI NIC, host loopback peer
 make recovery-test  # UEFI loader falls back to KERNEL.BAK
 make install-test   # installer dry-run, write and boot-area backup
 make capacity-test  # 10 MiB of files on a 32 MiB lfc1 image
-make linux-test     # real static-pie musl hello + pthread in QEMU
+make linux-test     # static-pie musl hello + execve + pthread in QEMU
+make linux-fixtures # rebuild those fixtures with musl-gcc (optional)
 make qemu-disk-test      # BIOS + ATA PIO + three filesystems
 make qemu-uefi-disk-test # UEFI + AHCI + three filesystems
 make demo           # host-side native pipeline
@@ -448,13 +449,15 @@ with an FS-based TLS base. The current surface covers `read`/`write`/`writev`,
 `clock_gettime`, `getrandom`, `uname`, `ioctl(TTY)`, `set_tid_address`,
 `CLONE_VM` threads, a polling `futex`, `exit` and `exit_group`.
 
-`make linux-test` runs two bundled static-pie musl fixtures in QEMU. They are
-built from `tools/musl_hello.c` and `tools/musl_pthread.c` with stock
-`musl-gcc -static-pie`; `make linux-fixtures` regenerates them when a
-baseline musl toolchain is installed. The first exercises TLS, `malloc`/`brk`,
-the monotonic clock and `getrandom`; the second creates and joins a `pthread`,
-proving `clone`/FS base restoration. The older `finte compat`
-capability-flow guest still runs on bare metal.
+`make linux-test` runs three bundled static-pie musl fixtures in QEMU. They
+are built from `tools/musl_hello.c`, `tools/musl_exec.c` and
+`tools/musl_pthread.c` with stock `musl-gcc -static-pie`;
+`make linux-fixtures` regenerates them when a baseline musl toolchain is
+installed. The hello exercises TLS, `malloc`/`brk`, the monotonic clock,
+`getrandom` and file-backed `open`/`read`/`fstat`/`mmap`; the exec fixture
+replaces itself with the hello via `execve` and custom argv; the pthread
+fixture creates and joins a thread, proving `clone`/FS base restoration. The
+older `finte compat` capability-flow guest still runs on bare metal.
 
 This is still **ABI-shaped compatibility**, not full binary compatibility.
 Signals, file-backed Linux syscalls, `execve` and the dynamic linker are not
@@ -604,11 +607,12 @@ The performance argument is structural: handles are direct indexes, capability c
   [hardware-validation.md](docs/hardware-validation.md). Physical arm64 still
   needs DTB/ACPI platform discovery.
 - **Full Linux ABI.** Static-pie binaries and ET_EXEC binaries linked inside
-  the 4 GiB user window run with musl. `clone(CLONE_VM)` threads and FS-based
-  TLS work; `futex` is a 5-second cooperative poll, not a kernel wait queue.
-  There is no signal delivery, no file-backed Linux syscall surface, no
-  `execve`, no dynamic linker, and non-PIE binaries linked at the usual
-  0x400000 address are rejected.
+  the 4 GiB user window run with musl. `clone(CLONE_VM)` threads, FS-based TLS,
+  initrd/disk `openat`/`read`/`fstat`, file-backed `mmap` and static `execve`
+  work. `futex` is a 5-second cooperative poll, not a kernel wait queue.
+  There is no signal delivery, no dynamic linker/`PT_INTERP`, no shared-library
+  loading, and non-PIE binaries linked at the usual 0x400000 address are
+  rejected.
 - **Arena slice lifetime.** A reserved page slice lasts until the arena is
   destroyed; dropping a scoped cap does not unreserve it.
 - **User page permissions.** Code is mapped RX and data/stack/mmap pages RW-NX;
@@ -618,8 +622,8 @@ The performance argument is structural: handles are direct indexes, capability c
   randomized per process (`aslrtest`); there is no stack ASLR/PIE or
   filesystem permission model yet.
 
-Roadmap order: Linux dynamic linker/execve and a real futex wait queue →
-writable NTFS and ext4 journaling → installer/update and signed UEFI →
+Roadmap order: Linux `PT_INTERP`/shared-library loading and a real futex wait
+queue → writable NTFS and ext4 journaling → installer/update and signed UEFI →
 per-core scheduler shards → arm64 ACPI/DTB + GICv3.
 
 ## Repository map

@@ -71,7 +71,7 @@ make net-test       # userland TCP client over a PCI NIC against a host peer
 make recovery-test  # UEFI loader falls back to KERNEL.BAK under OVMF
 make install-test   # installer dry-run, write and boot-area backup
 make capacity-test  # 10 MiB of files on a 32 MiB lfc1 image
-make linux-test     # bundled static-pie musl hello + pthread through clone/futex
+make linux-test     # bundled static-pie musl hello + execve + pthread
 make linux-fixtures # rebuild those fixtures with musl-gcc (optional)
 make xhci-test      # x86_64 UEFI xHCI USB keyboard + USB storage
 make arm64-test     # arm64 4-CPU MMU/GIC/timer/SMP + EL0 user/procs/ABI

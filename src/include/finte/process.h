@@ -154,6 +154,7 @@ typedef struct fmap {
     fhandle_t file;
     const uint8_t *data;
     uint64_t file_size;
+    uint64_t file_off;
     uint64_t swapped[FPROC_MAX_MAP_PAGES]; /* slot + 1, 0 = resident */
 } fmap_t;
 
@@ -298,11 +299,22 @@ uint64_t finte_proc_linux_clone(fproc_t *p, const uint64_t *parent_frame,
                                 uint64_t flags, uint64_t child_stack,
                                 uint64_t parent_tid, uint64_t child_tid,
                                 uint64_t tls);
+uint64_t finte_proc_linux_exec(fproc_t *p, uint64_t path_uva,
+                               uint64_t argv_uva, uint64_t envp_uva,
+                               void *frame);
 int finte_proc_fd_read(fproc_t *p, uint64_t fd, uint64_t uva, uint64_t len);
 int finte_proc_fd_write(fproc_t *p, uint64_t fd, uint64_t uva, uint64_t len);
 uint64_t finte_proc_mmap_anon(fproc_t *p, uint64_t addr, uint64_t len,
                               uint64_t prot);
+uint64_t finte_proc_mmap_file_at(fproc_t *p, uint64_t fd, uint64_t len,
+                                 uint64_t prot, uint64_t offset);
 int finte_proc_munmap(fproc_t *p, uint64_t addr, uint64_t len);
+int finte_proc_fd_open(fproc_t *p, const char *path, uint32_t flags);
+int finte_proc_fd_close(fproc_t *p, int fd);
+int64_t finte_proc_fd_seek(fproc_t *p, int fd, int64_t off, int whence);
+int finte_proc_fd_size(fproc_t *p, int fd, uint64_t *size);
+int finte_proc_path_stat(fproc_t *p, const char *path, uint64_t *size,
+                         uint32_t *mode);
 int finte_user_copy_in(fflow_t *f, void *dst, uint64_t uva, size_t len);
 int finte_user_copy_out(fflow_t *f, uint64_t uva, const void *src, size_t len);
 void finte_user_fault(uint64_t vec, uint64_t rip, uint64_t cr2);

@@ -26,17 +26,25 @@ The shell runs it with `linux <file>`:
   ET_EXEC linked inside Finte's 4 GiB user window. A normal non-PIE binary
   linked at `0x400000` cannot be loaded because that address is the kernel's
   low identity map.
-- **Initial stack**: `argc`, `argv`, an empty `envp`, and `auxv` with
-  `AT_PHDR`, `AT_PHENT`, `AT_PHNUM`, `AT_PAGESZ`, `AT_ENTRY`, `AT_RANDOM`,
-  `AT_EXECFN`, `AT_PLATFORM`, uid/gid 0 and no vDSO.
+- **Initial stack**: `argc`, `argv`, `envp`, and `auxv` with `AT_PHDR`,
+  `AT_PHENT`, `AT_PHNUM`, `AT_PAGESZ`, `AT_ENTRY`, `AT_RANDOM`, `AT_EXECFN`,
+  `AT_PLATFORM`, uid/gid 0 and no vDSO. `execve` rebuilds the stack with the
+  supplied argv/envp.
 - **TLS**: `arch_prctl(ARCH_SET_FS)` writes `IA32_FS_BASE`; each Flow keeps
   its own FS base and the context switch restores it. `ARCH_SET_GS` is
   rejected because the kernel owns GS for per-CPU state.
-- **Files**: `linux_user.c` gets stdin/stdout/stderr from the process fd
-  table (console); file and socket syscalls still return `ENOSYS`.
+- **Files**: stdin/stdout/stderr come from the process fd table (console).
+  `openat`/`open`, `read`, `close`, `lseek`, `fstat`, `newfstatat`, `stat`,
+  `lstat` and `access` work for initrd files and mounted disk paths. Socket
+  syscalls still return `ENOSYS`.
 - **Memory**: `brk` grows a private 32 MiB window through demand pages;
-  anonymous `mmap` uses the per-process ASLR mapping area;
+  anonymous `mmap` uses the per-process ASLR mapping area; file-backed
+  `mmap` stores the file offset and demand-loads pages through the fd;
   `mprotect`/`munmap` update the map metadata.
+- **execve**: replaces the current static ELF image in place, transfers the
+  address-space reference, resets TLS/signals/CLOEXEC fds and returns through
+  the syscall frame at the new entry with a new argv/envp stack. Requires a
+  single-threaded process at present.
 - **Threads**: `clone(CLONE_VM|CLONE_SETTLS|CLONE_PARENT_SETTID|
   CLONE_CHILD_CLEARTID)` creates a Flow sharing the `fproc` and address
   space. The child starts after the parent's `syscall` with `RAX=0` and the
@@ -53,11 +61,13 @@ make linux-test
 ```
 
 It boots `build/finte-linux.img` with the baseline static-pie fixtures in
-`tools/fixtures/linux/` and runs both through the `linux` shell command. The
-fixtures are built from `tools/musl_hello.c` and `tools/musl_pthread.c` with
-stock `musl-gcc -static-pie`; `make linux-fixtures` regenerates them with a
-baseline `-march=x86-64 -mno-avx` toolchain. Expected evidence:
-`hello from musl ...`, `pthread value=42 ret=42`, and two `linux: OK` lines.
+`tools/fixtures/linux/` and runs them through the `linux` shell command. The
+fixtures are built from `tools/musl_hello.c`, `tools/musl_exec.c` and
+`tools/musl_pthread.c` with stock `musl-gcc -static-pie`;
+`make linux-fixtures` regenerates them with a baseline
+`-march=x86-64 -mno-avx` toolchain. Expected evidence:
+`hello from musl ...`, `arg0=exec-child arg1=extra`,
+`pthread value=42 ret=42`, and three `linux: OK` lines.
 
 ## Enabling the persona
 
@@ -178,12 +188,16 @@ The core's `fret_t` status/value split is preserved underneath; the persona flat
   it burns scheduler time.
 - **No signals.** The static path accepts `rt_sigaction`/`rt_sigprocmask` as
   no-ops; no signal is ever delivered.
-- **No file-backed Linux syscalls.** `open/openat/read` of real files,
-  `stat/fstat`, `lseek`, sockets and most `ioctl` requests return `ENOSYS` or
-  a conservative errno. stdout/stdin are console fds.
+- **No dynamic loader or shared libraries.** ET_DYN static-pie images are
+  self-relocating; `PT_INTERP` is not loaded, so a binary that needs
+  `ld-musl`/`libc.so` cannot start. There is no `AT_BASE` interpreter map.
+- **Limited writable files.** Initrd files are read-only; mounted disk files
+  can be opened with `O_CREAT`/`O_TRUNC`/write flags. There is no Linux
+  `mkdir`, `unlink` or `rename` syscall, and sockets/most `ioctl` requests
+  still return `ENOSYS`.
 - **Read-only capability-persona RAMFS.** The old translator keeps its flat,
   read-only RAMFS. Disk lfc1/ext4/FAT files are writable through native verbs
-  and the shell, but neither Linux surface exposes them yet.
+  and the shell, and read-only through the new Linux file calls.
 - **No `struct stat` binary compatibility.** The capability persona uses
   Finte's structures, not the exact Linux layout.
 - **x86_64 only for the static path.** The arm64 port still runs the native

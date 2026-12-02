@@ -311,17 +311,25 @@ $(BUILD)/musl_pthread.elf: $(LINUX_FIXTURES)/musl_pthread.elf
 	@mkdir -p $(BUILD)
 	cp $< $@
 
+$(BUILD)/musl_exec.elf: $(LINUX_FIXTURES)/musl_exec.elf
+	@mkdir -p $(BUILD)
+	cp $< $@
+
 linux-fixtures:
 	$(MUSL_CC) $(MUSL_ARCH_FLAGS) -static-pie -Os -s -o \
 	  $(LINUX_FIXTURES)/musl_hello.elf tools/musl_hello.c
 	$(MUSL_CC) $(MUSL_ARCH_FLAGS) -static-pie -Os -s -pthread -o \
 	  $(LINUX_FIXTURES)/musl_pthread.elf tools/musl_pthread.c
+	$(MUSL_CC) $(MUSL_ARCH_FLAGS) -static-pie -Os -s -o \
+	  $(LINUX_FIXTURES)/musl_exec.elf tools/musl_exec.c
 
 $(BUILD)/initrd-linux.bin: $(wildcard src/ramdisk/*) $(BUILD)/musl_hello.elf \
-                           $(BUILD)/musl_pthread.elf tools/mkinitrd.py
+                           $(BUILD)/musl_pthread.elf $(BUILD)/musl_exec.elf \
+                           tools/mkinitrd.py
 	$(PYTHON) tools/mkinitrd.py --dir src/ramdisk --out $@ \
 	  --extra musl_hello.elf=$(BUILD)/musl_hello.elf \
-	  --extra musl_pthread.elf=$(BUILD)/musl_pthread.elf
+	  --extra musl_pthread.elf=$(BUILD)/musl_pthread.elf \
+	  --extra musl_exec.elf=$(BUILD)/musl_exec.elf
 
 $(BUILD)/finte-linux.img: $(BUILD)/boot.bin $(BUILD)/stage2.bin \
                           $(BUILD)/kernel64.bin $(BUILD)/initrd-linux.bin \

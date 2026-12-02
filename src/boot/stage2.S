@@ -91,7 +91,7 @@ _start:
     mov eax, [HEADER_ADDR + 0x18]       /* kernel_size */
     test eax, eax
     jz header_error
-    cmp eax, 0x40000
+    cmp eax, 0x50000
     ja header_error
     mov eax, [HEADER_ADDR + 0x1C]       /* ramdisk_size */
     cmp eax, 0x40000

@@ -29,6 +29,18 @@
 #define LX_MAP_FIXED      0x10u
 #define LX_MAP_ANONYMOUS  0x20u
 
+#define LX_AT_FDCWD       (-100)
+#define LX_O_WRONLY       0x1u
+#define LX_O_RDWR         0x2u
+#define LX_O_CREAT        0x40u
+#define LX_O_TRUNC        0x200u
+#define LX_O_APPEND       0x400u
+#define LX_O_DIRECTORY    0x10000u
+
+#define LX_S_IFREG        0100000u
+#define LX_S_IFDIR        0040000u
+#define LX_S_IFCHR        0020000u
+
 #define LX_CLONE_VM             0x00000100u
 #define LX_CLONE_FS             0x00000200u
 #define LX_CLONE_FILES          0x00000400u
@@ -76,6 +88,28 @@ typedef struct lx_rlimit {
     uint64_t max;
 } lx_rlimit_t;
 
+/* x86_64 struct stat layout. */
+typedef struct lx_stat {
+    uint64_t dev;
+    uint64_t ino;
+    uint64_t nlink;
+    uint32_t mode;
+    uint32_t uid;
+    uint32_t gid;
+    uint32_t pad0;
+    uint64_t rdev;
+    uint64_t size;
+    uint64_t blksize;
+    uint64_t blocks;
+    int64_t atime_sec;
+    int64_t atime_nsec;
+    int64_t mtime_sec;
+    int64_t mtime_nsec;
+    int64_t ctime_sec;
+    int64_t ctime_nsec;
+    int64_t unused[3];
+} lx_stat_t;
+
 static int64_t lx_err(int err)
 {
     return -(int64_t)err;
@@ -94,6 +128,127 @@ static int lx_copy_in(fflow_t *f, void *dst, uint64_t uva, size_t len)
 static int lx_copy_out(fflow_t *f, uint64_t uva, const void *src, size_t len)
 {
     return finte_user_copy_out(f, uva, src, len);
+}
+
+static int lx_copy_path(fflow_t *f, char *dst, size_t cap, uint64_t uva)
+{
+    if (!dst || cap < 2) {
+        return -LX_EINVAL;
+    }
+    for (size_t i = 0; i + 1 < cap; i++) {
+        if (lx_copy_in(f, &dst[i], uva + i, 1) != 0) {
+            return -LX_EFAULT;
+        }
+        if (dst[i] == 0) {
+            return 0;
+        }
+    }
+    dst[cap - 1] = 0;
+    return -LX_ERANGE;
+}
+
+static int64_t lx_openat(fflow_t *f, fproc_t *p, uint64_t dirfd,
+                         uint64_t path_uva, uint64_t flags)
+{
+    char path[FDISK_PATH_MAX];
+    if (!p) {
+        return lx_err(LX_EBADF);
+    }
+    int rc = lx_copy_path(f, path, sizeof(path), path_uva);
+    if (rc != 0) {
+        return rc;
+    }
+    if (!path[0]) {
+        return lx_err(LX_ENOENT);
+    }
+    if (path[0] != '/' && (int32_t)dirfd != LX_AT_FDCWD) {
+        return lx_err(LX_ENOTDIR);
+    }
+    if (flags & LX_O_DIRECTORY) {
+        return lx_err(LX_EISDIR);
+    }
+    char full[FDISK_PATH_MAX];
+    if (path[0] != '/') {
+        full[0] = '/';
+        finte_strlcpy(full + 1, path, sizeof(full) - 1);
+    } else {
+        finte_strlcpy(full, path, sizeof(full));
+    }
+    uint32_t fflags = 0;
+    if ((flags & 3u) != 0) {
+        fflags |= FPROC_OPEN_WRITE;
+    }
+    if (flags & LX_O_CREAT) {
+        fflags |= FPROC_OPEN_CREATE;
+    }
+    if (flags & LX_O_TRUNC) {
+        fflags |= FPROC_OPEN_TRUNC;
+    }
+    int fd = finte_proc_fd_open(p, full, fflags);
+    if (fd < 0) {
+        return lx_err(LX_ENOENT);
+    }
+    return fd;
+}
+
+static void lx_fill_stat(lx_stat_t *st, uint64_t size, uint32_t mode)
+{
+    finte_memset(st, 0, sizeof(*st));
+    st->dev = 1;
+    st->ino = 1;
+    st->nlink = 1;
+    st->mode = mode;
+    st->size = size;
+    st->blksize = 4096;
+    st->blocks = (size + 511u) / 512u;
+}
+
+static int64_t lx_stat_fd(fflow_t *f, fproc_t *p, uint64_t fd, uint64_t uva)
+{
+    uint64_t size = 0;
+    if (!p || finte_proc_fd_size(p, (int)fd, &size) != 0) {
+        return lx_err(LX_EBADF);
+    }
+    lx_stat_t st;
+    uint32_t mode = fd <= 2 ? (LX_S_IFCHR | 0620u)
+                            : (LX_S_IFREG | 0444u);
+    lx_fill_stat(&st, size, mode);
+    if (lx_copy_out(f, uva, &st, sizeof(st)) != 0) {
+        return lx_err(LX_EFAULT);
+    }
+    return 0;
+}
+
+static int64_t lx_stat_path(fflow_t *f, fproc_t *p, uint64_t path_uva,
+                            uint64_t st_uva)
+{
+    char path[FDISK_PATH_MAX];
+    int rc = lx_copy_path(f, path, sizeof(path), path_uva);
+    if (rc != 0) {
+        return rc;
+    }
+    char full[FDISK_PATH_MAX];
+    if (path[0] != '/') {
+        full[0] = '/';
+        finte_strlcpy(full + 1, path, sizeof(full) - 1);
+    } else {
+        finte_strlcpy(full, path, sizeof(full));
+    }
+    uint64_t size = 0;
+    uint32_t mode = 0;
+    if (finte_proc_path_stat(p, full, &size, &mode) != 0) {
+        return lx_err(LX_ENOENT);
+    }
+    lx_stat_t st;
+    if (mode == FDISK_MODE_DIR) {
+        lx_fill_stat(&st, 0, LX_S_IFDIR | 0555u);
+    } else {
+        lx_fill_stat(&st, size, LX_S_IFREG | 0444u);
+    }
+    if (lx_copy_out(f, st_uva, &st, sizeof(st)) != 0) {
+        return lx_err(LX_EFAULT);
+    }
+    return 0;
 }
 
 static int64_t lx_write(fflow_t *f, fproc_t *p, uint64_t fd, uint64_t uva,
@@ -202,12 +357,18 @@ static int64_t lx_mmap(fflow_t *f, fproc_t *p, const uint64_t args[6])
     if (!p || len == 0) {
         return lx_err(LX_EINVAL);
     }
-    if ((flags & LX_MAP_ANONYMOUS) == 0) {
-        return lx_err(LX_ENODEV); /* file-backed mappings are not wired yet */
-    }
     uint32_t fprot = (uint32_t)prot & 7u;
     if (fprot == 0) {
         fprot = FPROC_PROT_READ;
+    }
+    if ((flags & LX_MAP_ANONYMOUS) == 0) {
+        uint64_t fd = args[4];
+        uint64_t offset = args[5];
+        if ((int64_t)fd < 0 || (offset & 0xFFFull) != 0) {
+            return lx_err(LX_EBADF);
+        }
+        uint64_t va = finte_proc_mmap_file_at(p, fd, len, fprot, offset);
+        return va == 0 ? lx_err(LX_ENOMEM) : (int64_t)va;
     }
     uint64_t fixed = (flags & LX_MAP_FIXED) ? (addr & ~0xFFFull) : 0;
     uint64_t va = finte_proc_mmap_anon(p, fixed, len, fprot);
@@ -469,12 +630,29 @@ static int64_t lx_getcwd(fflow_t *f, const uint64_t args[6])
     return 2;
 }
 
-static int64_t lx_fstat(fflow_t *f, fproc_t *p, const uint64_t args[6])
+static int64_t lx_access(fflow_t *f, fproc_t *p, const uint64_t args[6])
 {
-    (void)f;
-    (void)p;
-    (void)args;
-    return lx_err(LX_ENOSYS);
+    char path[FDISK_PATH_MAX];
+    int rc = lx_copy_path(f, path, sizeof(path), args[0]);
+    if (rc != 0) {
+        return rc;
+    }
+    char full[FDISK_PATH_MAX];
+    if (path[0] != '/') {
+        full[0] = '/';
+        finte_strlcpy(full + 1, path, sizeof(full) - 1);
+    } else {
+        finte_strlcpy(full, path, sizeof(full));
+    }
+    uint64_t size = 0;
+    uint32_t mode = 0;
+    if (finte_proc_path_stat(p, full, &size, &mode) != 0) {
+        return lx_err(LX_ENOENT);
+    }
+    if (args[1] & 2u) { /* W_OK: the exported tree is read-only */
+        return lx_err(30); /* EROFS */
+    }
+    return 0;
 }
 
 uint64_t finte_linux_proc_syscall(fproc_t *p, uint64_t nr,
@@ -493,7 +671,26 @@ uint64_t finte_linux_proc_syscall(fproc_t *p, uint64_t nr,
     case FINTE_NR_writev:
         return (uint64_t)lx_writev(f, p, args);
     case FINTE_NR_close:
-        return 0;
+        return finte_proc_fd_close(p, (int)args[0]) == 0
+                   ? 0
+                   : (uint64_t)lx_err(LX_EBADF);
+    case FINTE_NR_open:
+        return (uint64_t)lx_openat(f, p, (uint64_t)(int64_t)LX_AT_FDCWD,
+                                   args[0], args[1]);
+    case FINTE_NR_openat:
+        return (uint64_t)lx_openat(f, p, args[0], args[1], args[2]);
+    case FINTE_NR_lseek:
+        return (uint64_t)finte_proc_fd_seek(p, (int)args[0],
+                                            (int64_t)args[1], (int)args[2]);
+    case FINTE_NR_fstat:
+        return (uint64_t)lx_stat_fd(f, p, args[0], args[1]);
+    case FINTE_NR_stat:
+    case FINTE_NR_lstat:
+        return (uint64_t)lx_stat_path(f, p, args[0], args[1]);
+    case FINTE_NR_newfstatat:
+        return (uint64_t)lx_stat_path(f, p, args[1], args[2]);
+    case FINTE_NR_access:
+        return (uint64_t)lx_access(f, p, args);
     case FINTE_NR_brk:
         return (uint64_t)lx_brk(p, args[0]);
     case FINTE_NR_mmap:
@@ -552,9 +749,8 @@ uint64_t finte_linux_proc_syscall(fproc_t *p, uint64_t nr,
         return (uint64_t)lx_futex(f, args);
     case FINTE_NR_clone:
         return (uint64_t)lx_clone(f, p, args, frame);
-    case FINTE_NR_fstat:
-    case FINTE_NR_newfstatat:
-        return (uint64_t)lx_fstat(f, p, args);
+    case FINTE_NR_execve:
+        return finte_proc_linux_exec(p, args[0], args[1], args[2], frame);
     case FINTE_NR_rt_sigaction:
     case FINTE_NR_rt_sigprocmask:
     case FINTE_NR_sigaltstack:
@@ -568,12 +764,6 @@ uint64_t finte_linux_proc_syscall(fproc_t *p, uint64_t nr,
     case FINTE_NR_exit_group:
         finte_flow_exit(f, (int)args[0]);
         return 0;
-    case FINTE_NR_access:
-    case FINTE_NR_open:
-    case FINTE_NR_openat:
-    case FINTE_NR_stat:
-    case FINTE_NR_lstat:
-    case FINTE_NR_lseek:
     case FINTE_NR_dup:
     case FINTE_NR_dup2:
     case FINTE_NR_readlink:

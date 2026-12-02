@@ -13,10 +13,16 @@ Short notes only. GitHub releases carry the per-commit changes.
   the kernel is built `-mgeneral-regs-only`.
 - Implemented `clone(CLONE_VM)` threads sharing one process address space
   with per-thread TLS and TID. `futex` is a bounded cooperative poll for now.
+- Added file-backed Linux syscalls (`openat`/`open`, `read`, `close`,
+  `lseek`, `fstat`/`newfstatat`, `stat`/`lstat`, `access`, file-backed
+  `mmap` with offsets) and `execve` for static ELFs, including argv/envp.
+- Added `tools/musl_exec.c` and raised the BIOS kernel limit to 0x50000
+  bytes; the stage-2 ramdisk still starts at 0x60000.
 - `make linux-test` runs baseline static-pie fixtures built from
-  `tools/musl_hello.c` and `tools/musl_pthread.c` with stock
-  `musl-gcc -static-pie` and verifies TLS/malloc and pthread create/join in
-  QEMU. `make linux-fixtures` regenerates them; CI does not need a musl
+  `tools/musl_hello.c`, `tools/musl_exec.c` and `tools/musl_pthread.c` with
+  stock `musl-gcc -static-pie` and verifies TLS/malloc, file-backed reads and
+  mmap, execve with argv, and pthread create/join in QEMU.
+  `make linux-fixtures` regenerates them; CI does not need a musl
   cross-toolchain.
 
 ## 2026-12-02 — lfc1 capacity

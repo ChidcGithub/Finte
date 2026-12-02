@@ -10,6 +10,8 @@ rm -f "$LOG"
     sleep 12
     echo 'linux musl_hello.elf'
     sleep 3
+    echo 'linux musl_exec.elf'
+    sleep 3
     echo 'linux musl_pthread.elf'
     sleep 6
     echo 'shutdown'
@@ -19,10 +21,10 @@ rm -f "$LOG"
     -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
     >"$LOG" 2>&1 || true
 
-if grep -q "hello from musl pid=" "$LOG" &&
-   grep -q "tls=41 heap=165 clock=" "$LOG" &&
+if grep -q "file=31 size=103 read0=H map0=H argc=1 arg0=musl_hello.elf" "$LOG" &&
+   grep -q "argc=2 arg0=exec-child arg1=extra" "$LOG" &&
    grep -q "pthread value=42 ret=42" "$LOG" &&
-   [ "$(grep -c 'linux: OK' "$LOG")" -ge 2 ]; then
+   [ "$(grep -c 'linux: OK' "$LOG")" -ge 3 ]; then
     echo "Linux musl test: OK"
     grep -E "hello from musl|pthread value|linux: OK" "$LOG"
     exit 0

@@ -44,6 +44,7 @@ enum {
     FINTE_NR_getpid = 39,
     FINTE_NR_socket = 41,
     FINTE_NR_clone = 56,
+    FINTE_NR_execve = 59,
     FINTE_NR_exit = 60,
     FINTE_NR_uname = 63,
     FINTE_NR_fcntl = 72,

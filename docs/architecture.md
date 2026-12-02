@@ -376,6 +376,12 @@ helpers in `src/core/process.c`.
   therefore sees the load bias correctly.
 - `proc_setup_linux_stack` builds `argc/argv/envp/auxv`, including
   `AT_PAGESZ`, `AT_ENTRY`, `AT_RANDOM`, `AT_EXECFN` and `AT_PLATFORM`.
+- File-backed syscalls use the existing process fd table: initrd files are
+  immutable byte buffers, mounted disk files use file handles, and
+  `fmap_t.file_off` demand-loads a mapped range. `execve` builds a new
+  address space and stack, releases the old maps, transfers the Flow's space
+  reference, resets TLS/signals/CLOEXEC fds and rewrites the syscall return
+  frame to the new entry.
 - `um_syscall_entry` saves the user frame, switches to the guarded kernel
   stack from the per-CPU block, calls `finte_linux_proc_syscall`, and returns
   with `sysretq`. SSE2 is enabled on every CPU because x86_64 libc code uses
