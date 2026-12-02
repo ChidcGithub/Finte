@@ -21,8 +21,9 @@ Short notes only. GitHub releases carry the per-commit changes.
 - `make update-test` builds a 16 MiB ESP with a corrupted A slot and a valid B
   slot, boots it under OVMF and requires the rollback message plus the shell.
   The loader can be signed with the production Secure Boot key via
-  `make sign-loader`; default CI media remain unsigned because the private key
-  is outside the repository.
+  `make sign-loader`; tagged and nightly CI builds sign when the `SB_KEY` and
+  `SB_CERT` repository secrets are configured, otherwise media remain
+  unsigned.
 
 ## 2026-12-02 — filesystem permissions and timestamps
 - lfc1 v5 directory entries carry POSIX mode, uid, gid and mtime. The builder

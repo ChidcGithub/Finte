@@ -51,8 +51,9 @@ Finte is a from-scratch x86_64/arm64 system core and a small CLI OS. It has its 
 **Physical-hardware status:** verified under QEMU BIOS/UEFI, VMware UEFI and a
 physical x86_64 machine (`hwtest`). The UEFI path has native AHCI, polled NVMe
 and xHCI USB HID/storage. A production Secure Boot signing key exists outside
-the tree; default media are unsigned, so either sign the loader and enroll its
-certificate or disable Secure Boot.
+the tree; tagged and nightly CI media are signed when the release secrets are
+configured, while local default builds are unsigned. Sign the loader and enroll
+its certificate, or disable Secure Boot.
 
 ## Quick start
 
@@ -638,8 +639,10 @@ The performance argument is structural: handles are direct indexes, capability c
   self-signed certificate are stored outside the tree at
   `C:\Users\chidc\.finte\secureboot` (private key user-only). Enroll the
   `.cer` in the firmware `db` and run `make sign-loader` (or
-  `make signed-images`); the default build remains unsigned because CI has no
-  private key. Update payloads use RSA-2048/SHA-256
+  `make signed-images`). Local builds default to unsigned; tagged and nightly
+  CI builds sign when the `SB_KEY` and `SB_CERT` repository secrets are
+  configured and attach `finte-secureboot.cer` to the release. Update payloads
+  use RSA-2048/SHA-256
   signatures and A/B ESP slots: `/EFI/FINTE/A` and `/B` each carry
   `KERNEL.BIN`, `RAMDISK.BIN` and `.SIG` files, selected by
   `/EFI/FINTE/BOOTCTL`. If the active slot's signature fails, the loader boots

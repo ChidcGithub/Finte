@@ -2,6 +2,18 @@ name: Build
 
 on:
   workflow_call:
+    inputs:
+      sign:
+        description: Sign the x86_64 loader with the production Secure Boot key
+        type: boolean
+        default: false
+    secrets:
+      SB_KEY:
+        description: PEM RSA private key used for Secure Boot signing
+        required: false
+      SB_CERT:
+        description: PEM certificate matching SB_KEY
+        required: false
 
 jobs:
   image:
@@ -16,9 +28,57 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang lld gcc-aarch64-linux-gnu \
             qemu-system-x86 qemu-system-arm qemu-efi-aarch64 ovmf \
-            e2fsprogs ntfs-3g dosfstools
+            e2fsprogs ntfs-3g dosfstools sbsigntool mtools
+      - name: Import Secure Boot signing key
+        if: ${{ inputs.sign }}
+        env:
+          SB_KEY: ${{ secrets.SB_KEY }}
+          SB_CERT: ${{ secrets.SB_CERT }}
+        run: |
+          if [ -z "$SB_KEY" ] || [ -z "$SB_CERT" ]; then
+            echo "::notice::Secure Boot secrets are not configured; building unsigned images."
+            exit 0
+          fi
+          install -d -m 700 "$HOME/.finte/secureboot"
+          printf '%s\n' "$SB_KEY" > "$HOME/.finte/secureboot/finte-secureboot.key"
+          printf '%s\n' "$SB_CERT" > "$HOME/.finte/secureboot/finte-secureboot.crt"
+          chmod 600 "$HOME/.finte/secureboot/finte-secureboot.key"
       - name: Build images
-        run: make images
+        run: |
+          if [ -f "$HOME/.finte/secureboot/finte-secureboot.key" ]; then
+            make signed-images
+          else
+            make images
+          fi
+      - name: Verify Secure Boot signature
+        if: ${{ inputs.sign }}
+        run: |
+          CERT="$HOME/.finte/secureboot/finte-secureboot.crt"
+          if [ ! -f "$CERT" ]; then
+            exit 0
+          fi
+          sbverify --cert "$CERT" build/uefi/BOOTX64.EFI
+          openssl x509 -in "$CERT" -outform DER \
+            -out build/finte-secureboot.cer
+          sha256sum build/finte-secureboot.cer
+          start=$(python3 - <<'PY'
+          import struct
+          data = open('build/finte.img', 'rb').read(512)
+          print(struct.unpack_from('<I', data, 446 + 8)[0])
+          PY
+          )
+          dd if=build/finte.img of=/tmp/finte-esp.img bs=512 \
+            skip="$start" status=none
+          mcopy -i /tmp/finte-esp.img ::/EFI/BOOT/BOOTX64.EFI \
+            /tmp/finte-embedded.efi
+          cmp build/uefi/BOOTX64.EFI /tmp/finte-embedded.efi
+          sbverify --cert "$CERT" /tmp/finte-embedded.efi
+          mcopy -i build/esp-x86.iso.img ::/EFI/BOOT/BOOTX64.EFI \
+            /tmp/finte-iso-embedded.efi
+          cmp build/uefi/BOOTX64.EFI /tmp/finte-iso-embedded.efi
+      - name: Remove Secure Boot signing key
+        if: ${{ inputs.sign }}
+        run: rm -rf "$HOME/.finte/secureboot"
       - name: Show toolchain
         run: |
           cc --version | head -1
@@ -89,6 +149,13 @@ jobs:
             build/finte-arm64.img
             build/finte-arm64.iso
           if-no-files-found: error
+      - name: Upload Secure Boot certificate
+        if: ${{ inputs.sign }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: finte-secureboot
+          path: build/finte-secureboot.cer
+          if-no-files-found: ignore
 
   windows:
     name: Windows host

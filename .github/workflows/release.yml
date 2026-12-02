@@ -13,6 +13,9 @@ permissions:
 jobs:
   build:
     uses: ./.github/workflows/build.yml
+    with:
+      sign: ${{ startsWith(github.ref, 'refs/tags/v') }}
+    secrets: inherit
 
   release:
     name: Publish release
@@ -48,4 +51,13 @@ jobs:
             dist/finte-images/finte-arm64.img
             dist/finte-images/finte-arm64.iso
             dist/finte-exe/finte.exe
+          fail_on_unmatched_files: true
+      - name: Publish Secure Boot certificate
+        if: ${{ hashFiles('dist/finte-secureboot/finte-secureboot.cer') != '' }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: Finte v${{ steps.version.outputs.value }}
+          body_path: release-notes.md
+          files: dist/finte-secureboot/finte-secureboot.cer
           fail_on_unmatched_files: true

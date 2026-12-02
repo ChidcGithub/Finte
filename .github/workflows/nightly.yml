@@ -53,6 +53,9 @@ jobs:
     needs: plan
     if: needs.plan.outputs.build == 'true'
     uses: ./.github/workflows/build.yml
+    with:
+      sign: true
+    secrets: inherit
 
   release:
     name: Publish nightly
@@ -93,4 +96,15 @@ jobs:
             dist/finte-images/finte-arm64.img
             dist/finte-images/finte-arm64.iso
             dist/finte-exe/finte.exe
+          fail_on_unmatched_files: true
+      - name: Publish Secure Boot certificate
+        if: ${{ hashFiles('dist/finte-secureboot/finte-secureboot.cer') != '' }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.plan.outputs.tag }}
+          name: Finte ${{ needs.plan.outputs.version }}
+          body_path: nightly-notes.md
+          prerelease: true
+          make_latest: false
+          files: dist/finte-secureboot/finte-secureboot.cer
           fail_on_unmatched_files: true

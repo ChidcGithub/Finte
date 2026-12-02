@@ -103,7 +103,28 @@ SBSIGN=/usr/bin/sbsign make sign-loader
 `make sign-loader` keeps an unsigned backup at
 `build/uefi/BOOTX64.EFI.unsigned`, signs in place and verifies with
 `sbverify --cert`. The default `make images` output remains unsigned because
-the private key is not in the repository; CI does not have access to it.
+the private key is not in the repository.
+
+### CI release signing
+
+Tagged releases and nightly builds sign automatically when the repository has
+these Actions secrets:
+
+| secret | contents |
+| --- | --- |
+| `SB_KEY` | PEM private key (`finte-secureboot.key`) |
+| `SB_CERT` | PEM certificate (`finte-secureboot.crt`) |
+
+Set them with `gh secret set SB_KEY < finte-secureboot.key` and
+`gh secret set SB_CERT < finte-secureboot.crt` (or through the repository
+settings). The build workflow writes them to `$HOME/.finte/secureboot` on the
+ephemeral runner, runs `make signed-images`, verifies `BOOTX64.EFI` with
+`sbverify`, exports the DER certificate, deletes the private key before the
+test steps, and publishes `finte-secureboot.cer` alongside the release assets.
+Pull-request and untagged push builds skip signing and do not import the
+secrets. If either secret is missing, the build logs a notice and ships
+unsigned media instead of failing. Only the x86_64 loader is signed; the arm64
+loader remains unsigned.
 
 ## ISO and arm64 media
 
