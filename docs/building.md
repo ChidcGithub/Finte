@@ -68,6 +68,7 @@ make fat-test       # FAT32 writes followed by fsck.fat -n
 make net-test       # userland TCP client over a PCI NIC against a host peer
 make recovery-test  # UEFI loader falls back to KERNEL.BAK under OVMF
 make install-test   # installer dry-run, write and boot-area backup
+make capacity-test  # 10 MiB of files on a 32 MiB lfc1 image
 make xhci-test      # x86_64 UEFI xHCI USB keyboard + USB storage
 make arm64-test     # arm64 4-CPU MMU/GIC/timer/SMP + EL0 user/procs/ABI
 make arm64-uefi-test # same arm64 checks under AAVMF

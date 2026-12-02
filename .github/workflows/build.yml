@@ -46,6 +46,8 @@ jobs:
         run: make recovery-test
       - name: Run installer test
         run: make install-test
+      - name: Run lfc1 capacity test
+        run: make capacity-test
       - name: Run x86 process ABI test
         run: make abi-test
       - name: Run polled NVMe test

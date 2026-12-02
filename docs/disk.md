@@ -213,8 +213,8 @@ Version 1 is read-only. Version 2 adds copy-on-write updates and a two-slot
 write-ahead journal for the superblock commit. Version 3 adds a data redo
 record. Version 4 adds incremental sync: only changed extents are rewritten,
 and a free-space list reuses extents released by earlier commits. `mklfc1.py`
-writes v4. Mounting loads the whole tree into RAM: at most **512 nodes**,
-**8 MiB of file data**, **64 KiB per directory blob**, depth 24, and 255-byte
+writes v4. Mounting loads the whole tree into RAM: at most **4096 nodes**,
+**64 MiB of file data**, **64 KiB per directory blob**, depth 24, and 255-byte
 names. v4 also caps a single file at the volume's recorded extent limit,
 roughly one third of the data area; the builder and `lfc1ck.py` enforce it.
 

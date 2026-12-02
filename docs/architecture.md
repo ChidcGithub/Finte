@@ -491,7 +491,7 @@ The disk manager is a thin layer over block devices and filesystems:
   `connect`, `send` and `recv` syscalls use the same stack, and `netuser` runs
   the ring-3 `net.elf` client. `make net-test` checks the userland exchange
   against a host peer.
-- **lfc1 writes**: mount loads the whole tree into RAM (512 nodes, 8 MiB data,
+- **lfc1 writes**: mount loads the whole tree into RAM (4096 nodes, 64 MiB data,
   64 KiB directory blobs) and builds a free-space list. Mutations update RAM
   only. `sync` allocates new extents only for dirty files and the directory
   blobs above them, writes each through a data redo record, then writes a new

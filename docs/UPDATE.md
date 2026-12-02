@@ -2,6 +2,13 @@
 
 Short notes only. GitHub releases carry the per-commit changes.
 
+## 2026-12-02 — lfc1 capacity
+- Raised the in-memory lfc1 limits from 512 nodes/8 MiB to 4096 nodes/64 MiB
+  of file data. The per-file extent limit remains volume-derived and is still
+  enforced by `mklfc1.py` and `lfc1ck.py`.
+- `make capacity-test` builds a 32 MiB image with two 5 MiB files and verifies
+  a full read-back through the host disk manager.
+
 ## 2026-12-02 — installer and UEFI recovery
 - The UEFI loader verifies an FNV-1a manifest (`KERNEL.CRC`, `RAMDISK.CRC`)
   before boot and falls back to `KERNEL.BAK`/`KBAK.CRC` plus

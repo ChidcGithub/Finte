@@ -86,6 +86,7 @@ make fat-test       # FAT32 create/append/rename/truncate/unlink + fsck.fat
 make net-test       # userland TCP client over a PCI NIC, host loopback peer
 make recovery-test  # UEFI loader falls back to KERNEL.BAK
 make install-test   # installer dry-run, write and boot-area backup
+make capacity-test  # 10 MiB of files on a 32 MiB lfc1 image
 make qemu-disk-test      # BIOS + ATA PIO + three filesystems
 make qemu-uefi-disk-test # UEFI + AHCI + three filesystems
 make demo           # host-side native pipeline
@@ -550,7 +551,7 @@ The performance argument is structural: handles are direct indexes, capability c
 - **Writable NTFS, Linux ABI and FAT naming.** lfc1, ext4 and FAT32 are
   writable; NTFS is read-only. lfc1 v4 has a two-slot superblock journal, a
   one-extent data redo record, incremental sync and a free-space allocator
-  (512 nodes, 8 MiB of file data, 64 KiB directories). ext4 writes support
+  (4096 nodes, 64 MiB of file data, 64 KiB directories). ext4 writes support
   extent volumes with up to 4 inline extents per file, linear directories,
   `metadata_csum` (and unchecked volumes), a 4 MiB write cap and a clean
   journal; it updates bitmaps, group descriptors and checksums but does not
