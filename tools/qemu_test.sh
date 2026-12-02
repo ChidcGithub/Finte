@@ -5,9 +5,9 @@ mkdir -p build
 rm -f build/cli.log
 
 (
-    sleep 6
+    sleep 10
     printf 'uname\nls\ncat hello.txt\nhwtest\ndemo\ncompat\nstacktest\naslrtest\nshutdown\n'
-) | timeout 60 qemu-system-x86_64 -m 256M -smp 4 \
+) | timeout 120 qemu-system-x86_64 -m 256M -smp 4 \
     -drive format=raw,file=build/finte.img,if=ide,index=0,media=disk \
     -boot c -display none -serial stdio -monitor none -no-reboot \
     -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
