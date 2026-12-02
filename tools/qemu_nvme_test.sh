@@ -12,6 +12,12 @@ if [ ! -f "$CODE" ] || [ ! -f "$VARS_SRC" ]; then
     exit 0
 fi
 
+IOMMU=${NVME_IOMMU:-0}
+IOMMU_ARG=""
+if [ "$IOMMU" = "1" ]; then
+    IOMMU_ARG="-device intel-iommu,caching-mode=on"
+fi
+
 LOG=build/nvme-test.log
 VARS=build/OVMF_VARS_NVME.fd
 FIFO=${TMPDIR:-/tmp}/finte-nvme-$$.in
@@ -22,7 +28,7 @@ if ! mkfifo "$FIFO"; then
     exit 1
 fi
 
-qemu-system-x86_64 -m 512M -smp 2 -machine q35 -accel tcg \
+qemu-system-x86_64 -m 512M -smp 2 -machine q35 $IOMMU_ARG -accel tcg \
     -drive if=pflash,format=raw,readonly=on,file="$CODE" \
     -drive if=pflash,format=raw,file="$VARS" \
     -cdrom build/finte-x86_64.iso \
@@ -76,9 +82,18 @@ for pat in \
         ok=0
     fi
 done
+if [ "$IOMMU" = "1" ] && ! grep -Fq 'nvme: VT-d domain active' "$LOG"; then
+    echo "missing: nvme: VT-d domain active"
+    ok=0
+fi
+
 if [ "$ok" -eq 1 ]; then
-    echo "NVMe polled test: OK"
-    grep -E "hd0|mounted|hello from|fstype=|power off" "$LOG"
+    if [ "$IOMMU" = "1" ]; then
+        echo "NVMe + VT-d test: OK"
+    else
+        echo "NVMe polled test: OK"
+    fi
+    grep -E "hd0|mounted|hello from|fstype=|nvme: VT-d|power off" "$LOG"
     exit 0
 fi
 echo "NVMe polled test: FAILED"

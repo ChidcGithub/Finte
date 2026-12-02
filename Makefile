@@ -92,7 +92,7 @@ ARM64_OBJ := $(patsubst %.c,$(BUILD)/arm64/obj/%.o,$(ARM64_SRC)) \
         update-test iommu-test install-test capacity-test linux-test linux-fixtures \
         user clean FORCE \
         arm64 arm64-test arm64-uefi-test arm64-disk-test arm64-uefi-disk-test \
-        abi-test qemu-arm64 images iso vmware nvme-test xhci-test
+        abi-test qemu-arm64 images iso vmware nvme-test nvme-iommu-test xhci-test
 
 $(VERSION_HEADER): FORCE
 	@mkdir -p $(BUILD)
@@ -172,6 +172,9 @@ abi-test: $(BUILD)/finte-bios.img $(BUILD)/disk-test.img $(BUILD)/swap.img
 
 nvme-test: $(BUILD)/finte-x86_64.iso $(BUILD)/disk-test.img
 	bash tools/qemu_nvme_test.sh
+
+nvme-iommu-test: $(BUILD)/finte-x86_64.iso $(BUILD)/disk-test.img
+	NVME_IOMMU=1 bash tools/qemu_nvme_test.sh
 
 xhci-test: $(BUILD)/finte-x86_64.iso $(BUILD)/disk-test.img
 	bash tools/qemu_xhci_test.sh || bash tools/qemu_xhci_test.sh

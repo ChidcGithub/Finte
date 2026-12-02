@@ -64,6 +64,7 @@ make qemu-test      # BIOS CLI boot test
 make qemu-uefi-test # UEFI CLI boot test
 make abi-test       # x86_64 1-CPU fd/mmap/filemmap/cow-fork/waitpid/exec/signal/sigset/job/pgroup/alarm/cputime/fdtab/vm/cap/churn suite
 make nvme-test      # x86_64 UEFI polled NVMe read/write + lfc1 mount
+make nvme-iommu-test # same NVMe read/write with the queues behind VT-d
 make journal-test   # lfc1 journal replay, data redo, incremental reuse
 make ext4-write-test # ext4 writes followed by e2fsck -fn
 make fat-test       # FAT32 writes followed by fsck.fat -n

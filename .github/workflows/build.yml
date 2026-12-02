@@ -62,6 +62,8 @@ jobs:
         run: make abi-test
       - name: Run polled NVMe test
         run: make nvme-test
+      - name: Run NVMe test through VT-d
+        run: make nvme-iommu-test
       - name: Run xHCI HID/storage test
         run: make xhci-test
       - name: Run arm64 boot test

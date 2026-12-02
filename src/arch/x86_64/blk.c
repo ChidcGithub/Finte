@@ -796,7 +796,8 @@ static int nvme_admin(nvme_dev_t *d, uint32_t opcode, uint32_t nsid,
 }
 
 static int nvme_controller_start(nvme_dev_t *d, volatile uint32_t *mmio,
-                                 const char *name)
+                                 const char *name, uint8_t bus, uint8_t dev,
+                                 uint8_t fn)
 {
     finte_memset(d, 0, sizeof(*d));
     d->mmio = mmio;
@@ -821,6 +822,27 @@ static int nvme_controller_start(nvme_dev_t *d, volatile uint32_t *mmio,
     d->bounce = (uint8_t *)hal_pages_alloc(4096);
     if (!d->idbuf || !d->bounce) {
         return -1;
+    }
+    /* Map the two queue pairs, the ID and the bounce page before CC.EN lets
+     * the controller fetch anything. */
+    finte_dma_region_t regions[6] = {
+        { (uint64_t)(uintptr_t)d->admin.sq, 4096 },
+        { (uint64_t)(uintptr_t)d->admin.cq, 4096 },
+        { (uint64_t)(uintptr_t)d->io.sq, 4096 },
+        { (uint64_t)(uintptr_t)d->io.cq, 4096 },
+        { (uint64_t)(uintptr_t)d->idbuf, 4096 },
+        { (uint64_t)(uintptr_t)d->bounce, 4096 },
+    };
+    int iommu = finte_iommu_protect(bus, dev, fn, regions, 6);
+    if (iommu < 0) {
+        /* A DMAR unit exists but this domain could not be built. */
+        return -1;
+    }
+    if (iommu == 0) {
+        char msg[64];
+        int n = finte_format(msg, sizeof(msg),
+                             "nvme: VT-d domain active\n");
+        hal_console_write(msg, (size_t)n);
     }
     nvme_wr32(d, 0x24, ((NVME_QD - 1u) << 16) | (NVME_QD - 1u));
     nvme_wr64(d, 0x28, (uint64_t)(uintptr_t)d->admin.sq);
@@ -965,7 +987,8 @@ static void nvme_scan(void)
                 finte_format(name, sizeof(name), "nvme%d", g_nvme_count);
                 if (nvme_controller_start(
                         &g_nvme[g_nvme_count],
-                        (volatile uint32_t *)(uintptr_t)bar, name) == 0) {
+                        (volatile uint32_t *)(uintptr_t)bar, name,
+                        (uint8_t)bus, (uint8_t)dev, (uint8_t)fn) == 0) {
                     g_nvme_count++;
                     return;
                 }

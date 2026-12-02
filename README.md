@@ -102,6 +102,7 @@ make bench          # host microbenchmarks
 make arm64          # arm64 QEMU virt kernel (build/finte-arm64.elf)
 make abi-test       # x86_64 process ABI (fd/mmap/filemmap/cow-fork/waitpid/exec/signal/sigset/job/pgroup/alarm/cputime/fdtab/vm/cap/churn)
 make nvme-test      # x86_64 UEFI + polled NVMe + lfc1 mount/read/write
+make nvme-iommu-test # same NVMe read/write with the queues behind VT-d
 make xhci-test      # x86_64 UEFI + USB HID keyboard + USB storage
 make arm64-test     # 4-CPU MMU/timer/SMP + EL0 user/procs/ABI + 147 core checks
 make arm64-uefi-test # same platform checks through AAVMF
@@ -560,7 +561,8 @@ The performance argument is structural: handles are direct indexes, capability c
   dynamic shared-object load, churn and blocked-flow abort), arm64 EL0
   user/procs tests, and arm64 virtio disk tests.
 - x86_64 polled NVMe: QEMU UEFI mounts lfc1 from an NVMe namespace, reads and
-  writes a file (`make nvme-test`).
+  writes a file (`make nvme-test`); `make nvme-iommu-test` repeats it with the
+  admin/IO queues and bounce page behind a VT-d domain.
 - x86_64 xHCI: USB boot keyboard types a shell command and USB BOT storage
   mounts/reads/writes lfc1 (`make xhci-test`).
 - VMware Workstation UEFI and physical x86_64 hardware: `hwtest` passes
@@ -632,8 +634,11 @@ The performance argument is structural: handles are direct indexes, capability c
   then runs the `edu` blocking test in the same boot; mapped DMA succeeds and
   a DMA aimed at an unmapped kernel page is blocked and recorded as a
   translation fault. `make qemu-uefi-disk-iommu-test` mounts lfc1/ext4/NTFS
-  and writes and reads a file through the translated AHCI path. NVMe and xHCI
-  still program physical addresses directly and are not isolated yet.
+  and writes and reads a file through the translated AHCI path. NVMe maps both
+  queue pairs, its ID buffer and bounce page before setting CC.EN;
+  `make nvme-iommu-test` mounts lfc1 and writes and reads a file through the
+  translated path. xHCI still programs physical addresses directly and is not
+  isolated yet.
 - **Physical arm64 validation.** x86_64 `hwtest` passes on real hardware and
   under VMware Workstation UEFI; see
   [hardware-validation.md](docs/hardware-validation.md). Physical arm64 still
