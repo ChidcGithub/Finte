@@ -67,6 +67,8 @@ make nvme-test      # x86_64 UEFI polled NVMe read/write + lfc1 mount
 make nvme-iommu-test # same NVMe read/write with the queues behind VT-d
 make journal-test   # lfc1 journal replay, data redo, incremental reuse
 make ext4-write-test # ext4 writes followed by e2fsck -fn
+make ntfs-write-test # host NTFS writes followed by ntfsfix -n
+make qemu-ntfs-write-test # booted-shell NTFS writes followed by ntfsfix -n
 make fat-test       # FAT32 writes followed by fsck.fat -n
 make net-test       # userland TCP client over a PCI NIC against a host peer
 make net-iommu-test # same TCP exchange with the PCnet rings behind VT-d
@@ -243,9 +245,9 @@ recovery-test`). The FNV manifest is an integrity check. Signed A/B update
 slots use RSA-2048/SHA-256 signatures and are exercised by `make update-test`;
 the loader itself is still unsigned.
 
-**Target the USB device only.** Finte does not install itself. Mounted lfc1
-partitions are writable; NTFS is read-only and ext4/FAT32 are writable with
-the limits in [disk.md](disk.md).
+**Target the USB device only.** Finte does not install itself. Mounted lfc1,
+ext4, FAT32 and NTFS partitions are writable with the limits in
+[disk.md](disk.md); NTFS writes are limited to small resident files.
 
 ## QEMU
 

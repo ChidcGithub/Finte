@@ -88,7 +88,8 @@ ARM64_OBJ := $(patsubst %.c,$(BUILD)/arm64/obj/%.o,$(ARM64_SRC)) \
         bench demo compat qemu qemu-uefi qemu-uefi-test qemu-kernel qemu-test \
         disk-image disk-test qemu-disk-test qemu-uefi-disk-test \
         qemu-uefi-disk-iommu-test journal-test \
-        ext4-write-test net-test net-iommu-test fat-test recovery-test \
+        ext4-write-test ntfs-write-test qemu-ntfs-write-test net-test \
+        net-iommu-test fat-test recovery-test \
         update-test iommu-test install-test capacity-test linux-test linux-fixtures \
         user clean FORCE \
         arm64 arm64-test arm64-uefi-test arm64-disk-test arm64-uefi-disk-test \
@@ -524,6 +525,12 @@ journal-test: host
 
 ext4-write-test: host $(BUILD)/disk-test.img
 	bash tools/ext4_write_test.sh
+
+ntfs-write-test: host
+	bash tools/ntfs_write_test.sh
+
+qemu-ntfs-write-test: image $(BUILD)/disk-test.img
+	bash tools/qemu_ntfs_write_test.sh
 
 net-test: image
 	QEMU=$(QEMU) bash tools/qemu_net_test.sh

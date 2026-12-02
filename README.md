@@ -24,7 +24,7 @@ Finte is a from-scratch x86_64/arm64 system core and a small CLI OS. It has its 
 - **Own boot path**, no GRUB: 512-byte MBR boot sector + CHS stage2 for BIOS, PE32+ UEFI loaders for x86_64 and arm64, and FAT ESPs. `make images` produces x86_64 BIOS/UEFI hybrid media and arm64 UEFI ISO/IMG media.
 - **Boots in QEMU** under SeaBIOS and OVMF, and runs a **CLI shell** with VGA text (BIOS) or a GOP framebuffer (UEFI).
 - **Startup POST** checks boot protocol, boot info, CPU mode, GDT/IDT, kernel mapping, TSC and heap, then runs **147 core checks** before the shell starts.
-- **Disk manager** with MBR/GPT partitions, ATA PIO (BIOS), AHCI (UEFI; firmware Block I/O only if `fw_services`), writable **lfc1 v5** with mode/uid/gid/mtime metadata, a data redo record and incremental sync, writable **ext4** for extent volumes with a clean journal, writable **FAT32**, and read-only **NTFS**. An 8-entry read cache, superblock-last sync, host `lfc1ck.py` validation/compaction, and capability-backed file handles.
+- **Disk manager** with MBR/GPT partitions, ATA PIO (BIOS), AHCI (UEFI; firmware Block I/O only if `fw_services`), writable **lfc1 v5** with mode/uid/gid/mtime metadata, a data redo record and incremental sync, writable **ext4** for extent volumes with a clean journal, writable **FAT32**, and a writable **NTFS** subset for small resident files. An 8-entry read cache, superblock-last sync, host `lfc1ck.py` validation/compaction, and capability-backed file handles.
 - **Networking**: PCI configuration space discovery of the AMD PCnet-PCI NIC, a polled Ethernet driver, ARP, IPv4, ICMP echo and a TCP client. The shell's `net` command prints the MAC/address, configures a static IPv4 address, resolves ARP, pings, and runs a TCP exchange. Native `socket`/`connect`/`send`/`recv` syscalls expose the same stack to user programs, and `netuser` runs a ring-3 TCP client (`user net.elf`). `make net-test` checks the userland client against a host loopback server; `make net-iommu-test` runs the same exchange with the NIC behind a VT-d second-level domain.
 - **Static and dynamic Linux userspace**: the `linux` shell command runs real static-pie musl binaries and dynamically linked musl binaries in a private ring-3 address space with a Linux initial stack/auxv, `syscall` entry, FS-based TLS, `clone(CLONE_VM)` threads and a polling `futex`. `openat`/`read`/`fstat` and file-backed `mmap` work against initrd and disk files; `execve` replaces the image, and `PT_INTERP` loads `/lib/ld-musl-x86_64.so.1` from the mounted disk, the musl loader opens/maps `/lib/libfoo.so` through the file-backed syscalls, and the initial stack top is randomized over a 16 MiB window. `make linux-test` validates a musl hello (TLS/malloc/clock/getrandom/file mmap), an `execve` transition, dynamic and shared-library musl programs, and a `pthread_create`/`pthread_join`. This is separate from the older capability-flow `compat` persona.
 - **Shell** with `cd`/`pwd`, `write`, `mkdir`, `rm`, `touch`, `cp`, `mv`, `head`, `tail`, `hexdump`, `tree`, `df`, `sync`, history, arrows, home/end/delete and tab completion, in addition to the diagnostic commands.
@@ -83,6 +83,8 @@ make qemu-test      # BIOS CLI boot test
 make qemu-uefi-test # UEFI CLI boot test
 make disk-test      # host disk manager test (lfc1/ext4/NTFS)
 make ext4-write-test # ext4 create/append/rename/truncate/unlink + e2fsck
+make ntfs-write-test # host NTFS create/write/truncate/rename/unlink + ntfsfix
+make qemu-ntfs-write-test # the same NTFS operations through the booted shell
 make fat-test       # FAT32 create/append/rename/truncate/unlink + fsck.fat
 make net-test       # userland TCP client over a PCI NIC, host loopback peer
 make net-iommu-test # same TCP exchange with the PCnet rings behind VT-d
@@ -207,8 +209,9 @@ mount hd1p1 /mnt
 cat /mnt/notes.txt
 ```
 
-`hd1p1` (lfc1) and `hd1p2` (ext4) can be mounted writable; `hd1p3` (NTFS)
-mounts read-only.
+`hd1p1` (lfc1), `hd1p2` (ext4) and `hd1p3` (NTFS) can be mounted writable.
+NTFS writes are limited to small resident files; directories and large
+non-resident files remain read-only.
 
 `make all` produces:
 
@@ -358,8 +361,9 @@ Commands: `help`, `uname`, `uptime`, `mem`, `boot`, `disks`, `parts`, `mount`,
 `halt`. The
 ramdisk is loaded by the
 bootloader (raw sectors on BIOS, FAT32 file on UEFI), not by a Linux file
-system. The disk manager mounts NTFS, ext4 and lfc1 partitions; lfc1 and ext4
-are writable. See [docs/disk.md](docs/disk.md).
+system. The disk manager mounts NTFS, ext4 and lfc1 partitions; all three are
+writable, with NTFS limited to resident files. See
+[docs/disk.md](docs/disk.md).
 
 `help` prints the command names in a compact grid; `help -v` adds one-line
 descriptions. At the prompt, `PageUp`/`PageDown`, `Shift+Up/Down`,
@@ -589,8 +593,10 @@ The performance argument is structural: handles are direct indexes, capability c
   static default affinity, verbs take one global core lock, and work stealing
   is currently disabled. `finte_sched_migrate()` can move flows between CPUs;
   there is no general load balancer or Parallel Flow model yet.
-- **Writable NTFS, Linux ABI and FAT naming.** lfc1, ext4 and FAT32 are
-  writable; NTFS is read-only. lfc1 v5 has mode/uid/gid/mtime entries, a two-slot
+- **NTFS writes, Linux ABI and FAT naming.** lfc1, ext4 and FAT32 are
+  writable; NTFS supports create/write/truncate/rename/unlink for resident
+  files (about 700 bytes), with directories and non-resident growth still
+  read-only. lfc1 v5 has mode/uid/gid/mtime entries, a two-slot
   superblock journal, a one-extent data redo record, incremental sync and a free-space allocator
   (4096 nodes, 64 MiB of file data, 64 KiB directories). ext4 writes support
   extent volumes with up to 4 inline extents per file, linear directories,
@@ -598,7 +604,8 @@ The performance argument is structural: handles are direct indexes, capability c
   journal; it updates bitmaps, group descriptors and checksums but does not
   replay or write the jbd2 journal, so a crash can require `e2fsck`. FAT32
   writes use 8.3 short names and update FAT/FSInfo; long-name creation and
-  exFAT are not implemented. There is no writable NTFS and no trim.
+  exFAT are not implemented. NTFS cluster allocation and directory creation
+  are not implemented, and there is no trim.
 - **Networking scope.** IPv4 only, one statically configured address per boot,
   no DHCP client, IPv6, fragmentation, UDP sockets, `bind`/`listen`/`accept`,
   `poll`/`select` or non-blocking sockets. The userland ABI has `socket`,
@@ -667,8 +674,8 @@ The performance argument is structural: handles are direct indexes, capability c
   there is no ACL or setuid execution model yet.
 
 Roadmap order: shared-library search paths and a real futex wait queue →
-writable NTFS and ext4 journaling → installer/update and signed UEFI →
-per-core scheduler shards → arm64 ACPI/DTB + GICv3.
+non-resident NTFS growth and ext4 journaling → installer/update and signed
+UEFI → per-core scheduler shards → arm64 ACPI/DTB + GICv3.
 
 ## Repository map
 

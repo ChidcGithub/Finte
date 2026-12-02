@@ -2,8 +2,8 @@
 
 Finte has a small disk manager. It enumerates block devices, parses MBR and GPT
 partition tables, mounts FAT32, NTFS, ext4 and the native **lfc1** format, and
-routes absolute shell paths to mounted filesystems. lfc1, ext4 and FAT32 are
-writable; NTFS is read-only.
+routes absolute shell paths to mounted filesystems. lfc1, ext4, FAT32 and NTFS
+are writable; NTFS writes are limited to small resident files.
 
 The design goal is not to replace Linux's block layer. It is to make the
 filesystems that carry real data usable from a from-scratch kernel, safely and
@@ -128,9 +128,10 @@ Sector size is currently 512 bytes for partition parsing. Filesystem block
 sizes are independent (lfc1 4 KiB, ext4 4 KiB in the tests, NTFS 4 KiB
 clusters).
 
-## NTFS (read-only)
+## NTFS (writable subset)
 
-The driver implements the parts needed to walk and read a normal NTFS volume:
+The driver implements the parts needed to walk, read and modify a normal NTFS
+volume:
 
 - boot sector geometry, cluster size, MFT location;
 - `$MFT` record 0 and its non-resident `$DATA` runlist;
@@ -141,10 +142,24 @@ The driver implements the parts needed to walk and read a normal NTFS volume:
 - FILE_NAME keys, directory entry deduplication by MFT reference;
 - volume label from `$VOLUME_NAME`.
 
-Unsupported: compressed or encrypted files, alternate data streams, attribute
-lists that move attributes to extension records, journal replay, and NTFS
-transactions. Encountering one of those returns a clean error rather than
-guessing. Non-ASCII names are displayed as `?`; ASCII names round-trip.
+Write support is deliberately narrow but on-disk correct:
+
+- allocate a free MFT record from `$MFT`'s `$BITMAP`, write a FILE record with
+  `$STANDARD_INFORMATION`, `$FILE_NAME` and an unnamed resident `$DATA`, and
+  update the bit;
+- insert and remove sorted `$I30` entries in `$INDEX_ROOT` or an existing
+  `$INDEX_ALLOCATION` block, without allocating a new index block;
+- `create`, `write`, `truncate` to zero, same-directory `rename` and `unlink`
+  for resident files, updating both the FILE record and its index key;
+- apply the update-sequence array on every record write.
+
+Unsupported: non-resident file growth or cluster allocation, file deletion
+that must free clusters, directory creation, compressed or encrypted files,
+alternate data streams, attribute lists that move attributes to extension
+records, journal replay, and NTFS transactions. Encountering one of those
+returns a clean error rather than guessing. Non-ASCII names are displayed as
+`?`; ASCII names round-trip. `make ntfs-write-test` exercises the host path and
+`make qemu-ntfs-write-test` the booted shell; both finish with `ntfsfix -n`.
 
 ## FAT32 (writable)
 
@@ -417,7 +432,8 @@ partitions and deterministic file contents. A GPT image can be made with
 
 ## Limits and next steps
 
-- **lfc1**, **ext4** and **FAT32** are writable; **NTFS** is read-only.
+- **lfc1**, **ext4** and **FAT32** are writable; **NTFS** is writable for
+  resident files only (no cluster allocation or directory creation).
 - lfc1 has a two-slot superblock journal and a one-extent data redo record,
   but no permissions, timestamps, hard links or symlinks. Sync is atomic at the
   superblock; an interrupted sync leaves the previous tree unless a complete

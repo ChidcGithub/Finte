@@ -40,6 +40,10 @@ jobs:
         run: make journal-test
       - name: Run ext4 write test
         run: make ext4-write-test
+      - name: Run NTFS write test
+        run: make ntfs-write-test
+      - name: Run NTFS write test in QEMU
+        run: make qemu-ntfs-write-test
       - name: Run network TCP test
         run: make net-test
       - name: Run network TCP test through VT-d

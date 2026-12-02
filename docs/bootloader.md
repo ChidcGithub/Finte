@@ -115,9 +115,9 @@ embedded boot layout.
 - On a UEFI-only laptop, select the USB's UEFI boot entry.
 - On a CSM/legacy laptop, select the USB's legacy/BIOS boot entry.
 - **Do not write the image to the internal disk.** Target the USB device only.
-  Finte has no installer; it only writes to mounted lfc1 filesystems when you
-  explicitly ask. NTFS and ext4 are read-only, and the boot USB image itself is
-  never modified. The OS is self-contained in the image/ramdisk.
+  Finte has no installer; it only writes to mounted lfc1/ext4/FAT32/NTFS
+  filesystems when you explicitly ask. The boot USB image itself is never
+  modified. The OS is self-contained in the image/ramdisk.
 
 ## Build
 
