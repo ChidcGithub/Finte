@@ -379,7 +379,11 @@ helpers in `src/core/process.c`.
 - `um_syscall_entry` saves the user frame, switches to the guarded kernel
   stack from the per-CPU block, calls `finte_linux_proc_syscall`, and returns
   with `sysretq`. SSE2 is enabled on every CPU because x86_64 libc code uses
-  XMM registers even when the kernel is built `-mgeneral-regs-only`.
+  XMM registers even when the kernel is built `-mgeneral-regs-only`. When
+  CPUID reports OSXSAVE+AVX, the CPU also enables `CR4.OSXSAVE`, sets
+  `XCR0=7`, and the context switch uses an 832-byte `XSAVE`/`XRSTOR` area per
+  context; otherwise it uses `FXSAVE`/`FXRSTOR`. The QEMU Linux test boots
+  with `-cpu max` so AVX-using distro musl code is exercised.
 - `clone(CLONE_VM)` creates another Flow in the same `fproc`/address space,
   copies the parent's syscall register frame with `RAX=0`, restores the
   supplied TLS base, and writes the child TID for `pthread_join`. `futex` is

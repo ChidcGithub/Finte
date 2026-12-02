@@ -7,9 +7,10 @@ Short notes only. GitHub releases carry the per-commit changes.
   in-window ET_EXEC loading, a Linux initial stack/auxv, the `syscall`
   instruction entry, FS-based TLS (`arch_prctl`), copy-in/out syscalls,
   anonymous mmap/mprotect/munmap, brk, clock/getrandom/ioctl and exit.
-- Enabled SSE2 on every CPU and saved/restored XMM state in the x86_64
-  context switch; real x86_64 libc code uses XMM even though the kernel is
-  built `-mgeneral-regs-only`.
+- Enabled SSE2 on every CPU; when CPUID reports AVX, enable `XCR0=7` and save
+  832 bytes of x87/SSE/AVX state per context with `XSAVE`/`XRSTOR`, falling
+  back to `FXSAVE`/`FXRSTOR`. Real x86_64 libc code uses XMM/YMM even though
+  the kernel is built `-mgeneral-regs-only`.
 - Implemented `clone(CLONE_VM)` threads sharing one process address space
   with per-thread TLS and TID. `futex` is a bounded cooperative poll for now.
 - `make linux-test` builds `tools/musl_hello.c` and `tools/musl_pthread.c`

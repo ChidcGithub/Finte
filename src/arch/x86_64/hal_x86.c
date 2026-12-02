@@ -370,6 +370,15 @@ void hal_heap_info(uint64_t *used, uint64_t *total)
     }
 }
 
+static uint8_t g_xsave_kind;
+
+static void cpu_cpuid(uint32_t leaf, uint32_t *a, uint32_t *b, uint32_t *c,
+                      uint32_t *d)
+{
+    __asm__ volatile("cpuid" : "=a"(*a), "=b"(*b), "=c"(*c), "=d"(*d)
+                             : "a"(leaf), "c"(0));
+}
+
 void hal_cpu_enable_sse(void)
 {
     uint64_t cr0;
@@ -380,7 +389,23 @@ void hal_cpu_enable_sse(void)
     __asm__ volatile("mov %0, %%cr0" : : "r"(cr0) : "memory");
     __asm__ volatile("mov %%cr4, %0" : "=r"(cr4));
     cr4 |= (1ull << 9) | (1ull << 10); /* OSFXSR | OSXMMEXCPT */
-    __asm__ volatile("mov %0, %%cr4" : : "r"(cr4) : "memory");
+
+    uint32_t a;
+    uint32_t b;
+    uint32_t c;
+    uint32_t d;
+    cpu_cpuid(1, &a, &b, &c, &d);
+    if ((c & (1u << 27)) && (c & (1u << 28))) { /* OSXSAVE and AVX */
+        cr4 |= 1ull << 18;                      /* OSXSAVE */
+        __asm__ volatile("mov %0, %%cr4" : : "r"(cr4) : "memory");
+        uint32_t xlo = 7; /* x87 | SSE | AVX */
+        uint32_t xhi = 0;
+        __asm__ volatile("xsetbv" : : "c"(0u), "a"(xlo), "d"(xhi));
+        g_xsave_kind = 1;
+    } else {
+        __asm__ volatile("mov %0, %%cr4" : : "r"(cr4) : "memory");
+        g_xsave_kind = 0;
+    }
     __asm__ volatile("fninit");
 }
 
@@ -737,6 +762,7 @@ fhal_ctx_t *hal_ctx_create(void (*entry)(void *), void *arg, size_t stack_bytes)
     if (!ctx) {
         return NULL;
     }
+    finte_memset(ctx->xsaves, 0, sizeof(ctx->xsaves));
     void *stack = NULL;
     if (!pmm_active() && stack_bytes == FLOW_STACK_BYTES && g_free_stacks) {
         uint64_t flags = hal_irq_save();
@@ -765,13 +791,16 @@ fhal_ctx_t *hal_ctx_create(void (*entry)(void *), void *arg, size_t stack_bytes)
     ctx->stack_size = stack_bytes;
     ctx->addr_space = 0;
 
-    /* kx_switch saves 7 qwords plus 256 bytes of XMM state and a return
-     * address. The initial frame mirrors that layout. */
     uintptr_t top = ((uintptr_t)stack + stack_bytes) & ~(uintptr_t)15;
-    uint64_t *sp = (uint64_t *)(top - 320);
-    finte_memset(sp, 0, 320);
+    uint64_t *sp = (uint64_t *)(top - 64);
     sp[0] = 0x202;           /* RFLAGS: IF=1, reserved bit 1 */
-    sp[39] = (uint64_t)(uintptr_t)kx_trampoline;
+    sp[1] = 0;
+    sp[2] = 0;
+    sp[3] = 0;
+    sp[4] = 0;
+    sp[5] = 0;
+    sp[6] = 0;
+    sp[7] = (uint64_t)(uintptr_t)kx_trampoline;
     ctx->sp = (uint64_t)(uintptr_t)sp;
     return ctx;
 }
@@ -811,6 +840,20 @@ void hal_ctx_switch(fhal_ctx_t *from, fhal_ctx_t *to)
     }
     fcpu_t *cpu = hal_cpu_self();
     uint32_t id = cpu->id < FINTE_MAX_CPUS ? cpu->id : 0;
+    if (g_xsave_kind) {
+        uint32_t mask = 7; /* x87 | SSE | AVX */
+        __asm__ volatile("xsave64 %0"
+                         : "=m"(from->xsaves)
+                         : "a"(mask), "d"(0u)
+                         : "memory");
+        __asm__ volatile("xrstor64 %0"
+                         :
+                         : "m"(to->xsaves), "a"(mask), "d"(0u)
+                         : "memory");
+    } else {
+        __asm__ volatile("fxsave64 %0" : "=m"(from->xsaves) : : "memory");
+        __asm__ volatile("fxrstor64 %0" : : "m"(to->xsaves) : "memory");
+    }
     g_active[id] = to;
     if (to->stack && to->stack_size && to->addr_space) {
         hal_user_bind_stack((uint8_t *)to->stack + to->stack_size);

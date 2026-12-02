@@ -61,6 +61,9 @@ struct fhal_ctx {
     uint64_t addr_space; /* platform page-table root, 0 = keep current */
     uint64_t fs_base;    /* user TLS base restored on every switch */
     uint64_t sp;         /* platform context stack pointer */
+    /* x86_64 FXSAVE/XSAVE area. Aligned for xsave64; 832 bytes is the
+     * CPUID.0xD size for x87+SSE+AVX (XCR0=7). Other ports ignore it. */
+    uint8_t xsaves[832] __attribute__((aligned(64)));
 };
 
 void hal_init(void);
