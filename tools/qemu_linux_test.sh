@@ -1,5 +1,5 @@
 #!/bin/bash
-# Boot the Linux-personality image and run a real static-pie musl program.
+# Boot the Linux-personality image and run static and dynamic musl programs.
 set -u
 cd "$(dirname "$0")/.." || exit 1
 mkdir -p build
@@ -35,7 +35,7 @@ if grep -q "file=31 size=103 read0=H map0=H argc=1 arg0=musl_hello.elf" "$LOG" &
    grep -q "pthread value=42 ret=42" "$LOG" &&
    [ "$(grep -c 'linux: OK' "$LOG")" -ge 5 ]; then
     echo "Linux musl test: OK"
-    grep -E "hello from musl|pthread value|linux: OK" "$LOG"
+    grep -E "hello from musl|shared=|pthread value|linux: OK" "$LOG"
     exit 0
 fi
 
