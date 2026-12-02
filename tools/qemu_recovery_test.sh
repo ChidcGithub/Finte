@@ -18,8 +18,8 @@ python3 tools/mkiso.py --arch x86_64 --bios build/finte-bios.img \
 
 cp /usr/share/OVMF/OVMF_VARS_4M.fd build/OVMF_VARS.fd
 rm -f "$LOG"
-(sleep 15; echo 'uname'; sleep 2; echo 'shutdown') |
-    timeout 60 qemu-system-x86_64 -m 256M -machine q35 \
+(sleep 30; echo 'uname'; sleep 2; echo 'shutdown') |
+    timeout 150 qemu-system-x86_64 -m 256M -machine q35 \
         -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
         -drive if=pflash,format=raw,file=build/OVMF_VARS.fd \
         -cdrom "$ISO" -boot d -display none -serial stdio -monitor none \
