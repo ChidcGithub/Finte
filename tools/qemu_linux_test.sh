@@ -20,6 +20,8 @@ rm -f "$LOG"
     sleep 3
     echo 'linux musl_perm.elf'
     sleep 3
+    echo 'linux musl_suid_driver.elf'
+    sleep 4
     echo 'linux musl_stack.elf'
     sleep 2
     echo 'linux musl_stack.elf'
@@ -39,6 +41,8 @@ if grep -q "file=31 size=103 read0=H map0=H argc=1 arg0=musl_hello.elf" "$LOG" &
    grep -q "arg0=dyn_hello" "$LOG" &&
    grep -q "shared=42" "$LOG" &&
    grep -q "root_denied=1 user_write=1 user_mtime=1700000" "$LOG" &&
+   grep -q "suid real_uid=1000 euid=0 real_gid=1000 egid=0 root_open=1" "$LOG" &&
+   grep -q "setgid=0 setuid=0 denied=1 reesc=-1" "$LOG" &&
    grep -q "pie=1" "$LOG" &&
    [ "$(grep -o 'stack=0x[0-9a-f]*' "$LOG" | sort -u | wc -l)" -ge 2 ] &&
    grep -q "pthread value=42 ret=42" "$LOG" &&

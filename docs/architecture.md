@@ -393,11 +393,13 @@ helpers in `src/core/process.c`.
   address space and stack, releases the old maps, transfers the Flow's space
   reference, resets TLS/signals/CLOEXEC fds and rewrites the syscall return
   frame to the new entry.
-- Each Linux process has uid/gid credentials (`setuid`/`setgid` at the syscall
-  boundary). `openat` checks the target's `fdfs_stat_t` mode bits against
-  owner/group/other for the requested read/write access; root bypasses the
-  check. lfc1 v5 and ext4 expose mode/uid/gid/mtime, and `stat`/`fstat` return
-  them. Initrd files default to root-owned 0644.
+- Each Linux process tracks real, effective and saved uid/gid. `setuid` and
+  `setgid` follow the root/real/saved rules, and `execve` applies 04000/02000
+  file bits from the target's owner. `openat` checks the target's
+  `fdfs_stat_t` mode bits against the effective IDs for the requested
+  read/write access; root bypasses the check. lfc1 v5 and ext4 expose
+  mode/uid/gid/mtime, and `stat`/`fstat` return them. Initrd files default to
+  root-owned 0644.
 - `um_syscall_entry` saves the user frame, switches to the guarded kernel
   stack from the per-CPU block, calls `finte_linux_proc_syscall`, and returns
   with `sysretq`. SSE2 is enabled on every CPU because x86_64 libc code uses

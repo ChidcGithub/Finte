@@ -468,7 +468,8 @@ and `exit_group`.
 `make linux-test` runs bundled static-pie and dynamic musl fixtures in QEMU.
 They are built from `tools/musl_hello.c`, `tools/musl_exec.c`,
 `tools/musl_shared.c`, `tools/musl_foo.c`, `tools/musl_perm.c`,
-`tools/musl_stack.c` and `tools/musl_pthread.c` with stock `musl-gcc`;
+`tools/musl_suid.c`, `tools/musl_suid_driver.c`, `tools/musl_stack.c` and
+`tools/musl_pthread.c` with stock `musl-gcc`;
 `make linux-fixtures` regenerates them when a baseline musl toolchain is
 installed. The hello
 exercises TLS, `malloc`/`brk`, the monotonic clock, `getrandom` and
@@ -477,7 +478,10 @@ with the hello via `execve` and custom argv; the dynamic fixture runs against
 `/lib/ld-musl-x86_64.so.1` on a mounted lfc1 disk; the shared fixture makes
 musl load `/lib/libfoo.so` through the file-backed syscalls; the permission
 fixture drops to uid 1000 and proves a root-owned write is denied while a
-user-owned write and mtime update succeed; the stack fixture runs twice and
+user-owned write and mtime update succeed; the setuid driver also drops to
+uid 1000, execs a root-owned 06755 file, verifies euid/egid 0 and root file
+access, then drops again and proves the escalation is gone; the stack fixture
+runs twice and
 must report two distinct randomized stack addresses with `pie=1`; the pthread
 fixture creates and joins a thread, proving `clone`/FS base restoration. The older `finte compat`
 capability-flow guest still runs on bare metal.
@@ -674,8 +678,11 @@ The performance argument is structural: handles are direct indexes, capability c
   the initial stack top are randomized per process (`aslrtest` and
   `musl_stack.elf`); static-pie and dynamic-pie binaries are supported. lfc1
   v5 and ext4 store mode/uid/gid/mtime, and the Linux `openat`/`stat` path enforces
-  owner/group/other read/write bits; the native shell is still single-user and
-  there is no ACL or setuid execution model yet.
+  owner/group/other read/write bits. The Linux persona tracks real,
+  effective and saved uid/gid, and `execve` applies 04000/02000 file bits;
+  `musl_suid_driver.elf` proves a uid-1000 process gains euid/egid 0 through a
+  06755 root file, then loses access after dropping. The native shell is
+  still single-user, with no ACLs.
 
 Roadmap order: shared-library search paths and a real futex wait queue →
 NTFS index-block growth, directory rename/unlink, and ext4 journaling →

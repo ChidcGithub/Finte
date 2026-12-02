@@ -186,7 +186,11 @@ struct fproc {
     uint32_t thread_count;
     uint32_t next_tid;
     uint32_t uid;
+    uint32_t euid;
+    uint32_t suid;
     uint32_t gid;
+    uint32_t egid;
+    uint32_t sgid;
     faddr_space_t *space; /* weak: the Flow owns the reference */
     uint64_t entry;
     uint64_t entry_sp;    /* Linux initial stack; 0 = native stack top */

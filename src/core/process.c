@@ -2087,7 +2087,11 @@ fproc_t *finte_proc_create(const char *name, const char *elf, uint32_t pid,
     p->thread_count = 1;
     p->next_tid = pid;
     p->uid = 0;
+    p->euid = 0;
+    p->suid = 0;
     p->gid = 0;
+    p->egid = 0;
+    p->sgid = 0;
     p->shared_phys = shared_phys;
     p->ipc_cap = -1;
     p->arena_cap = -1;
@@ -2194,7 +2198,11 @@ static fproc_t *finte_proc_create_linux(const char *name, const char *elf,
     p->thread_count = 1;
     p->next_tid = pid;
     p->uid = 0;
+    p->euid = 0;
+    p->suid = 0;
     p->gid = 0;
+    p->egid = 0;
+    p->sgid = 0;
     p->ipc_cap = -1;
     p->arena_cap = -1;
     finte_strlcpy(p->name, name, sizeof(p->name));
@@ -3711,6 +3719,12 @@ uint64_t finte_proc_fork(fproc_t *parent, void *frame)
     }
     child->pid = proc_alloc_pid();
     child->cpu = parent->cpu;
+    child->uid = parent->uid;
+    child->euid = parent->euid;
+    child->suid = parent->suid;
+    child->gid = parent->gid;
+    child->egid = parent->egid;
+    child->sgid = parent->sgid;
     child->entry = parent->entry;
     child->stack_top = parent->stack_top;
     child->stack_low = parent->stack_low;
@@ -4059,6 +4073,19 @@ uint64_t finte_proc_linux_exec(fproc_t *p, uint64_t path_uva,
     finte_as_switch(new);
     finte_as_unref(old);
     hal_user_set_fs(0);
+
+    fdfs_stat_t st;
+    if (path[0] == '/' && finte_disk_stat(path, &st) == 0 &&
+        st.mode == FDISK_MODE_FILE) {
+        if (st.perm & 04000u) {
+            p->euid = st.uid;
+            p->suid = st.uid;
+        }
+        if (st.perm & 02000u) {
+            p->egid = st.gid;
+            p->sgid = st.gid;
+        }
+    }
 
     uint64_t *regs = (uint64_t *)frame;
     for (int i = 0; i < 15; i++) {

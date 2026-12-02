@@ -234,7 +234,7 @@ static int lx_perm_check(fproc_t *p, const fdfs_stat_t *st, uint32_t access)
     if (!p || !st) {
         return -LX_EINVAL;
     }
-    if (p->uid == 0) {
+    if (p->euid == 0) {
         return 0; /* root bypasses the permission bits */
     }
     uint32_t need = 0;
@@ -246,9 +246,9 @@ static int lx_perm_check(fproc_t *p, const fdfs_stat_t *st, uint32_t access)
     }
     uint32_t perm = st->perm ? st->perm : 0644u;
     uint32_t bits;
-    if (p->uid == st->uid) {
+    if (p->euid == st->uid) {
         bits = (perm >> 6) & 7u;
-    } else if (p->gid == st->gid) {
+    } else if (p->egid == st->gid) {
         bits = (perm >> 3) & 7u;
     } else {
         bits = perm & 7u;
@@ -704,15 +704,15 @@ static int64_t lx_access(fflow_t *f, fproc_t *p, const uint64_t args[6])
         return lx_err(LX_ENOENT);
     }
     uint32_t need = (uint32_t)args[1] & 7u;
-    if (need == 0 || p->uid == 0) {
+    if (need == 0 || p->euid == 0) {
         return 0;
     }
     uint32_t perm = info.perm ? info.perm
                               : (info.mode == FDISK_MODE_DIR ? 0755u : 0644u);
     uint32_t bits;
-    if (p->uid == info.uid) {
+    if (p->euid == info.uid) {
         bits = (perm >> 6) & 7u;
-    } else if (p->gid == info.gid) {
+    } else if (p->egid == info.gid) {
         bits = (perm >> 3) & 7u;
     } else {
         bits = perm & 7u;
@@ -776,23 +776,39 @@ uint64_t finte_linux_proc_syscall(fproc_t *p, uint64_t nr,
     case FINTE_NR_getppid:
         return 0;
     case FINTE_NR_getuid:
-    case FINTE_NR_geteuid:
         return p->uid;
+    case FINTE_NR_geteuid:
+        return p->euid;
     case FINTE_NR_getgid:
-    case FINTE_NR_getegid:
         return p->gid;
-    case FINTE_NR_setuid:
-        if (p->uid != 0 && p->uid != (uint32_t)args[0]) {
+    case FINTE_NR_getegid:
+        return p->egid;
+    case FINTE_NR_setuid: {
+        uint32_t v = (uint32_t)args[0];
+        if (p->euid == 0) {
+            p->uid = v;
+            p->euid = v;
+            p->suid = v;
+        } else if (v == p->uid || v == p->suid) {
+            p->euid = v;
+        } else {
             return (uint64_t)lx_err(LX_EPERM);
         }
-        p->uid = (uint32_t)args[0];
         return 0;
-    case FINTE_NR_setgid:
-        if (p->uid != 0 && p->gid != (uint32_t)args[0]) {
+    }
+    case FINTE_NR_setgid: {
+        uint32_t v = (uint32_t)args[0];
+        if (p->euid == 0) {
+            p->gid = v;
+            p->egid = v;
+            p->sgid = v;
+        } else if (v == p->gid || v == p->sgid) {
+            p->egid = v;
+        } else {
             return (uint64_t)lx_err(LX_EPERM);
         }
-        p->gid = (uint32_t)args[0];
         return 0;
+    }
     case FINTE_NR_arch_prctl:
         return (uint64_t)lx_arch_prctl(f, p, args);
     case FINTE_NR_set_tid_address:

@@ -1,4 +1,6 @@
 {
   "root-owned.txt": {"mode": 420, "uid": 0, "gid": 0, "mtime": 1700000000},
-  "user-owned.txt": {"mode": 436, "uid": 1000, "gid": 1000, "mtime": 1700000001}
+  "user-owned.txt": {"mode": 436, "uid": 1000, "gid": 1000, "mtime": 1700000001},
+  "root-only-suid.txt": {"mode": 384, "uid": 0, "gid": 0, "mtime": 1700000000},
+  "suid-root.elf": {"mode": 3565, "uid": 0, "gid": 0, "mtime": 1700000000}
 }

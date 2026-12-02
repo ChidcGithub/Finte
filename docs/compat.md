@@ -50,11 +50,14 @@ The shell runs it with `linux <file>`:
   anonymous `mmap` uses the per-process ASLR mapping area; file-backed
   `mmap` stores the file offset and demand-loads pages through the fd;
   `mprotect`/`munmap` update the map metadata.
-- **Credentials and permissions**: each `fproc` has uid/gid; `getuid`/`getgid`
-  and `setuid`/`setgid` are supported. `openat` checks the target's mode
-  against owner/group/other read/write bits; root bypasses the bits. lfc1 v5
-  and ext4 stat expose mode/uid/gid/mtime, and writes refresh mtime. The
-  native shell is still single-user, with no ACLs or setuid execution.
+- **Credentials and permissions**: each `fproc` tracks real, effective and
+  saved uid/gid; `getuid`/`geteuid`/`getgid`/`getegid` and
+  `setuid`/`setgid` follow the usual root/real/saved rules. `execve` applies
+  04000/02000 file bits from the target's owner, so a non-root process can
+  escalate through a setuid/setgid binary and drop back afterwards. `openat`
+  checks the effective IDs against owner/group/other read/write bits; root
+  bypasses the bits. lfc1 v5 and ext4 stat expose mode/uid/gid/mtime, and
+  writes refresh mtime. The native shell is still single-user, with no ACLs.
 - **execve**: replaces the current ELF image (static or `PT_INTERP`) in
   place, transfers the address-space reference, resets TLS/signals/CLOEXEC
   fds and returns through the syscall frame at the new entry with a new
@@ -217,8 +220,8 @@ The core's `fret_t` status/value split is preserved underneath; the persona flat
   can be opened with `O_CREAT`/`O_TRUNC`/write flags. There is no Linux
   `mkdir`, `unlink` or `rename` syscall, and sockets/most `ioctl` requests
   still return `ENOSYS`.
-- **No full multi-user security.** Mode/uid/gid/mtime and read/write checks
-  exist, but there are no ACLs, `chown`/`chmod`, setuid execution, user
+- **No full multi-user security.** Mode/uid/gid/mtime, read/write checks and
+  setuid/setgid execution exist, but there are no ACLs, `chown`/`chmod`, user
   namespaces or a login/session model.
 - **Read-only capability-persona RAMFS.** The old translator keeps its flat,
   read-only RAMFS. Disk lfc1/ext4/FAT files are writable through native verbs
