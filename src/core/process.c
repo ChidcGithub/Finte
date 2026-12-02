@@ -1014,10 +1014,20 @@ static int proc_load_shared(faddr_space_t *as, const char *name,
     return 0;
 }
 
-static int proc_map_stack(faddr_space_t *as)
+static uint64_t proc_stack_random_top(void)
+{
+    uint64_t seed = hal_cycles() ^ finte_core.rng;
+    seed ^= seed >> 33;
+    seed *= 0xff51afd7ed558ccdull;
+    seed ^= seed >> 33;
+    uint64_t pages = seed % FPROC_STACK_ASLR_PAGES;
+    return (FPROC_STACK_TOP - pages * 4096u) & ~0xFull;
+}
+
+static int proc_map_stack(faddr_space_t *as, uint64_t top)
 {
     for (uint32_t i = 0; i < FPROC_STACK_PAGES; i++) {
-        uint64_t va = FPROC_STACK_TOP - (uint64_t)(i + 1) * 4096u;
+        uint64_t va = top - (uint64_t)(i + 1) * 4096u;
         void *page = finte_as_alloc_page(as);
         if (!page) {
             return FINTE_ERR_NOMEM;
@@ -1033,9 +1043,10 @@ static int proc_map_stack(faddr_space_t *as)
 
 static int proc_map_stack_into(faddr_space_t *as, uint64_t *stack_top)
 {
-    int rc = proc_map_stack(as);
+    uint64_t top = proc_stack_random_top();
+    int rc = proc_map_stack(as, top);
     if (rc == 0) {
-        *stack_top = FPROC_STACK_TOP;
+        *stack_top = top;
     }
     return rc;
 }
@@ -1044,6 +1055,10 @@ static void proc_stack_reset(fproc_t *p)
 {
     if (p) {
         p->stack_low = p->stack_top - FPROC_STACK_BYTES;
+        p->stack_limit = p->stack_top -
+                         FPROC_STACK_MAX_PAGES * 4096u;
+        /* Leave a 256 KiB guard between the growable stack and Linux brk. */
+        p->linux_brk_limit = p->stack_limit - 256u * 1024u;
     }
 }
 
@@ -2798,10 +2813,10 @@ int finte_proc_page_fault(fproc_t *p, uint64_t va, int write)
     uint32_t idx = 0;
     fmap_t *m = proc_find_map(p, page, &idx);
     if (!m) {
-        /* Demand-grow the user stack down to FPROC_STACK_LIMIT. The page
-         * below the current low-water mark is the next growable page; the
-         * unmapped region below the limit is the hard guard. */
-        if (page < p->stack_low && page >= FPROC_STACK_LIMIT) {
+        /* Demand-grow the user stack down to this process's randomized
+         * limit. The page below the low-water mark is the next growable
+         * page; the unmapped region below the limit is the hard guard. */
+        if (page < p->stack_low && page >= p->stack_limit) {
             for (uint64_t at = page; at < p->stack_low; at += 4096u) {
                 if (finte_as_translate(p->space, at, 0)) {
                     continue;
@@ -3699,6 +3714,8 @@ uint64_t finte_proc_fork(fproc_t *parent, void *frame)
     child->entry = parent->entry;
     child->stack_top = parent->stack_top;
     child->stack_low = parent->stack_low;
+    child->stack_limit = parent->stack_limit;
+    child->linux_brk_limit = parent->linux_brk_limit;
     child->shared_phys = parent->shared_phys;
     child->mmap_next = parent->mmap_next;
     child->fork_child = 1;

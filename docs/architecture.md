@@ -384,7 +384,9 @@ helpers in `src/core/process.c`.
   fixture links `/lib/libfoo.so`, which musl opens and maps through
   `MAP_FIXED` file mappings handled by `proc_unmap_range`.
 - `proc_setup_linux_stack` builds `argc/argv/envp/auxv`, including
-  `AT_PAGESZ`, `AT_ENTRY`, `AT_RANDOM`, `AT_EXECFN` and `AT_PLATFORM`.
+  `AT_PAGESZ`, `AT_ENTRY`, `AT_RANDOM`, `AT_EXECFN` and `AT_PLATFORM`. The
+  initial stack top is chosen from a 16 MiB ASLR window and each process gets
+  its own growable-stack limit and Linux brk ceiling.
 - File-backed syscalls use the existing process fd table: initrd files are
   immutable byte buffers, mounted disk files use file handles, and
   `fmap_t.file_off` demand-loads a mapped range. `execve` builds a new
@@ -410,12 +412,12 @@ helpers in `src/core/process.c`.
   supplied TLS base, and writes the child TID for `pthread_join`. `futex` is
   currently a bounded cooperative poll; the real wait-queue object is still
   on the roadmap.
-- `make linux-test` runs static-pie hello/exec/perm/pthread fixtures, a
+- `make linux-test` runs static-pie hello/exec/perm/stack/pthread fixtures, a
   dynamically linked `dyn_hello.elf` against the bundled musl `libc.so` on a
   mounted lfc1 disk, and a `dyn_shared.elf` that makes musl load
   `/lib/libfoo.so`. The permission fixture drops to uid 1000 and checks the
-  mode/uid/gid/mtime path. `make linux-fixtures` regenerates the test
-  programs.
+  mode/uid/gid/mtime path; the stack fixture is run twice and must show
+  distinct addresses. `make linux-fixtures` regenerates the test programs.
 
 ## 9. Boot path
 
@@ -667,9 +669,11 @@ private-data isolation, a 50 ms sleep, two CPU-bound tasks with a heartbeat, and
 a deliberate read of supervisor memory that kills only the offending process.
 
 A user stack starts at four pages and grows on demand to 64 pages; a fault
-below `FPROC_STACK_LIMIT` is fatal, which is the hard guard region. Each
-process randomizes its first anonymous mapping base within a 4 MiB window;
-stack ASLR/PIE and automatic reclaim under PMM pressure are still missing.
+below the process's `stack_limit` is fatal, which is the hard guard region.
+The initial stack top is randomized within a 16 MiB window, the first
+anonymous mapping base within a 4 MiB window, and static-pie/dynamic-pie
+images are supported. Automatic reclaim under PMM pressure is still missing;
+swap remains explicit.
 
 ## 13. HAL and portability
 

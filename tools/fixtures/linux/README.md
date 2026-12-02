@@ -13,6 +13,8 @@ musl-gcc -march=x86-64 -mtune=generic -mno-avx -mno-avx2 \
 musl-gcc -march=x86-64 -mtune=generic -mno-avx -mno-avx2 \
   -static-pie -Os -s -o musl_perm.elf ../../../tools/musl_perm.c
 musl-gcc -march=x86-64 -mtune=generic -mno-avx -mno-avx2 \
+  -static-pie -Os -s -o musl_stack.elf ../../../tools/musl_stack.c
+musl-gcc -march=x86-64 -mtune=generic -mno-avx -mno-avx2 \
   -O2 -s -o dyn_hello.elf ../../../tools/musl_hello.c
 musl-gcc -march=x86-64 -mtune=generic -mno-avx -mno-avx2 \
   -shared -fPIC -Wl,-soname,libfoo.so -o libfoo.so ../../../tools/musl_foo.c
@@ -34,6 +36,9 @@ programs at `/dyn_hello` and `/dyn_shared`.
 metadata. The test starts as root, drops to uid/gid 1000, and checks that a
 write to the root-owned file fails with `EACCES` while the user-owned write
 succeeds and advances its mtime.
+
+The stack fixture prints its local address and is run twice by QEMU to
+check the 16 MiB initial-stack randomization window.
 
 The sources are unmodified ordinary C using musl's stdio, pthreads, TLS,
 `malloc`, `open`/`read`/`fstat`/`mmap`, `execve`, `clock_gettime` and

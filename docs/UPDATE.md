@@ -2,6 +2,14 @@
 
 Short notes only. GitHub releases carry the per-commit changes.
 
+## 2026-12-02 — stack ASLR and PIE validation
+- The initial user stack top is randomized per process over a 16 MiB window;
+  the growable-stack guard and Linux brk limit are now per-process.
+- Static-pie and dynamic-pie images remain the supported ELF shape; a new
+  `musl_stack.elf` fixture prints its stack address and `pie=1`.
+- `make linux-test` runs the fixture twice and requires two distinct stack
+  addresses, in addition to the existing PIE/dynamic/exec/pthread checks.
+
 ## 2026-12-02 — signed A/B update slots
 - The x86_64 UEFI loader verifies RSA-2048/SHA-256 signatures for A/B slot
   kernels and ramdisks. `BOOTCTL` selects A or B; an invalid active slot falls

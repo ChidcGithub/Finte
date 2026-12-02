@@ -20,6 +20,10 @@ rm -f "$LOG"
     sleep 3
     echo 'linux musl_perm.elf'
     sleep 3
+    echo 'linux musl_stack.elf'
+    sleep 2
+    echo 'linux musl_stack.elf'
+    sleep 2
     echo 'linux musl_pthread.elf'
     sleep 6
     echo 'shutdown'
@@ -35,10 +39,12 @@ if grep -q "file=31 size=103 read0=H map0=H argc=1 arg0=musl_hello.elf" "$LOG" &
    grep -q "arg0=dyn_hello" "$LOG" &&
    grep -q "shared=42" "$LOG" &&
    grep -q "root_denied=1 user_write=1 user_mtime=1700000" "$LOG" &&
+   grep -q "pie=1" "$LOG" &&
+   [ "$(grep -o 'stack=0x[0-9a-f]*' "$LOG" | sort -u | wc -l)" -ge 2 ] &&
    grep -q "pthread value=42 ret=42" "$LOG" &&
-   [ "$(grep -c 'linux: OK' "$LOG")" -ge 6 ]; then
+   [ "$(grep -c 'linux: OK' "$LOG")" -ge 8 ]; then
     echo "Linux musl test: OK"
-    grep -E "hello from musl|shared=|perm |pthread value|linux: OK" "$LOG"
+    grep -E "hello from musl|shared=|perm |stack=|pthread value|linux: OK" "$LOG"
     exit 0
 fi
 

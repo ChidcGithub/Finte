@@ -363,7 +363,7 @@ static int64_t lx_brk(fproc_t *p, uint64_t requested)
         return (int64_t)p->linux_brk;
     }
     if (requested < FPROC_LINUX_BRK_BASE ||
-        requested > FPROC_LINUX_BRK_LIMIT) {
+        requested > p->linux_brk_limit) {
         return (int64_t)p->linux_brk;
     }
     uint64_t old_end = p->linux_brk_end;

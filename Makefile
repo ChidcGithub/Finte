@@ -330,6 +330,10 @@ $(BUILD)/musl_perm.elf: $(LINUX_FIXTURES)/musl_perm.elf
 	@mkdir -p $(BUILD)
 	cp $< $@
 
+$(BUILD)/musl_stack.elf: $(LINUX_FIXTURES)/musl_stack.elf
+	@mkdir -p $(BUILD)
+	cp $< $@
+
 # One lfc1 image carries the dynamic test and the musl interpreter/libc. The
 # kernel uses it through the mounted disk path for PT_INTERP loading. The same
 # volume carries the permission-test files with explicit owner metadata.
@@ -363,6 +367,8 @@ linux-fixtures:
 	  $(LINUX_FIXTURES)/musl_exec.elf tools/musl_exec.c
 	$(MUSL_CC) $(MUSL_ARCH_FLAGS) -static-pie -Os -s -o \
 	  $(LINUX_FIXTURES)/musl_perm.elf tools/musl_perm.c
+	$(MUSL_CC) $(MUSL_ARCH_FLAGS) -static-pie -Os -s -o \
+	  $(LINUX_FIXTURES)/musl_stack.elf tools/musl_stack.c
 	$(MUSL_CC) $(MUSL_ARCH_FLAGS) -shared -fPIC -Wl,-soname,libfoo.so \
 	  -o $(LINUX_FIXTURES)/libfoo.so tools/musl_foo.c
 	$(MUSL_CC) $(MUSL_ARCH_FLAGS) -O2 -s \
@@ -374,12 +380,14 @@ linux-fixtures:
 
 $(BUILD)/initrd-linux.bin: $(wildcard src/ramdisk/*) $(BUILD)/musl_hello.elf \
                            $(BUILD)/musl_pthread.elf $(BUILD)/musl_exec.elf \
-                           $(BUILD)/musl_perm.elf tools/mkinitrd.py
+                           $(BUILD)/musl_perm.elf $(BUILD)/musl_stack.elf \
+                           tools/mkinitrd.py
 	$(PYTHON) tools/mkinitrd.py --dir src/ramdisk --out $@ \
 	  --extra musl_hello.elf=$(BUILD)/musl_hello.elf \
 	  --extra musl_pthread.elf=$(BUILD)/musl_pthread.elf \
 	  --extra musl_exec.elf=$(BUILD)/musl_exec.elf \
-	  --extra musl_perm.elf=$(BUILD)/musl_perm.elf
+	  --extra musl_perm.elf=$(BUILD)/musl_perm.elf \
+	  --extra musl_stack.elf=$(BUILD)/musl_stack.elf
 
 $(BUILD)/finte-linux.img: $(BUILD)/boot.bin $(BUILD)/stage2.bin \
                           $(BUILD)/kernel64.bin $(BUILD)/initrd-linux.bin \

@@ -36,6 +36,7 @@
 #define FPROC_STACK_BYTES      (FPROC_STACK_PAGES * 4096u)
 #define FPROC_STACK_MAX_PAGES  64
 #define FPROC_STACK_LIMIT      (FPROC_STACK_TOP - FPROC_STACK_MAX_PAGES * 4096u)
+#define FPROC_STACK_ASLR_PAGES 4096u /* 16 MiB stack-top randomization */
 
 #define FPROC_PROT_READ        0x1u
 #define FPROC_PROT_WRITE       0x2u
@@ -191,6 +192,8 @@ struct fproc {
     uint64_t entry_sp;    /* Linux initial stack; 0 = native stack top */
     uint64_t stack_top;
     uint64_t stack_low;
+    uint64_t stack_limit;
+    uint64_t linux_brk_limit;
     uint64_t shared_phys;
     fflow_t *flow;
     fhandle_t flow_handle;

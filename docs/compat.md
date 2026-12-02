@@ -34,7 +34,8 @@ The shell runs it with `linux <file>`:
   dynamically linked musl program. A second fixture links `libfoo.so`; musl's
   loader finds it in `/lib`, opens it, and maps its segments through the
   file-backed syscalls with `MAP_FIXED`.
-- **Initial stack**: `argc`, `argv`, `envp`, and `auxv` with `AT_PHDR`,
+- **Initial stack**: the top is randomized within a 16 MiB window per process.
+  The stack contains `argc`, `argv`, `envp`, and `auxv` with `AT_PHDR`,
   `AT_PHENT`, `AT_PHNUM`, `AT_PAGESZ`, `AT_ENTRY`, `AT_BASE`, `AT_RANDOM`,
   `AT_EXECFN`, `AT_PLATFORM`, uid/gid 0 and no vDSO. `execve` rebuilds the
   stack with the supplied argv/envp.
@@ -81,12 +82,14 @@ hello source linked dynamically against the bundled `libc.so` (also used as
 `/lib/ld-musl-x86_64.so.1` on the disk). `dyn_shared.elf` links
 `tools/musl_foo.c` as `libfoo.so` to exercise the interpreter's own shared
 library loader. The permission fixture drops to uid 1000 and checks a
-root-owned write, a user-owned write and mtime update. `make linux-fixtures`
-regenerates the static/dynamic test programs with a baseline
-`-march=x86-64 -mno-avx` toolchain. Expected evidence:
+root-owned write, a user-owned write and mtime update. The stack fixture is
+run twice and must print two distinct `stack=...` addresses with `pie=1`.
+`make linux-fixtures` regenerates the static/dynamic test programs with a
+baseline `-march=x86-64 -mno-avx` toolchain. Expected evidence:
 `hello from musl ...`, `arg0=exec-child arg1=extra`, `arg0=dyn_hello`,
 `shared=42`, `perm ... root_denied=1 user_write=1 user_mtime=...`,
-`pthread value=42 ret=42`, and six `linux: OK` lines.
+`stack=... pie=1` twice with distinct addresses, `pthread value=42 ret=42`,
+and eight `linux: OK` lines.
 
 ## Enabling the persona
 
