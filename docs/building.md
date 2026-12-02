@@ -66,6 +66,8 @@ make journal-test   # lfc1 journal replay, data redo, incremental reuse
 make ext4-write-test # ext4 writes followed by e2fsck -fn
 make fat-test       # FAT32 writes followed by fsck.fat -n
 make net-test       # userland TCP client over a PCI NIC against a host peer
+make recovery-test  # UEFI loader falls back to KERNEL.BAK under OVMF
+make install-test   # installer dry-run, write and boot-area backup
 make xhci-test      # x86_64 UEFI xHCI USB keyboard + USB storage
 make arm64-test     # arm64 4-CPU MMU/GIC/timer/SMP + EL0 user/procs/ABI
 make arm64-uefi-test # same arm64 checks under AAVMF
@@ -218,8 +220,20 @@ clutter the console.
 Use Rufus and choose **DD Image mode** for `build/finte.img`. See
 [bootloader.md](bootloader.md) for Secure Boot/CSM details.
 
+On Linux, the installer refuses mounted/root devices and saves the boot area:
+
+```bash
+python3 tools/install_usb.py --image build/finte-x86_64.img \
+    --device /dev/sdX --backup finte-boot-backup.img
+```
+
+The UEFI loader checks `KERNEL.CRC` and falls back to `KERNEL.BAK` +
+`RAMDISK.BAK` when the primary pair is missing or corrupt (`make
+recovery-test`). The manifest is an integrity check, not a signature.
+
 **Target the USB device only.** Finte does not install itself. Mounted lfc1
-partitions are writable; NTFS and ext4 are read-only.
+partitions are writable; NTFS is read-only and ext4/FAT32 are writable with
+the limits in [disk.md](disk.md).
 
 ## QEMU
 

@@ -49,6 +49,8 @@ make journal-test         # lfc1 replay, data redo and incremental reuse
 make ext4-write-test      # ext4 create/append/rename/unlink + e2fsck
 make fat-test             # FAT32 create/append/rename/unlink + fsck.fat
 make net-test             # userland TCP client over PCnet against a host peer
+make recovery-test        # UEFI KERNEL.BAK fallback through OVMF
+make install-test         # installer write, backup and dry-run
 make xhci-test            # x86_64 UEFI + USB HID keyboard + USB BOT storage
 make arm64-test           # arm64 4 CPUs: MMU/timer/SMP + EL0 user/procs/ABI + core checks
 make arm64-uefi-test      # same arm64 platform checks under AAVMF

@@ -2,6 +2,17 @@
 
 Short notes only. GitHub releases carry the per-commit changes.
 
+## 2026-12-02 — installer and UEFI recovery
+- The UEFI loader verifies an FNV-1a manifest (`KERNEL.CRC`, `RAMDISK.CRC`)
+  before boot and falls back to `KERNEL.BAK`/`KBAK.CRC` plus
+  `RAMDISK.BAK`/`RBAK.CRC` when the primary pair is missing or damaged. It
+  prints `UEFI: recovery kernel` and continues to the shell.
+- `tools/mkesp.py` emits the manifests automatically. `make recovery-test`
+  builds an ESP with no primary kernel and boots the backup through OVMF.
+- Added `tools/install_usb.py`: refuses mounted/root block devices, keeps an
+  optional boot-area backup, writes the hybrid image and flushes it.
+  `make install-test` exercises dry-run, write and backup against a file.
+
 ## 2026-12-02 — networking and FAT32
 - Added PCI configuration-space discovery and a polled AMD PCnet-PCI NIC
   driver. The core stack implements Ethernet, ARP, IPv4, ICMP echo and a TCP

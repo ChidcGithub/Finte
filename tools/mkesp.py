@@ -209,6 +209,9 @@ def build_esp(files: dict[str, bytes], size_bytes: int) -> bytes:
     return bytes(img)
 
 
+import esp_crc
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True)
@@ -222,6 +225,7 @@ def main() -> int:
             ap.error("--add expects ESP_PATH=HOST_PATH")
         name, path = item.split("=", 1)
         files[name] = Path(path).read_bytes()
+    esp_crc.add_manifests(files)
     img = build_esp(files, args.size_mb * 1024 * 1024)
     Path(args.out).write_bytes(img)
     print(f"ESP: {len(img)} bytes -> {args.out}")

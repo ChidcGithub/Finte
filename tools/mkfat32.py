@@ -85,12 +85,17 @@ def build_esp(files: dict[str, bytes], size_bytes: int, hidden_lba: int) -> byte
     efi = names.get("EFI/BOOT/BOOTX64.EFI")
     kernel = names.get("EFI/FINTE/KERNEL.BIN")
     ramdisk = names.get("EFI/FINTE/RAMDISK.BIN")
-    if efi is None or kernel is None or ramdisk is None:
+    kcrc = names.get("EFI/FINTE/KERNEL.CRC")
+    rcrc = names.get("EFI/FINTE/RAMDISK.CRC")
+    if efi is None or kernel is None or ramdisk is None or \
+            kcrc is None or rcrc is None:
         raise ValueError("required ESP files missing")
 
     efi_start = add_file(efi)
     kernel_start = add_file(kernel)
     ramdisk_start = add_file(ramdisk)
+    kcrc_start = add_file(kcrc)
+    rcrc_start = add_file(rcrc)
 
     def dir_cluster(entries: list[bytes]) -> bytes:
         out = bytearray(SECTOR)
@@ -120,6 +125,8 @@ def build_esp(files: dict[str, bytes], size_bytes: int, hidden_lba: int) -> byte
         _dot("..         ", efi_cluster),
         _entry("KERNEL  BIN", 0x20, kernel_start, len(kernel)),
         _entry("RAMDISK BIN", 0x20, ramdisk_start, len(ramdisk)),
+        _entry("KERNEL  CRC", 0x20, kcrc_start, len(kcrc)),
+        _entry("RAMDISK CRC", 0x20, rcrc_start, len(rcrc)),
     ])
 
     bootsect = bytearray(SECTOR)

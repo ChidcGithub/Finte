@@ -381,6 +381,9 @@ Finte does not use GRUB. One hybrid raw image contains two independent boot path
 3. **UEFI path** (`src/uefi/loader.c`)
    - PE32+ EFI application on a FAT32 EFI System Partition
    - opens `EFI/FINTE/KERNEL.BIN` and `RAMDISK.BIN` via the firmware file protocol
+   - verifies the FNV-1a `KERNEL.CRC`/`RAMDISK.CRC` manifests and falls back
+     to `KERNEL.BAK`/`KBAK.CRC` and `RAMDISK.BAK`/`RBAK.CRC` on a missing or
+     mismatched primary file
    - allocates 36 MiB for code+bss+heap at 64 MiB
    - fills v1 `fboot_info` with the UEFI memory map, ACPI pointer, ramdisk
      module, GOP framebuffer and kernel range

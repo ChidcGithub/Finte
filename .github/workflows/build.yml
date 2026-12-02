@@ -42,6 +42,10 @@ jobs:
         run: make net-test
       - name: Run FAT32 write test
         run: make fat-test
+      - name: Run UEFI recovery test
+        run: make recovery-test
+      - name: Run installer test
+        run: make install-test
       - name: Run x86 process ABI test
         run: make abi-test
       - name: Run polled NVMe test

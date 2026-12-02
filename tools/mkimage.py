@@ -14,6 +14,7 @@ import struct
 import sys
 from pathlib import Path
 
+import esp_crc
 import mkfat32
 
 HEADER_MAGIC = 0x46494E48  # "FINH" as a little-endian u32
@@ -90,11 +91,13 @@ def main() -> int:
     esp_size = args.esp_size_mb * 1024 * 1024
     esp_sectors = esp_size // 512
     if efi:
-        esp = mkfat32.build_esp({
+        esp_files = {
             "EFI/BOOT/BOOTX64.EFI": efi,
             "EFI/FINTE/KERNEL.BIN": kernel,
             "EFI/FINTE/RAMDISK.BIN": ramdisk,
-        }, esp_size, ESP_LBA)
+        }
+        esp_crc.add_manifests(esp_files)
+        esp = mkfat32.build_esp(esp_files, esp_size, ESP_LBA)
     else:
         esp = b"\x00" * esp_size
 

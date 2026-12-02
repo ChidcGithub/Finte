@@ -84,6 +84,8 @@ make disk-test      # host disk manager test (lfc1/ext4/NTFS)
 make ext4-write-test # ext4 create/append/rename/truncate/unlink + e2fsck
 make fat-test       # FAT32 create/append/rename/truncate/unlink + fsck.fat
 make net-test       # userland TCP client over a PCI NIC, host loopback peer
+make recovery-test  # UEFI loader falls back to KERNEL.BAK
+make install-test   # installer dry-run, write and boot-area backup
 make qemu-disk-test      # BIOS + ATA PIO + three filesystems
 make qemu-uefi-disk-test # UEFI + AHCI + three filesystems
 make demo           # host-side native pipeline
@@ -231,7 +233,19 @@ Use **Rufus** on Windows:
 
 **Only target the USB device.** Do not write `finte.img` to your internal
 drive. Finte does not install itself; the image is self-contained and runs from
-RAM. Mounted lfc1 disks are writable, so back up anything important first.
+RAM. On Linux, the image installer keeps a boot-area backup and refuses
+mounted/root devices:
+
+```bash
+python3 tools/install_usb.py --image build/finte-x86_64.img \
+    --device /dev/sdX --backup finte-boot-backup.img
+```
+
+The UEFI loader verifies `KERNEL.CRC` and falls back to a matching
+`KERNEL.BAK`/`RAMDISK.BAK` pair, so a damaged primary kernel still reaches the
+recovery shell; `make recovery-test` exercises that path. The installer is a
+raw image writer, not a package updater; the backup can be written back
+manually.
 
 More detail: [docs/bootloader.md](docs/bootloader.md).
 
@@ -560,7 +574,11 @@ The performance argument is structural: handles are direct indexes, capability c
 - **UEFI ownership.** Both UEFI loaders call `ExitBootServices` and clear the
   firmware pointers. The GOP framebuffer remains valid memory; no firmware
   IDT or Boot Services calls are used after handoff.
-- **Secure Boot.** The UEFI loader is unsigned; disable Secure Boot or sign it.
+- **Secure Boot and updates.** The UEFI loader is unsigned; disable Secure
+  Boot or sign it. Deployment is a raw image write with a boot-area backup and
+  a `KERNEL.BAK`/`RAMDISK.BAK` fallback selected by an FNV-1a manifest. There is
+  no package/update channel, A/B slot manager or automatic rollback on a failed
+  boot.
 - **Physical arm64 validation.** x86_64 `hwtest` passes on real hardware and
   under VMware Workstation UEFI; see
   [hardware-validation.md](docs/hardware-validation.md). Physical arm64 still

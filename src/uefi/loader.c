@@ -402,6 +402,65 @@ static void fill_boot_info(fboot_info_t *bi, EFI_SYSTEM_TABLE *st,
     }
 }
 
+static uint32_t esp_fnv1a(const uint8_t *data, UINTN len)
+{
+    uint32_t h = 2166136261u;
+    for (UINTN i = 0; i < len; i++) {
+        h ^= data[i];
+        h *= 16777619u;
+    }
+    return h;
+}
+
+static EFI_STATUS esp_read(EFI_FILE_PROTOCOL *root, const CHAR16 *path,
+                           void *buf, UINTN cap, UINTN *out)
+{
+    EFI_FILE_PROTOCOL *f = NULL;
+    EFI_STATUS s = root->Open(root, &f, (CHAR16 *)path,
+                              EFI_FILE_MODE_READ, 0);
+    if (!efi_ok(s) || !f) {
+        return s;
+    }
+    UINTN n = cap;
+    s = f->Read(f, &n, buf);
+    f->Close(f);
+    if (!efi_ok(s)) {
+        return s;
+    }
+    if (out) {
+        *out = n;
+    }
+    return 0;
+}
+
+static int esp_crc_ok(EFI_FILE_PROTOCOL *root, const CHAR16 *path,
+                      const void *data, UINTN size)
+{
+    char text[16];
+    UINTN n = 0;
+    if (!efi_ok(esp_read(root, path, text, sizeof(text) - 1, &n)) ||
+        n < 8) {
+        return 0;
+    }
+    text[n] = 0;
+    uint32_t want = 0;
+    for (int i = 0; i < 8; i++) {
+        char c = text[i];
+        int v;
+        if (c >= '0' && c <= '9') {
+            v = c - '0';
+        } else if (c >= 'a' && c <= 'f') {
+            v = c - 'a' + 10;
+        } else if (c >= 'A' && c <= 'F') {
+            v = c - 'A' + 10;
+        } else {
+            return 0;
+        }
+        want = (want << 4) | (uint32_t)v;
+    }
+    return esp_fnv1a((const uint8_t *)data, size) == want;
+}
+
 EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 {
     serial_init();
@@ -434,22 +493,35 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
 
     CHAR16 kpath[] = {'\\','E','F','I','\\','F','I','N','T','E','\\',
                       'K','E','R','N','E','L','.','B','I','N',0};
-    EFI_FILE_PROTOCOL *kf = NULL;
-    s = root->Open(root, &kf, kpath, EFI_FILE_MODE_READ, 0);
-    if (!efi_ok(s) || !kf) {
-        fail(st, "kernel.bin not found");
+    CHAR16 kbak[] = {'\\','E','F','I','\\','F','I','N','T','E','\\',
+                     'K','E','R','N','E','L','.','B','A','K',0};
+    CHAR16 kcrc[] = {'\\','E','F','I','\\','F','I','N','T','E','\\',
+                     'K','E','R','N','E','L','.','C','R','C',0};
+    CHAR16 kbakcrc[] = {'\\','E','F','I','\\','F','I','N','T','E','\\',
+                        'K','B','A','K','.','C','R','C',0};
+    UINTN ksize = 0;
+    int recovery = 0;
+    s = esp_read(root, kpath, (void *)(uintptr_t)KERNEL_BASE,
+                 (UINTN)KERNEL_RESERVE, &ksize);
+    if (!efi_ok(s) || ksize < 4096 ||
+        !esp_crc_ok(root, kcrc, (void *)(uintptr_t)KERNEL_BASE, ksize)) {
+        recovery = 1;
+        ksize = 0;
+        s = esp_read(root, kbak, (void *)(uintptr_t)KERNEL_BASE,
+                     (UINTN)KERNEL_RESERVE, &ksize);
+        if (!efi_ok(s) || ksize < 4096 ||
+            !esp_crc_ok(root, kbakcrc, (void *)(uintptr_t)KERNEL_BASE,
+                        ksize)) {
+            fail(st, "kernel and recovery kernel failed");
+        }
+        serial_puts("UEFI: recovery kernel\r\n");
+        conout(st, "Finte: using recovery kernel\r\n");
+    } else {
+        serial_puts("UEFI: kernel verified\r\n");
     }
-    UINTN ksize = (UINTN)KERNEL_RESERVE;
-    s = kf->Read(kf, &ksize, (void *)(uintptr_t)KERNEL_BASE);
-    kf->Close(kf);
-    serial_puts("UEFI: kernel read ");
-    serial_hex((uint64_t)s);
-    serial_puts(" size ");
+    serial_puts("UEFI: kernel size ");
     serial_hex(ksize);
     serial_puts("\r\n");
-    if (!efi_ok(s) || ksize < 4096) {
-        fail(st, "kernel read failed");
-    }
 
     EFI_PHYSICAL_ADDRESS raddr = LOW_LIMIT;
     uint64_t rpages = RAMDISK_MAX / 4096;
@@ -461,15 +533,32 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st)
     uint64_t rsize = 0;
     CHAR16 rpath[] = {'\\','E','F','I','\\','F','I','N','T','E','\\',
                       'R','A','M','D','I','S','K','.','B','I','N',0};
-    EFI_FILE_PROTOCOL *rf = NULL;
-    s = root->Open(root, &rf, rpath, EFI_FILE_MODE_READ, 0);
-    if (efi_ok(s) && rf) {
-        UINTN n = (UINTN)RAMDISK_MAX;
-        s = rf->Read(rf, &n, (void *)(uintptr_t)raddr);
-        rf->Close(rf);
-        if (efi_ok(s)) {
-            rsize = n;
+    CHAR16 rbak[] = {'\\','E','F','I','\\','F','I','N','T','E','\\',
+                     'R','A','M','D','I','S','K','.','B','A','K',0};
+    CHAR16 rcrc[] = {'\\','E','F','I','\\','F','I','N','T','E','\\',
+                     'R','A','M','D','I','S','K','.','C','R','C',0};
+    CHAR16 rbakcrc[] = {'\\','E','F','I','\\','F','I','N','T','E','\\',
+                        'R','B','A','K','.','C','R','C',0};
+    UINTN rn = 0;
+    int rok = 0;
+    if (recovery) {
+        s = esp_read(root, rbak, (void *)(uintptr_t)raddr,
+                     (UINTN)RAMDISK_MAX, &rn);
+        if (efi_ok(s) && rn &&
+            esp_crc_ok(root, rbakcrc, (void *)(uintptr_t)raddr, rn)) {
+            rok = 1;
         }
+    }
+    if (!rok) {
+        s = esp_read(root, rpath, (void *)(uintptr_t)raddr,
+                     (UINTN)RAMDISK_MAX, &rn);
+        if (efi_ok(s) && rn &&
+            esp_crc_ok(root, rcrc, (void *)(uintptr_t)raddr, rn)) {
+            rok = 1;
+        }
+    }
+    if (rok) {
+        rsize = rn;
     }
     serial_puts("UEFI: ramdisk ");
     serial_hex(raddr);
