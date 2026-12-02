@@ -363,7 +363,7 @@ The core does not know what a path is. The persona owns the directory object and
 
 See [compat.md](compat.md) for supported numbers, return conventions and limitations.
 
-### 8.1 Ring-3 static Linux ELF
+### 8.1 Ring-3 Linux ELF and dynamic loader
 
 `src/core/linux_user.c` is a separate syscall surface for user processes
 whose Flow carries `FINTE_PERSONA_LINUX`. It does not go through capability
@@ -373,7 +373,14 @@ helpers in `src/core/process.c`.
 - `proc_load_elf_linux` maps ET_DYN segments at the bottom of the 4 GiB user
   window (or accepts ET_EXEC already linked there), zeroes BSS and points
   `AT_PHDR` at the in-image program headers. musl's `rcrt1` self-relocator
-  therefore sees the load bias correctly.
+  therefore sees the load bias correctly. Images come from the initrd first,
+  then a mounted disk path; the latter is copied into page-backed memory for
+  the loader.
+- For `PT_INTERP`, the wrapper loads the interpreter at
+  `FPROC_INTERP_BASE` (`0x106000000`), sets `AT_BASE` to that base, keeps
+  `AT_PHDR`/`AT_ENTRY` on the main image, and starts at the interpreter
+  entry. musl's `ld-musl`/`libc.so` self-relocates and runs the main image;
+  the QEMU test mounts the disk carrying `/lib/ld-musl-x86_64.so.1`.
 - `proc_setup_linux_stack` builds `argc/argv/envp/auxv`, including
   `AT_PAGESZ`, `AT_ENTRY`, `AT_RANDOM`, `AT_EXECFN` and `AT_PLATFORM`.
 - File-backed syscalls use the existing process fd table: initrd files are
@@ -396,8 +403,10 @@ helpers in `src/core/process.c`.
   supplied TLS base, and writes the child TID for `pthread_join`. `futex` is
   currently a bounded cooperative poll; the real wait-queue object is still
   on the roadmap.
-- `make linux-test` builds `tools/musl_hello.c` and `tools/musl_pthread.c`
-  with the stock `musl-gcc -static-pie` and verifies both in QEMU.
+- `make linux-test` runs static-pie hello/exec/pthread fixtures plus a
+  dynamically linked `dyn_hello.elf` against the bundled musl
+  `libc.so` on a mounted lfc1 disk. `make linux-fixtures` regenerates the
+  test programs.
 
 ## 9. Boot path
 

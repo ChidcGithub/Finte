@@ -687,44 +687,32 @@ static int proc_load_elf(faddr_space_t *as, const char *name, uint64_t *entry)
 /* Load a Linux-static ELF. ET_DYN images are placed at the bottom of the
  * private user window (position-independent static-pie binaries relocate
  * themselves); ET_EXEC images must already be linked inside that window. */
-static int proc_load_elf_linux(faddr_space_t *as, const char *name,
-                               uint64_t *entry, uint64_t *phdr,
-                               uint16_t *phentsize, uint16_t *phnum)
+typedef struct linux_elf_load {
+    uint64_t entry;
+    uint64_t phdr;
+    uint64_t base;
+    uint16_t phentsize;
+    uint16_t phnum;
+} linux_elf_load_t;
+
+static int proc_load_elf_bytes(faddr_space_t *as, const uint8_t *image,
+                               uint32_t size, uint64_t base_hint,
+                               uint64_t code_limit, linux_elf_load_t *out)
 {
-    const char *lookup = name;
-    while (lookup && *lookup == '/') {
-        lookup++;
-    }
-    int idx = finte_initrd_find(lookup);
-    if (idx < 0) {
-        return FINTE_ERR_NOENT;
-    }
-    const uint8_t *image = (const uint8_t *)finte_initrd_data((uint32_t)idx);
-    uint32_t size = finte_initrd_size((uint32_t)idx);
-    if (size < sizeof(elf64_ehdr_t) || image[0] != 0x7F ||
-        image[1] != 'E' || image[2] != 'L' || image[3] != 'F' ||
-        image[4] != 2 || image[5] != 1) {
+    if (!as || !image || !out || size < sizeof(elf64_ehdr_t) ||
+        image[0] != 0x7F || image[1] != 'E' || image[2] != 'L' ||
+        image[3] != 'F' || image[4] != 2 || image[5] != 1) {
         return FINTE_ERR_TYPE;
     }
     const elf64_ehdr_t *eh = (const elf64_ehdr_t *)image;
     if (eh->machine != as->ops->elf_machine ||
         (eh->type != 2 && eh->type != 3) ||
         eh->phentsize < sizeof(elf64_phdr_t) || eh->phnum == 0 ||
-        eh->phnum > 128) {
+        eh->phnum > 128 || (base_hint & 0xFFFull) != 0) {
         return FINTE_ERR_TYPE;
     }
-    for (uint16_t i = 0; i < eh->phnum; i++) {
-        uint64_t off = eh->phoff + (uint64_t)i * eh->phentsize;
-        if (off + sizeof(elf64_phdr_t) > size) {
-            return FINTE_ERR_IO;
-        }
-        const elf64_phdr_t *ph = (const elf64_phdr_t *)(image + off);
-        if (ph->type == 3) {
-            return FINTE_ERR_TYPE; /* PT_INTERP/dynamic linker not wired */
-        }
-    }
-    uint64_t code_limit = FPROC_LINUX_BRK_BASE;
     uint64_t bias = 0;
+    uint64_t load_base = 0;
     if (eh->type == 3) {
         uint64_t min_va = UINT64_MAX;
         for (uint16_t i = 0; i < eh->phnum; i++) {
@@ -733,18 +721,16 @@ static int proc_load_elf_linux(faddr_space_t *as, const char *name,
                 return FINTE_ERR_IO;
             }
             const elf64_phdr_t *ph = (const elf64_phdr_t *)(image + off);
-            if (ph->type == 3) {
-                return FINTE_ERR_TYPE; /* PT_INTERP: dynamic linker not wired */
-            }
             if (ph->type == 1 && ph->memsz && ph->vaddr < min_va) {
                 min_va = ph->vaddr;
             }
         }
         if (min_va == UINT64_MAX || (min_va & 0xFFFull) != 0 ||
-            min_va >= FPROC_USER_BASE) {
+            min_va > base_hint || base_hint < FPROC_USER_BASE) {
             return FINTE_ERR_RANGE;
         }
-        bias = FPROC_USER_BASE - min_va;
+        bias = base_hint - min_va;
+        load_base = base_hint;
     }
     for (uint16_t i = 0; i < eh->phnum; i++) {
         uint64_t off = eh->phoff + (uint64_t)i * eh->phentsize;
@@ -754,9 +740,6 @@ static int proc_load_elf_linux(faddr_space_t *as, const char *name,
         const elf64_phdr_t *ph = (const elf64_phdr_t *)(image + off);
         if (ph->type != 1 || ph->memsz == 0) {
             continue;
-        }
-        if (ph->type == 3) {
-            return FINTE_ERR_TYPE;
         }
         if (ph->vaddr > UINT64_MAX - bias) {
             return FINTE_ERR_RANGE;
@@ -820,11 +803,142 @@ static int proc_load_elf_linux(faddr_space_t *as, const char *name,
         finte_as_translate(as, ph & ~0xFFFull, 0) == 0) {
         return FINTE_ERR_RANGE;
     }
-    *entry = e;
-    *phdr = ph;
-    *phentsize = eh->phentsize;
-    *phnum = eh->phnum;
+    out->entry = e;
+    out->phdr = ph;
+    out->base = load_base;
+    out->phentsize = eh->phentsize;
+    out->phnum = eh->phnum;
     return 0;
+}
+
+/* Read an ELF image from the initrd first, then from a mounted disk path.
+ * Disk images are copied into page-backed memory for the loader. */
+static int proc_read_elf_image(const char *name, const uint8_t **image,
+                               uint32_t *size, void **owned,
+                               size_t *owned_bytes)
+{
+    *image = NULL;
+    *size = 0;
+    *owned = NULL;
+    *owned_bytes = 0;
+    if (!name || !*name) {
+        return FINTE_ERR_NOENT;
+    }
+    const char *lookup = name;
+    while (*lookup == '/') {
+        lookup++;
+    }
+    int idx = finte_initrd_find(lookup);
+    if (idx >= 0) {
+        *image = (const uint8_t *)finte_initrd_data((uint32_t)idx);
+        *size = finte_initrd_size((uint32_t)idx);
+        return 0;
+    }
+    char path[FDISK_PATH_MAX];
+    if (name[0] == '/') {
+        finte_strlcpy(path, name, sizeof(path));
+    } else {
+        path[0] = '/';
+        finte_strlcpy(path + 1, name, sizeof(path) - 1);
+    }
+    fdfs_stat_t st;
+    if (finte_disk_stat(path, &st) != 0 || st.mode != FDISK_MODE_FILE ||
+        st.size == 0 || st.size > (16u * 1024u * 1024u)) {
+        return FINTE_ERR_NOENT;
+    }
+    size_t bytes = ((size_t)st.size + 4095u) & ~(size_t)4095u;
+    uint8_t *buf = (uint8_t *)hal_pages_alloc(bytes);
+    if (!buf) {
+        return FINTE_ERR_NOMEM;
+    }
+    int64_t got = finte_disk_read(path, 0, buf, (size_t)st.size);
+    if (got != (int64_t)st.size) {
+        hal_pages_free(buf, bytes);
+        return FINTE_ERR_IO;
+    }
+    *image = buf;
+    *size = (uint32_t)st.size;
+    *owned = buf;
+    *owned_bytes = bytes;
+    return 0;
+}
+
+static int proc_load_elf_linux(faddr_space_t *as, const char *name,
+                               uint64_t *start_entry, uint64_t *main_entry,
+                               uint64_t *at_base, uint64_t *phdr,
+                               uint16_t *phentsize, uint16_t *phnum)
+{
+    const uint8_t *image = NULL;
+    uint32_t size = 0;
+    void *owned = NULL;
+    size_t owned_bytes = 0;
+    int rc = proc_read_elf_image(name, &image, &size, &owned, &owned_bytes);
+    if (rc != 0) {
+        return rc;
+    }
+    linux_elf_load_t main;
+    rc = proc_load_elf_bytes(as, image, size, FPROC_USER_BASE,
+                             FPROC_LINUX_BRK_BASE, &main);
+    if (rc != 0) {
+        goto out;
+    }
+
+    char interp[FDISK_PATH_MAX];
+    interp[0] = 0;
+    const elf64_ehdr_t *eh = (const elf64_ehdr_t *)image;
+    for (uint16_t i = 0; i < eh->phnum; i++) {
+        const elf64_phdr_t *ph =
+            (const elf64_phdr_t *)(image + eh->phoff +
+                                   (uint64_t)i * eh->phentsize);
+        if (ph->type != 3) {
+            continue;
+        }
+        if (ph->filesz == 0 || ph->filesz >= sizeof(interp) ||
+            ph->offset > size || ph->filesz > size - ph->offset) {
+            rc = FINTE_ERR_RANGE;
+            goto out;
+        }
+        finte_memcpy(interp, image + ph->offset, (size_t)ph->filesz);
+        interp[ph->filesz] = 0;
+        break;
+    }
+
+    if (interp[0]) {
+        const uint8_t *iimage = NULL;
+        uint32_t isize = 0;
+        void *iowned = NULL;
+        size_t iowned_bytes = 0;
+        rc = proc_read_elf_image(interp, &iimage, &isize, &iowned,
+                                 &iowned_bytes);
+        if (rc != 0) {
+            goto out;
+        }
+        linux_elf_load_t loader;
+        rc = proc_load_elf_bytes(as, iimage, isize, FPROC_INTERP_BASE,
+                                 FPROC_SHARED_VA, &loader);
+        if (iowned) {
+            hal_pages_free(iowned, iowned_bytes);
+        }
+        if (rc != 0) {
+            goto out;
+        }
+        *start_entry = loader.entry;
+        *main_entry = main.entry;
+        *at_base = loader.base;
+    } else {
+        *start_entry = main.entry;
+        *main_entry = main.entry;
+        *at_base = 0;
+    }
+    *phdr = main.phdr;
+    *phentsize = main.phentsize;
+    *phnum = main.phnum;
+    rc = 0;
+out:
+    if (owned) {
+        hal_pages_free(owned, owned_bytes);
+    }
+    return rc;
 }
 
 static int proc_load_shared(faddr_space_t *as, const char *name,
@@ -1711,8 +1825,9 @@ static int linux_stack_bytes(fproc_t *p, uint64_t *cur, const void *src,
 static int proc_setup_linux_stack(fproc_t *p, const char *name,
                                   char *const argv[], int argc,
                                   char *const envp[], int envc,
-                                  uint64_t entry, uint64_t phdr,
-                                  uint16_t phentsize, uint16_t phnum)
+                                  uint64_t at_base, uint64_t entry,
+                                  uint64_t phdr, uint16_t phentsize,
+                                  uint16_t phnum)
 {
     if (!p || !name || argc < 0 || argc > 16 || envc < 0 || envc > 16) {
         return -1;
@@ -1784,7 +1899,7 @@ static int proc_setup_linux_stack(fproc_t *p, const char *name,
     LX_AUX(4, phentsize);            /* AT_PHENT */
     LX_AUX(5, phnum);                /* AT_PHNUM */
     LX_AUX(6, 4096);                 /* AT_PAGESZ */
-    LX_AUX(7, 0);                    /* AT_BASE */
+    LX_AUX(7, at_base);              /* AT_BASE */
     LX_AUX(8, 0);                    /* AT_FLAGS */
     LX_AUX(9, entry);                /* AT_ENTRY */
     LX_AUX(11, 0);                   /* AT_UID */
@@ -2067,17 +2182,19 @@ static fproc_t *finte_proc_create_linux(const char *name, const char *elf,
     }
     finte_memset(p->sig_frame, 0, 4096);
     uint64_t entry = 0;
+    uint64_t main_entry = 0;
+    uint64_t at_base = 0;
     uint64_t phdr = 0;
     uint16_t phentsize = 0;
     uint16_t phnum = 0;
-    if (proc_load_elf_linux(p->space, elf, &entry, &phdr, &phentsize,
-                            &phnum) != 0 ||
+    if (proc_load_elf_linux(p->space, elf, &entry, &main_entry, &at_base,
+                            &phdr, &phentsize, &phnum) != 0 ||
         proc_map_stack_into(p->space, &p->stack_top) != 0) {
         goto fail_space;
     }
     proc_stack_reset(p);
-    if (proc_setup_linux_stack(p, elf, NULL, 0, NULL, 0, entry, phdr,
-                               phentsize, phnum) != 0) {
+    if (proc_setup_linux_stack(p, elf, NULL, 0, NULL, 0, at_base, main_entry,
+                               phdr, phentsize, phnum) != 0) {
         goto fail_space;
     }
     p->entry = entry;
@@ -3784,12 +3901,14 @@ uint64_t finte_proc_linux_exec(fproc_t *p, uint64_t path_uva,
         return (uint64_t)-(int64_t)FINTE_ENOMEM;
     }
     uint64_t entry = 0;
+    uint64_t main_entry = 0;
+    uint64_t at_base = 0;
     uint64_t phdr = 0;
     uint16_t phentsize = 0;
     uint16_t phnum = 0;
     uint64_t new_top = 0;
-    if (proc_load_elf_linux(new, path, &entry, &phdr, &phentsize,
-                            &phnum) != 0 ||
+    if (proc_load_elf_linux(new, path, &entry, &main_entry, &at_base, &phdr,
+                            &phentsize, &phnum) != 0 ||
         proc_map_stack_into(new, &new_top) != 0) {
         finte_as_unref(new);
         return (uint64_t)-(int64_t)FINTE_ENOENT;
@@ -3804,8 +3923,8 @@ uint64_t finte_proc_linux_exec(fproc_t *p, uint64_t path_uva,
     p->stack_top = new_top;
     proc_stack_reset(p);
     p->entry_sp = 0;
-    if (proc_setup_linux_stack(p, path, argv, argc, envp, envc, entry, phdr,
-                               phentsize, phnum) != 0) {
+    if (proc_setup_linux_stack(p, path, argv, argc, envp, envc, at_base,
+                               main_entry, phdr, phentsize, phnum) != 0) {
         p->space = old;
         p->stack_top = old_top;
         p->stack_low = old_low;

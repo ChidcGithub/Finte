@@ -12,19 +12,25 @@ rm -f "$LOG"
     sleep 3
     echo 'linux musl_exec.elf'
     sleep 3
+    echo 'mount hd1 /'
+    sleep 1
+    echo 'linux dyn_hello'
+    sleep 4
     echo 'linux musl_pthread.elf'
     sleep 6
     echo 'shutdown'
 ) | timeout 150 qemu-system-x86_64 -m 256M -smp 4 \
     -drive format=raw,file=build/finte-linux.img,if=ide,index=0,media=disk \
+    -drive format=raw,file=build/linux-root.img,if=ide,index=1,media=disk \
     -boot c -display none -serial stdio -monitor none -no-reboot \
     -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
     >"$LOG" 2>&1 || true
 
 if grep -q "file=31 size=103 read0=H map0=H argc=1 arg0=musl_hello.elf" "$LOG" &&
    grep -q "argc=2 arg0=exec-child arg1=extra" "$LOG" &&
+   grep -q "arg0=dyn_hello" "$LOG" &&
    grep -q "pthread value=42 ret=42" "$LOG" &&
-   [ "$(grep -c 'linux: OK' "$LOG")" -ge 3 ]; then
+   [ "$(grep -c 'linux: OK' "$LOG")" -ge 4 ]; then
     echo "Linux musl test: OK"
     grep -E "hello from musl|pthread value|linux: OK" "$LOG"
     exit 0

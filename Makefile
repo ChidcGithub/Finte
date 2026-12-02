@@ -315,6 +315,22 @@ $(BUILD)/musl_exec.elf: $(LINUX_FIXTURES)/musl_exec.elf
 	@mkdir -p $(BUILD)
 	cp $< $@
 
+$(BUILD)/dyn_hello.elf: $(LINUX_FIXTURES)/dyn_hello.elf
+	@mkdir -p $(BUILD)
+	cp $< $@
+
+# One lfc1 image carries the dynamic test and the musl interpreter/libc. The
+# kernel uses it through the mounted disk path for PT_INTERP loading.
+$(BUILD)/linux-root.img: $(LINUX_FIXTURES)/dyn_hello.elf \
+                         $(LINUX_FIXTURES)/libc.so tools/mklfc1.py
+	rm -rf $(BUILD)/linux-root-src
+	mkdir -p $(BUILD)/linux-root-src/lib
+	cp $(LINUX_FIXTURES)/dyn_hello.elf $(BUILD)/linux-root-src/dyn_hello
+	cp $(LINUX_FIXTURES)/libc.so \
+	  $(BUILD)/linux-root-src/lib/ld-musl-x86_64.so.1
+	$(PYTHON) tools/mklfc1.py --source $(BUILD)/linux-root-src \
+	  --out $@ --label LINUX --size 8388608
+
 linux-fixtures:
 	$(MUSL_CC) $(MUSL_ARCH_FLAGS) -static-pie -Os -s -o \
 	  $(LINUX_FIXTURES)/musl_hello.elf tools/musl_hello.c
@@ -322,6 +338,8 @@ linux-fixtures:
 	  $(LINUX_FIXTURES)/musl_pthread.elf tools/musl_pthread.c
 	$(MUSL_CC) $(MUSL_ARCH_FLAGS) -static-pie -Os -s -o \
 	  $(LINUX_FIXTURES)/musl_exec.elf tools/musl_exec.c
+	$(MUSL_CC) $(MUSL_ARCH_FLAGS) -O2 -s -o \
+	  $(LINUX_FIXTURES)/dyn_hello.elf tools/musl_hello.c
 
 $(BUILD)/initrd-linux.bin: $(wildcard src/ramdisk/*) $(BUILD)/musl_hello.elf \
                            $(BUILD)/musl_pthread.elf $(BUILD)/musl_exec.elf \
@@ -339,7 +357,7 @@ $(BUILD)/finte-linux.img: $(BUILD)/boot.bin $(BUILD)/stage2.bin \
 	  --ramdisk $(BUILD)/initrd-linux.bin --efi $(BUILD)/uefi/BOOTX64.EFI \
 	  --out $@
 
-linux-test: $(BUILD)/finte-linux.img
+linux-test: $(BUILD)/finte-linux.img $(BUILD)/linux-root.img
 	bash tools/qemu_linux_test.sh
 
 # A BIOS-only El Torito floppy image (1.44 MB). It contains the same stage-1,

@@ -22,14 +22,21 @@ There is a second Linux surface for real binaries, implemented in
 `src/core/linux_user.c` and reached from the x86_64 `syscall` instruction.
 The shell runs it with `linux <file>`:
 
-- **Image types**: ET_DYN static-pie (musl `rcrt1.o` self-relocates) or
-  ET_EXEC linked inside Finte's 4 GiB user window. A normal non-PIE binary
-  linked at `0x400000` cannot be loaded because that address is the kernel's
-  low identity map.
+- **Image types**: ET_DYN static-pie (musl `rcrt1.o` self-relocates), ET_EXEC
+  linked inside Finte's 4 GiB user window, or a dynamic ET_DYN with
+  `PT_INTERP`. The main image is read from the initrd first, then from a
+  mounted disk path. A normal non-PIE binary linked at `0x400000` cannot be
+  loaded because that address is the kernel's low identity map.
+- **PT_INTERP**: the interpreter ELF is loaded at `FPROC_INTERP_BASE`
+  (`0x106000000`), `AT_BASE` points at it, `AT_PHDR`/`AT_ENTRY` describe the
+  main image, and execution starts at the interpreter entry. The QEMU test
+  mounts an lfc1 disk with `/lib/ld-musl-x86_64.so.1` (musl libc) and runs a
+  dynamically linked musl program. The interpreter's own loader resolves the
+  main image's imports; additional shared libraries are not exercised yet.
 - **Initial stack**: `argc`, `argv`, `envp`, and `auxv` with `AT_PHDR`,
-  `AT_PHENT`, `AT_PHNUM`, `AT_PAGESZ`, `AT_ENTRY`, `AT_RANDOM`, `AT_EXECFN`,
-  `AT_PLATFORM`, uid/gid 0 and no vDSO. `execve` rebuilds the stack with the
-  supplied argv/envp.
+  `AT_PHENT`, `AT_PHNUM`, `AT_PAGESZ`, `AT_ENTRY`, `AT_BASE`, `AT_RANDOM`,
+  `AT_EXECFN`, `AT_PLATFORM`, uid/gid 0 and no vDSO. `execve` rebuilds the
+  stack with the supplied argv/envp.
 - **TLS**: `arch_prctl(ARCH_SET_FS)` writes `IA32_FS_BASE`; each Flow keeps
   its own FS base and the context switch restores it. `ARCH_SET_GS` is
   rejected because the kernel owns GS for per-CPU state.
@@ -41,10 +48,10 @@ The shell runs it with `linux <file>`:
   anonymous `mmap` uses the per-process ASLR mapping area; file-backed
   `mmap` stores the file offset and demand-loads pages through the fd;
   `mprotect`/`munmap` update the map metadata.
-- **execve**: replaces the current static ELF image in place, transfers the
-  address-space reference, resets TLS/signals/CLOEXEC fds and returns through
-  the syscall frame at the new entry with a new argv/envp stack. Requires a
-  single-threaded process at present.
+- **execve**: replaces the current ELF image (static or `PT_INTERP`) in
+  place, transfers the address-space reference, resets TLS/signals/CLOEXEC
+  fds and returns through the syscall frame at the new entry with a new
+  argv/envp stack. Requires a single-threaded process at present.
 - **Threads**: `clone(CLONE_VM|CLONE_SETTLS|CLONE_PARENT_SETTID|
   CLONE_CHILD_CLEARTID)` creates a Flow sharing the `fproc` and address
   space. The child starts after the parent's `syscall` with `RAX=0` and the
@@ -60,14 +67,15 @@ The build target is:
 make linux-test
 ```
 
-It boots `build/finte-linux.img` with the baseline static-pie fixtures in
-`tools/fixtures/linux/` and runs them through the `linux` shell command. The
-fixtures are built from `tools/musl_hello.c`, `tools/musl_exec.c` and
-`tools/musl_pthread.c` with stock `musl-gcc -static-pie`;
-`make linux-fixtures` regenerates them with a baseline
-`-march=x86-64 -mno-avx` toolchain. Expected evidence:
-`hello from musl ...`, `arg0=exec-child arg1=extra`,
-`pthread value=42 ret=42`, and three `linux: OK` lines.
+It boots `build/finte-linux.img` plus an lfc1 disk from
+`tools/fixtures/linux/` and runs the fixtures through the `linux` shell
+command. The static fixtures are built from `tools/musl_hello.c`,
+`tools/musl_exec.c` and `tools/musl_pthread.c`; `dyn_hello.elf` is the same
+hello source linked dynamically against the bundled `libc.so` (also used as
+`/lib/ld-musl-x86_64.so.1` on the disk). `make linux-fixtures` regenerates the
+static/dynamic test programs with a baseline `-march=x86-64 -mno-avx`
+toolchain. Expected evidence: `hello from musl ...`, `arg0=exec-child arg1=extra`,
+`arg0=dyn_hello`, `pthread value=42 ret=42`, and four `linux: OK` lines.
 
 ## Enabling the persona
 
@@ -178,19 +186,19 @@ The core's `fret_t` status/value split is preserved underneath; the persona flat
   `finte_linux_call` translator operates on Finte handles and capabilities in
   ring 0. The ring-3 static ELF path (`linux_user.c`) is the isolated one; it
   has a private address space but a narrower syscall surface.
-- **No general Linux loader.** Only static-pie ET_DYN and in-window ET_EXEC
-  work. There is no `execve`, interpreter, shared-library loader or dynamic
-  linker. A normal non-PIE binary at `0x400000` is rejected.
-- **No fork, only CLONE_VM threads.** `clone` without `CLONE_VM` returns
-  `ENOSYS`; there is no process tree, `wait4` or `execve`.
+- **Limited loader inputs.** Static-pie ET_DYN, in-window ET_EXEC and musl
+  `PT_INTERP` binaries work. The main image can come from the initrd or a
+  mounted disk; the interpreter path is read from the same namespace (the
+  QEMU test mounts an lfc1 disk carrying `/lib/ld-musl-x86_64.so.1`). A normal
+  non-PIE binary at `0x400000` is rejected, and there is no general library
+  search path beyond the interpreter's own loader.
+- **No fork.** `clone` without `CLONE_VM` returns `ENOSYS`; there is no
+  process tree or `wait4`. `execve` replaces a single-threaded process image.
 - **Futex is polling.** `FUTEX_WAIT` sleeps in 1 ms steps for at most 5 s. It
   is enough for musl's create/join handshake but not a general wait queue, and
   it burns scheduler time.
 - **No signals.** The static path accepts `rt_sigaction`/`rt_sigprocmask` as
   no-ops; no signal is ever delivered.
-- **No dynamic loader or shared libraries.** ET_DYN static-pie images are
-  self-relocating; `PT_INTERP` is not loaded, so a binary that needs
-  `ld-musl`/`libc.so` cannot start. There is no `AT_BASE` interpreter map.
 - **Limited writable files.** Initrd files are read-only; mounted disk files
   can be opened with `O_CREAT`/`O_TRUNC`/write flags. There is no Linux
   `mkdir`, `unlink` or `rename` syscall, and sockets/most `ioctl` requests

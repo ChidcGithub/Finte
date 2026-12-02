@@ -13,6 +13,7 @@
  * low identity map stays supervisor-only in every process root. */
 #define FPROC_USER_BASE        0x100000000ull
 #define FPROC_STACK_TOP        0x104000000ull
+#define FPROC_INTERP_BASE      0x106000000ull
 #define FPROC_SHARED_VA        0x108000000ull
 #define FPROC_ARENA_VA         0x10C000000ull
 #define FPROC_MMAP_BASE        0x110000000ull

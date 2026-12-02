@@ -16,8 +16,12 @@ Short notes only. GitHub releases carry the per-commit changes.
 - Added file-backed Linux syscalls (`openat`/`open`, `read`, `close`,
   `lseek`, `fstat`/`newfstatat`, `stat`/`lstat`, `access`, file-backed
   `mmap` with offsets) and `execve` for static ELFs, including argv/envp.
-- Added `tools/musl_exec.c` and raised the BIOS kernel limit to 0x50000
-  bytes; the stage-2 ramdisk still starts at 0x60000.
+- Added `PT_INTERP` loading: the interpreter (musl libc) is mapped at
+  `FPROC_INTERP_BASE`, `AT_BASE` is set, and the main image's
+  `AT_PHDR`/`AT_ENTRY` are preserved. `linux-test` mounts an lfc1 disk with
+  `/lib/ld-musl-x86_64.so.1` and runs a real dynamically linked musl binary.
+- Added `tools/musl_exec.c`, the dynamic fixture/libc, and raised the BIOS
+  kernel limit to 0x50000 bytes; the stage-2 ramdisk still starts at 0x60000.
 - `make linux-test` runs baseline static-pie fixtures built from
   `tools/musl_hello.c`, `tools/musl_exec.c` and `tools/musl_pthread.c` with
   stock `musl-gcc -static-pie` and verifies TLS/malloc, file-backed reads and
