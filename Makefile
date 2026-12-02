@@ -296,13 +296,17 @@ $(BUILD)/finte.img: $(BUILD)/boot.bin $(BUILD)/stage2.bin $(BUILD)/kernel64.bin 
 
 # Linux static-pie validation image. Kept separate from the normal image so a
 # cross-musl toolchain is only needed for this target.
+# Keep validation binaries at the x86-64 baseline. Some distro compilers
+# default to x86-64-v3, and Finte does not yet enable XSAVE/AVX state.
+MUSL_ARCH_FLAGS ?= -march=x86-64 -mtune=generic -mno-avx -mno-avx2
+
 $(BUILD)/musl_hello.elf: tools/musl_hello.c
 	@mkdir -p $(BUILD)
-	$(MUSL_CC) -static-pie -O2 -o $@ $<
+	$(MUSL_CC) $(MUSL_ARCH_FLAGS) -static-pie -O2 -o $@ $<
 
 $(BUILD)/musl_pthread.elf: tools/musl_pthread.c
 	@mkdir -p $(BUILD)
-	$(MUSL_CC) -static-pie -O2 -pthread -o $@ $<
+	$(MUSL_CC) $(MUSL_ARCH_FLAGS) -static-pie -O2 -pthread -o $@ $<
 
 $(BUILD)/initrd-linux.bin: $(wildcard src/ramdisk/*) $(BUILD)/musl_hello.elf \
                            $(BUILD)/musl_pthread.elf tools/mkinitrd.py
