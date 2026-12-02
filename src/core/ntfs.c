@@ -1069,6 +1069,9 @@ static int ntfs_idx_find(ntfs_ctx_t *c, ntfs_file_t *dir, uint64_t dir_rec,
     return FINTE_ERR_NOENT;
 }
 
+static int ntfs_dir_grow(ntfs_ctx_t *c, ntfs_file_t *dir, uint64_t dir_rec,
+                         uint64_t ref, const uint8_t *key, uint32_t klen);
+
 static int ntfs_idx_insert(ntfs_ctx_t *c, ntfs_file_t *dir, uint64_t dir_rec,
                            uint64_t ref, const uint8_t *key, uint32_t klen)
 {
@@ -1078,7 +1081,7 @@ static int ntfs_idx_insert(ntfs_ctx_t *c, ntfs_file_t *dir, uint64_t dir_rec,
         return ntfs_dir_root_write(c, dir_rec, dir);
     }
     if (!dir->has_index_alloc || !dir->index_alloc.size) {
-        return FINTE_ERR_LIMIT;
+        return ntfs_dir_grow(c, dir, dir_rec, ref, key, klen);
     }
     uint32_t ibs = dir->index_block_size;
     uint64_t blocks = (dir->index_alloc.size + ibs - 1) / ibs;
@@ -1234,7 +1237,7 @@ static uint32_t ntfs_put_attr_cap(uint8_t *rec, uint32_t off, uint32_t type,
     wr16(a + 14, attr_id);
     wr32(a + 16, vlen);
     wr16(a + 20, 24);
-    a[22] = 0;
+    a[22] = (type == NTFS_ATTR_FILE_NAME) ? 1 : 0;
     a[23] = 0;
     if (vlen) {
         finte_memcpy(a + 24, val, vlen);
@@ -1678,9 +1681,10 @@ static int ntfs_make_dir_record(ntfs_ctx_t *c, uint64_t recno, uint16_t seq,
 
     uint8_t si[48];
     finte_memset(si, 0, sizeof(si));
+    wr32(si + 32, 0x20);
     uint8_t fn[66 + NTFS_MAX_NAME * 2];
     uint32_t fn_len = ntfs_build_fn(fn, parent, name, 0);
-    wr32(fn + 56, 0x10000000);
+    wr32(fn + 56, 0x10000020);
     uint8_t root[512];
     uint32_t root_len = ntfs_build_index_root(root, sizeof(root));
 
@@ -1696,6 +1700,159 @@ static int ntfs_make_dir_record(ntfs_ctx_t *c, uint64_t recno, uint16_t seq,
     }
     wr32(rec + 0x18, off);
     return 0;
+}
+
+static int ntfs_make_grown_dir_record(ntfs_ctx_t *c, uint8_t *oldrec,
+                                      uint64_t lcn, uint64_t clusters,
+                                      uint8_t *rec)
+{
+    static const uint8_t i30[8] = { '$', 0, 'I', 0, '3', 0, '0', 0 };
+    finte_memset(rec, 0, NTFS_MAX_RECORD);
+    finte_memcpy(rec, oldrec, 0x38);
+    wr16(rec + 0x16, (uint16_t)(rd16(oldrec + 0x16) | 3u));
+    wr32(rec + 0x1c, c->record_size);
+    wr16(rec + 0x28, 7);
+    uint32_t off = 0x38;
+    uint32_t aoff = rd16(oldrec + 0x14);
+    uint32_t used = rd32(oldrec + 0x18);
+    while (aoff + 16 <= used) {
+        uint8_t *x = oldrec + aoff;
+        uint32_t t = rd32(x);
+        uint32_t l = rd32(x + 4);
+        if (t == NTFS_ATTR_END || l < 16 || aoff + l > used) {
+            break;
+        }
+        if (t != NTFS_ATTR_INDEX_ROOT && t != NTFS_ATTR_INDEX_ALLOC &&
+            t != NTFS_ATTR_BITMAP) {
+            if (off + l > c->record_size) {
+                return FINTE_ERR_LIMIT;
+            }
+            finte_memcpy(rec + off, x, l);
+            off += l;
+        }
+        aoff += l;
+    }
+
+    uint8_t root[56];
+    finte_memset(root, 0, sizeof(root));
+    wr32(root + 0, NTFS_ATTR_FILE_NAME);
+    wr32(root + 4, 1);
+    wr32(root + 8, 4096);
+    root[12] = 1;
+    wr32(root + 16, 16);
+    wr32(root + 20, 40);
+    wr32(root + 24, 40);
+    root[16 + 12] = 1; /* index has an allocation block */
+    wr16(root + 32 + 8, 24);
+    wr16(root + 32 + 12, 3); /* END | child node */
+    off += ntfs_put_attr_named(rec, off, NTFS_ATTR_INDEX_ROOT, 4, i30, 4,
+                               root, sizeof(root), sizeof(root));
+
+    uint8_t rl[16];
+    uint32_t rlen = ntfs_put_run(rl, clusters, (int64_t)lcn);
+    rl[rlen++] = 0;
+    uint32_t nb = 8;
+    uint32_t roff = 64u + nb;
+    uint32_t dlen = align8(roff + rlen);
+    uint8_t *a = rec + off;
+    finte_memset(a, 0, dlen);
+    wr32(a, NTFS_ATTR_INDEX_ALLOC);
+    wr32(a + 4, dlen);
+    a[8] = 1;
+    a[9] = 4;
+    wr16(a + 10, 64);
+    wr16(a + 12, 0);
+    wr16(a + 14, 5);
+    wr64(a + 24, clusters - 1);
+    wr16(a + 32, (uint16_t)roff);
+    wr64(a + 40, clusters * c->cluster_size);
+    wr64(a + 48, 4096);
+    wr64(a + 56, 4096);
+    finte_memcpy(a + 64, i30, nb);
+    finte_memcpy(a + roff, rl, rlen);
+    off += dlen;
+
+    uint8_t bits[8];
+    finte_memset(bits, 0, sizeof(bits));
+    bits[0] = 1;
+    off += ntfs_put_attr_named(rec, off, NTFS_ATTR_BITMAP, 6, i30, 4, bits,
+                               sizeof(bits), sizeof(bits));
+    wr32(rec + off, NTFS_ATTR_END);
+    off += 8;
+    if (off > c->record_size) {
+        return FINTE_ERR_LIMIT;
+    }
+    wr32(rec + 0x18, off);
+    return 0;
+}
+
+static int ntfs_dir_grow(ntfs_ctx_t *c, ntfs_file_t *dir, uint64_t dir_rec,
+                         uint64_t ref, const uint8_t *key, uint32_t klen)
+{
+    if (!c->has_vol_bitmap || c->cluster_size < 4096 || klen < 66) {
+        return FINTE_ERR_LIMIT;
+    }
+    ntfs_alloc_t alloc;
+    int rc = ntfs_alloc_runs(c, 1, 0, &alloc);
+    if (rc != 0) {
+        return rc;
+    }
+    uint8_t blk[4096];
+    finte_memset(blk, 0, sizeof(blk));
+    finte_memcpy(blk, "INDX", 4);
+    wr16(blk + 4, 0x28);
+    wr16(blk + 6, 9);
+    wr16(blk + 0x28, 1);
+    wr32(blk + 0x18, 40);
+    wr32(blk + 0x1C, 56);
+    wr32(blk + 0x20, 4096 - 24);
+    wr16(blk + 0x40 + 8, 16);
+    wr16(blk + 0x40 + 12, 2);
+
+    const uint8_t *rh = dir->index_root + 16;
+    uint32_t used = rd32(rh + 4);
+    uint32_t off = rd32(rh);
+    while (off + 16 <= used) {
+        const uint8_t *e = rh + off;
+        uint16_t elen = rd16(e + 8);
+        uint16_t eklen = rd16(e + 10);
+        uint16_t eflags = rd16(e + 12);
+        if (elen < 16 || off + elen > used) {
+            goto fail;
+        }
+        if (eflags & 0x2) {
+            break;
+        }
+        if (eklen < 66 || 16u + eklen > elen ||
+            ntfs_idx_insert_buf(blk + 24, 4096 - 24, rd64(e), e + 16,
+                                eklen) != 0) {
+            goto fail;
+        }
+        off += elen;
+    }
+    if (ntfs_idx_insert_buf(blk + 24, 4096 - 24, ref, key, klen) != 0) {
+        goto fail;
+    }
+    if (ntfs_apply_fixup(blk, sizeof(blk)) != 0 ||
+        fdfs_write_bytes(c->fs, alloc.runs[0].lcn * c->cluster_size, blk,
+                         sizeof(blk)) != 0) {
+        goto fail;
+    }
+    uint8_t oldrec[NTFS_MAX_RECORD];
+    uint8_t newrec[NTFS_MAX_RECORD];
+    if (ntfs_raw_read(c, dir_rec, oldrec) != 0) {
+        goto fail;
+    }
+    rc = ntfs_make_grown_dir_record(c, oldrec, alloc.runs[0].lcn,
+                                    alloc.clusters, newrec);
+    if (rc != 0 || ntfs_raw_write(c, dir_rec, newrec) != 0) {
+        goto fail;
+    }
+    return 0;
+
+fail:
+    ntfs_free_alloc(c, &alloc);
+    return rc != 0 ? rc : FINTE_ERR_IO;
 }
 
 static int ntfs_create_dir(void *ctx, const char *rel)
@@ -1739,7 +1896,7 @@ static int ntfs_create_dir(void *ctx, const char *rel)
     }
     uint8_t fn[66 + NTFS_MAX_NAME * 2];
     uint32_t fn_len = ntfs_build_fn(fn, parent, leaf, 0);
-    wr32(fn + 56, 0x10000000);
+    wr32(fn + 56, 0x10000020);
     uint64_t ref = recno | ((uint64_t)seq << 48);
     if (ntfs_idx_insert(c, &dir, dir.recno, ref, fn, fn_len) != 0) {
         ntfs_mft_set_bit(c, recno, 0);
@@ -1814,7 +1971,7 @@ static void ntfs_update_fn_sizes(uint8_t *rec, uint64_t alloc, uint64_t size)
         if (t == NTFS_ATTR_FILE_NAME && !x[8]) {
             uint32_t vl = rd32(x + 16);
             uint16_t vo = rd16(x + 20);
-            if ((uint32_t)vo + 56u <= vl) {
+            if (vl >= 56) {
                 wr64(x + vo + 40, alloc);
                 wr64(x + vo + 48, size);
             }
@@ -2064,6 +2221,74 @@ static int ntfs_truncate_file(void *ctx, const char *rel, uint64_t size)
     return ntfs_idx_update_size(c, &dir, dir.recno, leaf, 0, 0);
 }
 
+static int ntfs_idx_has_entries(const uint8_t *hdr, uint32_t cap)
+{
+    if (cap < 16) {
+        return 0;
+    }
+    uint32_t entries = rd32(hdr);
+    uint32_t used = rd32(hdr + 4);
+    uint32_t alloc = rd32(hdr + 8);
+    if (entries > used || used > alloc || alloc > cap) {
+        return -1;
+    }
+    uint32_t off = entries;
+    while (off + 16 <= used) {
+        const uint8_t *e = hdr + off;
+        uint16_t elen = rd16(e + 8);
+        uint16_t klen = rd16(e + 10);
+        uint16_t flags = rd16(e + 12);
+        if (elen < 16 || off + elen > used) {
+            return -1;
+        }
+        if (flags & 0x2) {
+            return 0;
+        }
+        if (klen >= 66 && 16u + klen <= elen && rd64(e) != 0) {
+            return 1;
+        }
+        off += elen;
+    }
+    return 0;
+}
+
+static int ntfs_dir_empty(ntfs_ctx_t *c, ntfs_file_t *dir)
+{
+    if (!dir->is_dir) {
+        return 0;
+    }
+    if (dir->has_index && dir->index_root_len > 16) {
+        int r = ntfs_idx_has_entries(dir->index_root + 16,
+                                     dir->index_root_len - 16);
+        if (r < 0) {
+            return -1;
+        }
+        if (r > 0) {
+            return 0;
+        }
+    }
+    if (dir->has_index_alloc && dir->index_alloc.size) {
+        uint32_t ibs = dir->index_block_size;
+        uint64_t blocks = (dir->index_alloc.size + ibs - 1) / ibs;
+        for (uint64_t b = 0; b < blocks; b++) {
+            if (ntfs_stream_read(c, &dir->index_alloc, b * ibs, c->idx,
+                                 ibs) != 0 ||
+                finte_memcmp(c->idx, "INDX", 4) != 0 ||
+                ntfs_fixup(c->idx, ibs, "INDX") != 0) {
+                return -1;
+            }
+            int r = ntfs_idx_has_entries(c->idx + 24, ibs - 24);
+            if (r < 0) {
+                return -1;
+            }
+            if (r > 0) {
+                return 0;
+            }
+        }
+    }
+    return 1;
+}
+
 static int ntfs_unlink_file(void *ctx, const char *rel)
 {
     ntfs_ctx_t *c = (ntfs_ctx_t *)ctx;
@@ -2073,7 +2298,16 @@ static int ntfs_unlink_file(void *ctx, const char *rel)
         return rc;
     }
     if (f.is_dir) {
-        return FINTE_ERR_TYPE;
+        int empty = ntfs_dir_empty(c, &f);
+        if (empty < 0) {
+            return FINTE_ERR_IO;
+        }
+        if (empty == 0) {
+            return FINTE_ERR_BUSY;
+        }
+        if (f.has_index_alloc && ntfs_free_stream(c, &f.index_alloc) != 0) {
+            return FINTE_ERR_IO;
+        }
     }
     char leaf[NTFS_MAX_NAME + 1];
     ntfs_file_t dir;
@@ -2126,7 +2360,7 @@ static int ntfs_rebuild_name(ntfs_ctx_t *c, uint8_t *oldrec, uint64_t parent,
         if (t == NTFS_ATTR_FILE_NAME && !x[8]) {
             uint32_t vl = rd32(x + 16);
             uint16_t vo = rd16(x + 20);
-            if ((uint32_t)vo + 56u > vl) {
+            if (vl < 56) {
                 return FINTE_ERR_IO;
             }
             uint64_t alloc = rd64(x + vo + 40);
@@ -2134,6 +2368,7 @@ static int ntfs_rebuild_name(ntfs_ctx_t *c, uint8_t *oldrec, uint64_t parent,
             uint8_t fn[66 + NTFS_MAX_NAME * 2];
             uint32_t fn_len = ntfs_build_fn(fn, parent, name, size);
             wr64(fn + 40, alloc);
+            wr32(fn + 56, rd32(x + vo + 56) & 0x10000020u);
             if (!fn_seen) {
                 finte_memcpy(fn_out, fn, fn_len);
                 *fn_len_out = fn_len;
@@ -2174,9 +2409,6 @@ static int ntfs_rename_file(void *ctx, const char *from, const char *to)
     int rc = ntfs_resolve(c, from, &f);
     if (rc != 0) {
         return rc;
-    }
-    if (f.is_dir) {
-        return FINTE_ERR_TYPE;
     }
     char leaf[NTFS_MAX_NAME + 1];
     ntfs_file_t dir;

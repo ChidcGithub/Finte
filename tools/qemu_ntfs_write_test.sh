@@ -33,7 +33,7 @@ for _ in $(seq 1 900); do
     sleep 0.1
 done
 if kill -0 "$qpid" 2>/dev/null; then
-    printf 'mount hd1p3 /mnt\nwrite /mnt/qemu-ntfs.txt qemu-ntfs-write-ok\nsync\ncat /mnt/qemu-ntfs.txt\nmv /mnt/qemu-ntfs.txt /mnt/qemu-ntfs-renamed.txt\ncat /mnt/qemu-ntfs-renamed.txt\nrm /mnt/qemu-ntfs-renamed.txt\nmkdir /mnt/qemu-dir\nwrite /mnt/qemu-dir/child.txt qemu-dir-ok\ncat /mnt/qemu-dir/child.txt\nmkdir /mnt/qemu-dir/sub\nwrite /mnt/qemu-dir/sub/deep.txt qemu-deep-ok\ncat /mnt/qemu-dir/sub/deep.txt\nsync\numount /mnt\nshutdown\n' >&3 || true
+    printf 'mount hd1p3 /mnt\nwrite /mnt/qemu-ntfs.txt qemu-ntfs-write-ok\nsync\ncat /mnt/qemu-ntfs.txt\nmv /mnt/qemu-ntfs.txt /mnt/qemu-ntfs-renamed.txt\ncat /mnt/qemu-ntfs-renamed.txt\nrm /mnt/qemu-ntfs-renamed.txt\nmkdir /mnt/qemu-dir\nwrite /mnt/qemu-dir/child.txt qemu-dir-ok\ncat /mnt/qemu-dir/child.txt\nmkdir /mnt/qemu-dir/sub\nwrite /mnt/qemu-dir/sub/deep.txt qemu-deep-ok\ncat /mnt/qemu-dir/sub/deep.txt\nwrite /mnt/qemu-dir/e1.txt qemu-extra-ok\nwrite /mnt/qemu-dir/e2.txt qemu-extra-ok\nwrite /mnt/qemu-dir/e3.txt qemu-extra-ok\nwrite /mnt/qemu-dir/e4.txt qemu-extra-ok\nwrite /mnt/qemu-dir/e5.txt qemu-extra-ok\nwrite /mnt/qemu-dir/e6.txt qemu-extra-ok\ncat /mnt/qemu-dir/e6.txt\nrm /mnt/qemu-dir\nmkdir /mnt/qemu-empty\nmv /mnt/qemu-empty /mnt/qemu-empty2\nrm /mnt/qemu-empty2\nsync\numount /mnt\nshutdown\n' >&3 || true
 else
     echo "NTFS QEMU test: QEMU exited before the shell prompt" >&2
 fi
@@ -61,6 +61,8 @@ grep -q "qemu-ntfs-write-ok" "$LOG" || fail "write/read did not succeed"
     fail "rename/read did not return the payload twice"
 grep -q "qemu-dir-ok" "$LOG" || fail "directory child write/read failed"
 grep -q "qemu-deep-ok" "$LOG" || fail "nested directory write/read failed"
+grep -q "qemu-extra-ok" "$LOG" || fail "grown directory write/read failed"
+grep -q "rm: busy" "$LOG" || fail "non-empty directory unlink was not denied"
 grep -q "power off" "$LOG" || fail "guest did not shut down"
 
 python3 - "$IMG" "$P3" <<'PY'
@@ -90,6 +92,12 @@ ntfsls -p /qemu-dir "$P3" | grep -q 'child.txt' ||
     { echo "NTFS QEMU test: directory child missing"; exit 1; }
 ntfsls -p /qemu-dir/sub "$P3" | grep -q 'deep.txt' ||
     { echo "NTFS QEMU test: nested directory file missing"; exit 1; }
+ntfsls -p /qemu-dir "$P3" | grep -q 'e6.txt' ||
+    { echo "NTFS QEMU test: grown directory entry missing"; exit 1; }
+if ntfsls "$P3" | grep -q 'qemu-empty2'; then
+    echo "NTFS QEMU test: unlinked empty directory still present"
+    exit 1
+fi
 if command -v ntfs-3g >/dev/null 2>&1 && [ -e /dev/fuse ]; then
     MNT=build/ntfs-qemu-mnt
     mkdir -p "$MNT"
@@ -98,6 +106,8 @@ if command -v ntfs-3g >/dev/null 2>&1 && [ -e /dev/fuse ]; then
             { umount "$MNT"; echo "NTFS QEMU test: ntfs-3g child mismatch"; exit 1; }
         grep -q 'qemu-deep-ok' "$MNT/qemu-dir/sub/deep.txt" ||
             { umount "$MNT"; echo "NTFS QEMU test: ntfs-3g deep mismatch"; exit 1; }
+        grep -q 'qemu-extra-ok' "$MNT/qemu-dir/e6.txt" ||
+            { umount "$MNT"; echo "NTFS QEMU test: ntfs-3g grown entry mismatch"; exit 1; }
         umount "$MNT" || { echo "NTFS QEMU test: ntfs-3g unmount failed"; exit 1; }
     fi
 fi
