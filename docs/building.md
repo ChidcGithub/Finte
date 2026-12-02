@@ -65,7 +65,7 @@ make nvme-test      # x86_64 UEFI polled NVMe read/write + lfc1 mount
 make journal-test   # lfc1 journal replay, data redo, incremental reuse
 make ext4-write-test # ext4 writes followed by e2fsck -fn
 make fat-test       # FAT32 writes followed by fsck.fat -n
-make net-test       # PCI NIC + ARP + TCP against a host loopback peer
+make net-test       # userland TCP client over a PCI NIC against a host peer
 make xhci-test      # x86_64 UEFI xHCI USB keyboard + USB storage
 make arm64-test     # arm64 4-CPU MMU/GIC/timer/SMP + EL0 user/procs/ABI
 make arm64-uefi-test # same arm64 checks under AAVMF

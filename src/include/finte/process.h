@@ -29,6 +29,8 @@
 #define FPROC_MAX_SIGNALS      32
 #define FPROC_STACK_PAGES      4
 #define FPROC_STACK_BYTES      (FPROC_STACK_PAGES * 4096u)
+#define FPROC_STACK_MAX_PAGES  64
+#define FPROC_STACK_LIMIT      (FPROC_STACK_TOP - FPROC_STACK_MAX_PAGES * 4096u)
 
 #define FPROC_PROT_READ        0x1u
 #define FPROC_PROT_WRITE       0x2u
@@ -43,6 +45,7 @@
 #define FPROC_FD_CONSOLE       1u
 #define FPROC_FD_INITRD        2u
 #define FPROC_FD_FILE          3u
+#define FPROC_FD_SOCKET        4u
 
 /* Native syscalls. The existing demo numbers stay stable. */
 #define FPROC_SYS_WRITE        1
@@ -111,6 +114,10 @@
 #define FPROC_SYS_SIGPROCMASK  41
 #define FPROC_SYS_SETPGID      42
 #define FPROC_SYS_GETPGRP      43
+#define FPROC_SYS_SOCKET       240
+#define FPROC_SYS_CONNECT      241
+#define FPROC_SYS_SEND         242
+#define FPROC_SYS_RECV         243
 #define FPROC_SIG_BLOCK        0
 #define FPROC_SIG_UNBLOCK      1
 #define FPROC_SIG_SETMASK      2
@@ -172,6 +179,7 @@ struct fproc {
     faddr_space_t *space; /* weak: the Flow owns the reference */
     uint64_t entry;
     uint64_t stack_top;
+    uint64_t stack_low;
     uint64_t shared_phys;
     fflow_t *flow;
     fhandle_t flow_handle;

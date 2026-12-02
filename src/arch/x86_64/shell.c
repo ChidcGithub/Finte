@@ -1491,6 +1491,26 @@ static void cmd_net(const sh_ctx_t *ctx)
     finte_net_command(ctx->argc, ctx->argv);
 }
 
+static void cmd_netuser(const sh_ctx_t *ctx)
+{
+    (void)ctx;
+    sh_sync();
+    int rc = finte_usermode_run("net.elf");
+    if (rc != 0) {
+        sh_printf("netuser: %s\n", finte_disk_error(rc));
+    }
+}
+
+static void cmd_stacktest(const sh_ctx_t *ctx)
+{
+    (void)ctx;
+    sh_sync();
+    int rc = finte_usermode_run("stack.elf");
+    if (rc != 0) {
+        sh_printf("stacktest: %s\n", finte_disk_error(rc));
+    }
+}
+
 static void cmd_mem(const sh_ctx_t *ctx)
 {
     (void)ctx;
@@ -1662,6 +1682,8 @@ static const sh_command_t sh_command_table[] = {
     { "mkdir", "create a directory", cmd_mkdir },
     { "motd", "print the message of the day", cmd_motd },
     { "net", "network info, ARP, ping and TCP test", cmd_net },
+    { "netuser", "run the userland TCP client", cmd_netuser },
+    { "stacktest", "grow a user stack past its initial pages", cmd_stacktest },
     { "mount", "mount <dev> <dir> [fs]  or list mounts", cmd_mount },
     { "mv", "rename a file on one filesystem", cmd_mv },
     { "parts", "list partitions", cmd_parts },

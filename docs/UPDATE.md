@@ -6,10 +6,16 @@ Short notes only. GitHub releases carry the per-commit changes.
 - Added PCI configuration-space discovery and a polled AMD PCnet-PCI NIC
   driver. The core stack implements Ethernet, ARP, IPv4, ICMP echo and a TCP
   client with retransmission and timeouts.
-- Added the `net` shell command (`info`, `config`, `arp`, `ping`, `test`).
-  `make net-test` boots a BIOS image with a QEMU PCnet, resolves the gateway,
+- Added the `net` shell command (`info`, `config`, `arp`, `ping`, `test`) and
+  native `socket`/`connect`/`send`/`recv` syscalls. Socket descriptors share
+  the existing open-file table, so `read`/`write`/`close`/`dup` work normally.
+- Added `src/user/net.c`, a ring-3 TCP client run with `netuser`. `make
+  net-test` boots a BIOS image with a QEMU PCnet, runs the user client,
   connects to a host loopback server, sends `finte-hello`, receives
   `hello-from-host` and checks both logs.
+- User stacks grow on demand from four to 64 pages; a fault below the 256 KiB
+  stack region is fatal, providing a hard guard. `stacktest` touches a 48 KiB
+  frame, and the BIOS/UEFI CLI boot tests require `stack grow: OK`.
 - Added a writable FAT32 driver: 8.3 short names, both FAT copies, FSInfo,
   cluster chains, directories, create/write/truncate/unlink and same-directory
   rename. `make fat-test` validates the image with `fsck.fat -n`.

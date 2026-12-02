@@ -7,6 +7,7 @@
 #include "finte/finte.h"
 #include "finte/initrd.h"
 #include "finte/process.h"
+#include "finte/net.h"
 #include "finte/service.h"
 #include "finte/verb.h"
 
@@ -624,7 +625,7 @@ static int proc_load_elf(faddr_space_t *as, const char *name, uint64_t *entry)
         eh->phentsize < sizeof(elf64_phdr_t)) {
         return FINTE_ERR_TYPE;
     }
-    uint64_t code_limit = FPROC_STACK_TOP - FPROC_STACK_BYTES;
+    uint64_t code_limit = FPROC_STACK_LIMIT;
     for (uint16_t i = 0; i < eh->phnum; i++) {
         uint64_t off = eh->phoff + (uint64_t)i * eh->phentsize;
         if (off + sizeof(elf64_phdr_t) > size) {
@@ -781,6 +782,13 @@ static int proc_map_stack_into(faddr_space_t *as, uint64_t *stack_top)
     return rc;
 }
 
+static void proc_stack_reset(fproc_t *p)
+{
+    if (p) {
+        p->stack_low = p->stack_top - FPROC_STACK_BYTES;
+    }
+}
+
 /* Shared open-file descriptions. A descriptor references one of these;
  * dup/fork share the offset, while close drops one reference. The pool is
  * independent of the per-process descriptor table. */
@@ -795,6 +803,7 @@ struct ffile_desc {
     uint64_t size;
     fhandle_t handle;
     const uint8_t *data;
+    int sock;
     char path[FDISK_PATH_MAX];
 };
 
@@ -879,6 +888,7 @@ static ffile_desc_t *ofd_alloc(uint8_t kind)
         o->refs = 1;
         o->kind = kind;
         o->handle = FINTE_HANDLE_NONE;
+        o->sock = 0;
         break;
     }
     proc_unlock(flags);
@@ -912,7 +922,10 @@ static void ofd_unref(ffile_desc_t *o)
     if (o->refs == 0) {
         if (o->kind == FPROC_FD_FILE) {
             close_handle = o->handle;
+        } else if (o->kind == FPROC_FD_SOCKET && o->sock > 0) {
+            finte_net_tcp_close(o->sock);
         }
+        o->sock = 0;
         o->used = 0;
         o->kind = FPROC_FD_NONE;
         o->handle = FINTE_HANDLE_NONE;
@@ -1168,6 +1181,60 @@ static int fd_open(fproc_t *p, const char *path, uint32_t flags)
     return fd;
 }
 
+static int proc_copy_in(fproc_t *p, void *dst, uint64_t uva, size_t len);
+
+static int sys_socket(fproc_t *p)
+{
+    if (!p || finte_net_init() != 0) {
+        return -1;
+    }
+    ffile_desc_t *o = ofd_alloc(FPROC_FD_SOCKET);
+    if (!o) {
+        return -1;
+    }
+    o->flags = 2; /* read/write */
+    int fd = fd_alloc(p, 3);
+    if (fd < 0) {
+        ofd_unref(o);
+        return -1;
+    }
+    if (fd_bind(p, fd, o, 0) != 0) {
+        ofd_unref(o);
+        return -1;
+    }
+    return fd;
+}
+
+static int sys_connect(fproc_t *p, uint64_t fd, uint64_t uva, uint64_t len)
+{
+    ffd_t *e = fd_at(p, (int)fd);
+    if (!e || e->ofd->kind != FPROC_FD_SOCKET || len < 8 || len > 16) {
+        return -1;
+    }
+    uint8_t sa[16];
+    if (proc_copy_in(p, sa, uva, (size_t)len) != 0) {
+        return -1;
+    }
+    uint16_t family = (uint16_t)(sa[0] | ((uint16_t)sa[1] << 8));
+    if (family != 2) { /* AF_INET */
+        return -1;
+    }
+    uint16_t port = (uint16_t)(((uint16_t)sa[2] << 8) | sa[3]);
+    uint32_t ip = ((uint32_t)sa[4] << 24) | ((uint32_t)sa[5] << 16) |
+                  ((uint32_t)sa[6] << 8) | sa[7];
+    if (e->ofd->sock > 0) {
+        finte_net_tcp_close(e->ofd->sock);
+        e->ofd->sock = 0;
+    }
+    int s = finte_net_tcp_connect(ip, port, 5000);
+    if (s <= 0) {
+        return -1;
+    }
+    e->ofd->sock = s;
+    e->ofd->offset = 0;
+    return 0;
+}
+
 static void fd_close(fproc_t *p, int fd)
 {
     if (!p || fd < 0 || (uint32_t)fd >= p->fd_capacity || !p->fds) {
@@ -1201,6 +1268,13 @@ static int fd_read_at(fproc_t *p, ffd_t *e, uint64_t offset, void *dst,
         }
         finte_memcpy(dst, o->data + offset, n);
         return (int)n;
+    }
+    if (o->kind == FPROC_FD_SOCKET) {
+        if (o->sock <= 0) {
+            return -1;
+        }
+        int n = finte_net_tcp_recv(o->sock, dst, len, 5000);
+        return n < 0 ? -1 : n;
     }
     if (o->kind == FPROC_FD_FILE) {
         uint8_t bounce[256];
@@ -1252,6 +1326,13 @@ static int fd_write(fproc_t *p, int fd, const void *src, size_t len)
     if (o->kind == FPROC_FD_CONSOLE) {
         hal_console_write((const char *)src, len);
         return (int)len;
+    }
+    if (o->kind == FPROC_FD_SOCKET) {
+        if (o->sock <= 0) {
+            return -1;
+        }
+        int n = finte_net_tcp_send(o->sock, src, len, 5000);
+        return n < 0 ? -1 : n;
     }
     if (o->kind == FPROC_FD_FILE) {
         uint8_t bounce[256];
@@ -1518,6 +1599,7 @@ fproc_t *finte_proc_create(const char *name, const char *elf, uint32_t pid,
         hal_pages_free(p, PROC_BYTES);
         return NULL;
     }
+    proc_stack_reset(p);
     if (shared_phys) {
         if (finte_as_map(p->space, FPROC_SHARED_VA, shared_phys,
                          FPROC_PROT_READ | FPROC_PROT_WRITE) != 0) {
@@ -1944,7 +2026,32 @@ int finte_proc_page_fault(fproc_t *p, uint64_t va, int write)
     uint64_t page = va & ~0xFFFull;
     uint32_t idx = 0;
     fmap_t *m = proc_find_map(p, page, &idx);
-    if (!m || idx >= m->page_count) {
+    if (!m) {
+        /* Demand-grow the user stack down to FPROC_STACK_LIMIT. The page
+         * below the current low-water mark is the next growable page; the
+         * unmapped region below the limit is the hard guard. */
+        if (page < p->stack_low && page >= FPROC_STACK_LIMIT) {
+            for (uint64_t at = page; at < p->stack_low; at += 4096u) {
+                if (finte_as_translate(p->space, at, 0)) {
+                    continue;
+                }
+                void *fresh = finte_as_alloc_page(p->space);
+                if (!fresh) {
+                    return -1;
+                }
+                if (finte_as_map(p->space, at,
+                                 (uint64_t)(uintptr_t)fresh,
+                                 FPROC_PROT_READ | FPROC_PROT_WRITE) != 0) {
+                    finte_as_free_page(p->space, fresh);
+                    return -1;
+                }
+            }
+            p->stack_low = page;
+            return 0;
+        }
+        return -1;
+    }
+    if (idx >= m->page_count) {
         return -1;
     }
     if (write && !(m->prot & FPROC_PROT_WRITE)) {
@@ -2465,6 +2572,18 @@ uint64_t finte_proc_syscall(fproc_t *p, uint64_t nr, uint64_t a0, uint64_t a1,
     if (nr == FPROC_SYS_WRITE_FD) {
         return (uint64_t)fd_write_syscall(p, a0, a1, a2);
     }
+    if (nr == FPROC_SYS_SOCKET) {
+        return (uint64_t)sys_socket(p);
+    }
+    if (nr == FPROC_SYS_CONNECT) {
+        return (uint64_t)sys_connect(p, a0, a1, a2);
+    }
+    if (nr == FPROC_SYS_SEND) {
+        return (uint64_t)fd_write_syscall(p, a0, a1, a2);
+    }
+    if (nr == FPROC_SYS_RECV) {
+        return (uint64_t)fd_read_syscall(p, a0, a1, a2);
+    }
     if (nr == FPROC_SYS_DYNSVC) {
         if (!p || a1 == 0 || a1 >= FINTE_NAME_MAX) {
             return (uint64_t)-1;
@@ -2808,6 +2927,7 @@ uint64_t finte_proc_fork(fproc_t *parent, void *frame)
     child->cpu = parent->cpu;
     child->entry = parent->entry;
     child->stack_top = parent->stack_top;
+    child->stack_low = parent->stack_low;
     child->shared_phys = parent->shared_phys;
     child->mmap_next = parent->mmap_next;
     child->fork_child = 1;
@@ -3050,6 +3170,7 @@ uint64_t finte_proc_exec(fproc_t *p, uint64_t path_uva, uint64_t path_len,
     p->space = new;
     p->entry = entry;
     p->stack_top = stack_top;
+    proc_stack_reset(p);
     p->flow->space = new; /* transfer the creation reference */
     if (p->flow->thread && p->flow->thread->ctx) {
         p->flow->thread->ctx->addr_space = finte_as_root(new);

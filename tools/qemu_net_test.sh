@@ -25,14 +25,18 @@ if [ ! -f "$LOG" ]; then
     exit 1
 fi
 
-(sleep 4; echo "net test $PORT"; sleep 10; echo "shutdown") |
+if [ "$PORT" != "45678" ]; then
+    echo "network test: the userland client uses port 45678"
+    exit 1
+fi
+(sleep 4; echo "netuser"; sleep 10; echo "shutdown") |
     timeout 40 "$QEMU" -m 256M \
         -drive format=raw,file="$IMG",if=ide,index=0,media=disk \
         -boot c -display none -serial stdio -monitor none -no-reboot \
         -netdev user,id=n0 -device pcnet,netdev=n0 >"$OUT" 2>&1
 
-if ! grep -q "net test: OK" "$OUT"; then
-    echo "network test: guest did not complete the TCP exchange"
+if ! grep -q "user net: OK" "$OUT"; then
+    echo "network test: userland client did not complete the TCP exchange"
     tail -20 "$OUT"
     exit 1
 fi

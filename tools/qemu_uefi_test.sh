@@ -7,7 +7,7 @@ rm -f build/uefi-cli.log
 
 (
     sleep 15
-    printf 'uname\nls\ncat hello.txt\ndemo\ncompat\nshutdown\n'
+    printf 'uname\nls\ncat hello.txt\ndemo\ncompat\nstacktest\nshutdown\n'
 ) | timeout 90 qemu-system-x86_64 -m 256M -smp 4 -machine q35 \
     -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
     -drive if=pflash,format=raw,file=build/OVMF_VARS.fd \
@@ -18,6 +18,7 @@ rm -f build/uefi-cli.log
 
 if grep -q "pipeline=OK" build/uefi-cli.log &&
    grep -q "persona=OK" build/uefi-cli.log &&
+   grep -q "stack grow: OK" build/uefi-cli.log &&
    grep -q "hello.txt" build/uefi-cli.log &&
    grep -q "Finte 0.0.2" build/uefi-cli.log &&
    grep -q "Finte (base) 0.0.2" build/uefi-cli.log &&

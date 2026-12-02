@@ -726,10 +726,10 @@ void finte_net_tcp_close(int fd)
     if (t->state == TCP_ESTABLISHED || t->state == TCP_CLOSE_WAIT) {
         (void)tcp_emit(t, TCP_FIN | TCP_ACK, t->snd_nxt, NULL, 0);
         t->snd_nxt++;
-        uint64_t deadline = hal_cycles() + ms_cycles(1000);
-        while (hal_cycles() < deadline && t->snd_una < t->snd_nxt) {
+        /* A client may close as soon as its FIN is on the wire; the peer
+         * acknowledges it independently. Do not block a syscall on it. */
+        for (int i = 0; i < 4; i++) {
             finte_net_poll();
-            hal_yield();
         }
     }
     t->used = 0;

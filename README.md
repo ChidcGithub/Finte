@@ -25,7 +25,7 @@ Finte is a from-scratch x86_64/arm64 system core and a small CLI OS. It has its 
 - **Boots in QEMU** under SeaBIOS and OVMF, and runs a **CLI shell** with VGA text (BIOS) or a GOP framebuffer (UEFI).
 - **Startup POST** checks boot protocol, boot info, CPU mode, GDT/IDT, kernel mapping, TSC and heap, then runs **147 core checks** before the shell starts.
 - **Disk manager** with MBR/GPT partitions, ATA PIO (BIOS), AHCI (UEFI; firmware Block I/O only if `fw_services`), writable **lfc1 v4** with a data redo record and incremental sync, writable **ext4** for extent volumes with a clean journal, writable **FAT32**, and read-only **NTFS**. An 8-entry read cache, superblock-last sync, host `lfc1ck.py` validation/compaction, and capability-backed file handles.
-- **Networking**: PCI configuration space discovery of the AMD PCnet-PCI NIC, a polled Ethernet driver, ARP, IPv4, ICMP echo and a TCP client. The shell's `net` command prints the MAC/address, configures a static IPv4 address, resolves ARP, pings, and runs a TCP exchange; `make net-test` checks it against a host loopback server.
+- **Networking**: PCI configuration space discovery of the AMD PCnet-PCI NIC, a polled Ethernet driver, ARP, IPv4, ICMP echo and a TCP client. The shell's `net` command prints the MAC/address, configures a static IPv4 address, resolves ARP, pings, and runs a TCP exchange. Native `socket`/`connect`/`send`/`recv` syscalls expose the same stack to user programs, and `netuser` runs a ring-3 TCP client (`user net.elf`). `make net-test` checks the userland client against a host loopback server.
 - **Shell** with `cd`/`pwd`, `write`, `mkdir`, `rm`, `touch`, `cp`, `mv`, `head`, `tail`, `hexdump`, `tree`, `df`, `sync`, history, arrows, home/end/delete and tab completion, in addition to the diagnostic commands.
 - **Timer preemption**: PIT at 100 Hz on the x86 BSP, calibrated LAPIC timers on x86 APs, and the AArch64 generic timer through GICv2 PPI 30. Flows run with interrupts enabled; the scheduler and verb dispatcher run with them off. The `preempt` command proves two non-yielding flows make progress.
 - **Flow/Thread split**: each Flow now owns an internal `fthread_t` with its own context, stack, CPU affinity, scheduling state and runtime accounting; Fuel, capabilities and task state stay on the Flow. User-visible Thread creation and Parallel Flows are future work.
@@ -83,7 +83,7 @@ make qemu-uefi-test # UEFI CLI boot test
 make disk-test      # host disk manager test (lfc1/ext4/NTFS)
 make ext4-write-test # ext4 create/append/rename/truncate/unlink + e2fsck
 make fat-test       # FAT32 create/append/rename/truncate/unlink + fsck.fat
-make net-test       # PCI NIC + ARP + TCP against a host loopback peer
+make net-test       # userland TCP client over a PCI NIC, host loopback peer
 make qemu-disk-test      # BIOS + ATA PIO + three filesystems
 make qemu-uefi-disk-test # UEFI + AHCI + three filesystems
 make demo           # host-side native pipeline
@@ -521,10 +521,11 @@ The performance argument is structural: handles are direct indexes, capability c
   mappings, `mincore`, `MADV_PAGEOUT`, raw-block swap, COW `fork`, `waitpid`,
   `exec`, signal masks/pending sets, SIGSTOP/SIGCONT process groups, SIGALRM
   and CPU-time timers, and user-to-user cap transfer are in place. Mappings are
-  capped at 64 pages, there is no guard-page or stack-growth enforcement, and
-  swap is explicit (`MADV_PAGEOUT`) rather than automatically reclaimed under
-  PMM pressure. The Linux persona still lacks a full libc/TLS/dynamic-linker
-  layer.
+  capped at 64 pages. The user stack starts at four pages and grows on demand
+  to 64 pages; a fault below the 256 KiB stack region kills the process (the
+  hard guard). Swap is explicit (`MADV_PAGEOUT`) rather than automatically
+  reclaimed under PMM pressure. The Linux persona still lacks a full
+  libc/TLS/dynamic-linker layer.
 - **SMP fork/sleep stress.** The x86 process ABI suite is pinned to the BSP and
   the arm64 suite runs 4 CPUs. Simultaneous fork + sleep + migration is not yet
   a claimed stress-tested configuration.
@@ -543,9 +544,11 @@ The performance argument is structural: handles are direct indexes, capability c
   writes use 8.3 short names and update FAT/FSInfo; long-name creation and
   exFAT are not implemented. There is no writable NTFS and no trim.
 - **Networking scope.** IPv4 only, one statically configured address per boot,
-  no DHCP client, IPv6, fragmentation, UDP server, retransmission window or
-  userland socket ABI yet. The PCnet driver is polled, x86-only and uses one
-  receive/transmit ring; there is no NIC IRQ or device hotplug.
+  no DHCP client, IPv6, fragmentation, UDP sockets, `bind`/`listen`/`accept`,
+  `poll`/`select` or non-blocking sockets. The userland ABI has `socket`,
+  `connect`, `send` and `recv` (plus `read`/`write`/`close`). The PCnet driver
+  is polled, x86-only and uses one receive/transmit ring; there is no NIC IRQ
+  or device hotplug.
 - **Native USB storage and HID.** x86 UEFI has a polled xHCI controller with a
   boot HID keyboard and bulk-only USB mass storage (BOT/SCSI), tested on the
   USB2 port set. USB hubs, SuperSpeed companion descriptors and non-boot HID
@@ -568,8 +571,9 @@ The performance argument is structural: handles are direct indexes, capability c
   destroyed; dropping a scoped cap does not unreserve it.
 - **User page permissions.** Code is mapped RX and data/stack/mmap pages RW-NX;
   `fork` shares them read-only and copies on the first write. Demand paging,
-  `mincore`, `MADV_PAGEOUT` and raw-block swap are in place; there is no
-  guard-page or stack-growth enforcement yet.
+  on-demand stack growth with a 256 KiB hard guard, `mincore`,
+  `MADV_PAGEOUT` and raw-block swap are in place; there is no ASLR or
+  filesystem permission model yet.
 
 Roadmap order: userland socket ABI and Linux libc/TLS → writable NTFS and ext4
 journaling → installer/update and signed UEFI → per-core scheduler shards →

@@ -483,8 +483,11 @@ The disk manager is a thin layer over block devices and filesystems:
   it updates the bitmaps, group descriptors and checksums directly. FAT32 is
   writable with 8.3 short names.
 - **Network**: a PCI scan finds the AMD PCnet-PCI NIC; a polled driver feeds
-  Ethernet/ARP/IPv4/ICMP and a TCP client. The `net` shell command drives it,
-  and `make net-test` checks a full TCP exchange against a host peer.
+  Ethernet/ARP/IPv4/ICMP and a TCP client. The `net` shell command drives it.
+  Socket descriptors live in the process open-file table; native `socket`,
+  `connect`, `send` and `recv` syscalls use the same stack, and `netuser` runs
+  the ring-3 `net.elf` client. `make net-test` checks the userland exchange
+  against a host peer.
 - **lfc1 writes**: mount loads the whole tree into RAM (512 nodes, 8 MiB data,
   64 KiB directory blobs) and builds a free-space list. Mutations update RAM
   only. `sync` allocates new extents only for dirty files and the directory
@@ -594,13 +597,18 @@ The native user ABI is `int 0x80` with `rax` as the call number:
 | `ipc_recv` | 211 | block for a message through a `RECV` capability |
 | `shm_addr` | 220 | return the process's shared-page VA |
 | `arena_map` | 230 | map a page-scoped arena cap at its fixed VA |
+| `socket` | 240 | allocate a TCP socket descriptor (`AF_INET`/`SOCK_STREAM`) |
+| `connect` | 241 | connect a socket to a 16-byte `sockaddr_in` |
+| `send` | 242 | TCP send; `read`/`write` also work on socket fds |
+| `recv` | 243 | TCP receive; `close`/`dup` use the normal descriptor table |
 
 `procs` exercises this ABI with four processes: message passing, shared memory,
 private-data isolation, a 50 ms sleep, two CPU-bound tasks with a heartbeat, and
 a deliberate read of supervisor memory that kills only the offending process.
 
-Still missing: guard-page enforcement and automatic reclaim under PMM
-pressure.
+A user stack starts at four pages and grows on demand to 64 pages; a fault
+below `FPROC_STACK_LIMIT` is fatal, which is the hard guard region. Still
+missing: ASLR and automatic reclaim under PMM pressure.
 
 ## 13. HAL and portability
 
