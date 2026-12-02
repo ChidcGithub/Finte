@@ -539,9 +539,10 @@ The disk manager is a thin layer over block devices and filesystems:
   prefix. Absolute shell paths are resolved by longest-prefix match; relative
   names stay on the current disk directory or the ramdisk.
 - **Filesystems**: NTFS, ext4 and lfc1 implement `fdfs_ops_t` in
-  `src/core/fs_internal.h`. NTFS is writable for resident files (create,
-  write, truncate, same-directory rename and unlink); non-resident growth and
-  directory creation are not implemented. lfc1 v5 is writable with mode/uid/gid/mtime and a
+  `src/core/fs_internal.h`. NTFS is writable for files (create, write,
+  truncate, same-directory rename and unlink), allocating one contiguous
+  non-resident run through `$Bitmap`; directory creation is not implemented.
+  lfc1 v5 is writable with mode/uid/gid/mtime and a
   superblock commit journal, a data redo record, incremental sync and
   free-space reuse. ext4 is writable for extent volumes with a clean journal;
   it updates the bitmaps, group descriptors and checksums directly. FAT32 is
