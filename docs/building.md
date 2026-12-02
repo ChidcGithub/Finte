@@ -247,8 +247,8 @@ the loader itself is still unsigned.
 
 **Target the USB device only.** Finte does not install itself. Mounted lfc1,
 ext4, FAT32 and NTFS partitions are writable with the limits in
-[disk.md](disk.md); NTFS grows files through a single allocated non-resident
-run and does not create directories.
+[disk.md](disk.md); NTFS grows files through multiple allocated non-resident
+runs and creates directories with a resident index root.
 
 ## QEMU
 

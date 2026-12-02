@@ -3,8 +3,8 @@
 Finte has a small disk manager. It enumerates block devices, parses MBR and GPT
 partition tables, mounts FAT32, NTFS, ext4 and the native **lfc1** format, and
 routes absolute shell paths to mounted filesystems. lfc1, ext4, FAT32 and NTFS
-are writable; NTFS uses resident data for small files and one allocated
-contiguous run for larger files.
+are writable; NTFS uses resident data for small files and one or more
+allocated runs for larger files.
 
 The design goal is not to replace Linux's block layer. It is to make the
 filesystems that carry real data usable from a from-scratch kernel, safely and
@@ -152,21 +152,26 @@ Write support is deliberately narrow but on-disk correct:
   `$INDEX_ALLOCATION` block, without allocating a new index block;
 - `create`, `write`, `truncate` to zero, same-directory `rename` and `unlink`
   for files, updating both the FILE record and its index key;
-- allocate a free contiguous run through the volume `$Bitmap` when a file
-  outgrows its resident data, rebuild the `$DATA` runlist, zero new clusters
-  and copy the old contents; free the old run and all data clusters on
-  truncate/unlink;
+- allocate one or more free runs through the volume `$Bitmap` when a file
+  outgrows its resident data, encode a multi-run `$DATA` runlist, zero new
+  clusters and copy the old contents into VCN order; free all old runs and
+  data clusters on truncate/unlink/grow;
+- create directories by writing a FILE record with an `$INDEX_ROOT` value
+  that has room for several entries; files and nested directories can then be
+  inserted into that resident index;
 - apply the update-sequence array on every record write.
 
-Unsupported: directory creation, allocating a new `$INDEX_ALLOCATION` block,
-files that need more than one data run (fragmented free space), compressed or
-encrypted files, alternate data streams, attribute lists that move attributes
-to extension records, journal replay, and NTFS transactions. Encountering one
-of those returns a clean error rather than guessing. Non-ASCII names are
-displayed as `?`; ASCII names round-trip. `make ntfs-write-test` exercises the
-host path and `make qemu-ntfs-write-test` the booted shell; both finish with
-`ntfsfix -n`, and the host test mounts the result with `ntfs-3g` when FUSE is
-available.
+Unsupported: allocating a new `$INDEX_ALLOCATION` block (so a directory index
+that fills its resident root cannot grow), directory rename or unlink,
+compressed or encrypted files, alternate data streams, attribute lists that
+move attributes to extension records, journal replay, and NTFS transactions.
+Encountering one of those returns a clean error rather than guessing.
+Non-ASCII names are displayed as `?`; ASCII names round-trip.
+`make ntfs-write-test` exercises the host path and `make qemu-ntfs-write-test`
+the booted shell; both finish with `ntfsfix -n`, and the host test mounts the
+result with `ntfs-3g` when FUSE is available. The host test also forces a
+fragmented free-space layout and checks that the resulting file uses more than
+one data run.
 
 ## FAT32 (writable)
 
@@ -440,8 +445,8 @@ partitions and deterministic file contents. A GPT image can be made with
 ## Limits and next steps
 
 - **lfc1**, **ext4** and **FAT32** are writable; **NTFS** is writable for
-  files (resident or one contiguous allocated run), but does not create
-  directories or new index blocks.
+  files (resident or multiple allocated runs) and directories, but does not
+  allocate new index blocks or rename/unlink directories.
 - lfc1 has a two-slot superblock journal and a one-extent data redo record,
   but no permissions, timestamps, hard links or symlinks. Sync is atomic at the
   superblock; an interrupted sync leaves the previous tree unless a complete

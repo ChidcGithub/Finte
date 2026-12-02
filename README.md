@@ -211,7 +211,8 @@ cat /mnt/notes.txt
 
 `hd1p1` (lfc1), `hd1p2` (ext4) and `hd1p3` (NTFS) can be mounted writable.
 NTFS files can be created, grown through cluster allocation, renamed and
-unlinked; directory creation remains read-only.
+unlinked; directories can be created and populated, but have a fixed resident
+index root.
 
 `make all` produces:
 
@@ -595,9 +596,10 @@ The performance argument is structural: handles are direct indexes, capability c
   there is no general load balancer or Parallel Flow model yet.
 - **NTFS writes, Linux ABI and FAT naming.** lfc1, ext4 and FAT32 are
   writable; NTFS supports create/write/truncate/same-directory rename/unlink
-  for files, converting resident data into a single contiguous non-resident
-  extent and freeing clusters on truncate/unlink. Directory creation, new
-  index allocation blocks and multi-run growth are not implemented. lfc1 v5
+  for files, growing resident data into one or more non-resident runs through
+  the volume `$Bitmap` and freeing clusters on truncate/unlink. Directories
+  are created with a resident `$INDEX_ROOT`; new `$INDEX_ALLOCATION` blocks
+  and directory rename/unlink are not implemented. lfc1 v5
   has mode/uid/gid/mtime entries, a two-slot
   superblock journal, a one-extent data redo record, incremental sync and a free-space allocator
   (4096 nodes, 64 MiB of file data, 64 KiB directories). ext4 writes support
@@ -606,8 +608,8 @@ The performance argument is structural: handles are direct indexes, capability c
   journal; it updates bitmaps, group descriptors and checksums but does not
   replay or write the jbd2 journal, so a crash can require `e2fsck`. FAT32
   writes use 8.3 short names and update FAT/FSInfo; long-name creation and
-  exFAT are not implemented. NTFS allocation is a single contiguous run and
-  it does not create directories or new index blocks; there is no trim.
+  exFAT are not implemented. NTFS allocates multiple data runs but does not
+  allocate new directory index blocks; there is no trim.
 - **Networking scope.** IPv4 only, one statically configured address per boot,
   no DHCP client, IPv6, fragmentation, UDP sockets, `bind`/`listen`/`accept`,
   `poll`/`select` or non-blocking sockets. The userland ABI has `socket`,
@@ -676,7 +678,7 @@ The performance argument is structural: handles are direct indexes, capability c
   there is no ACL or setuid execution model yet.
 
 Roadmap order: shared-library search paths and a real futex wait queue →
-NTFS directory creation and multi-run allocation, and ext4 journaling →
+NTFS index-block growth, directory rename/unlink, and ext4 journaling →
 installer/update and signed
 UEFI → per-core scheduler shards → arm64 ACPI/DTB + GICv3.
 
