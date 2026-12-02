@@ -27,6 +27,9 @@ Short notes only. GitHub releases carry the per-commit changes.
 - User stacks grow on demand from four to 64 pages; a fault below the 256 KiB
   stack region is fatal, providing a hard guard. `stacktest` touches a 48 KiB
   frame, and the BIOS/UEFI CLI boot tests require `stack grow: OK`.
+- Each process randomizes its first anonymous mapping base within a 4 MiB
+  window. `aslrtest` runs two processes and the CLI boot tests require two
+  distinct `aslr:` addresses. Stack ASLR/PIE is not implemented.
 - Added a writable FAT32 driver: 8.3 short names, both FAT copies, FSInfo,
   cluster chains, directories, create/write/truncate/unlink and same-directory
   rename. `make fat-test` validates the image with `fsck.fat -n`.

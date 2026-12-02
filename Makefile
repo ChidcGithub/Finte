@@ -45,7 +45,7 @@ ARM64_USER_CFLAGS := --target=$(ARM64_TARGET) -std=c11 -O2 -ffreestanding \
                      -fno-unwind-tables -fno-asynchronous-unwind-tables \
                      -mno-outline-atomics -mgeneral-regs-only -mstrict-align \
                      -Wall -Wextra
-USER_PROGS := init ipc abi fork exec signal kill cap bad svc svc_client dyn wait cow filemap sigset job pgroup alarm cputimer fdtab vm fdchild exit block net stack
+USER_PROGS := init ipc abi fork exec signal kill cap bad svc svc_client dyn wait cow filemap sigset job pgroup alarm cputimer fdtab vm fdchild exit block net stack aslr
 USER_ELF := $(addprefix $(BUILD)/,$(addsuffix .elf,$(USER_PROGS)))
 ARM64_USER_ELF := $(addprefix $(BUILD)/arm64/,$(addsuffix .elf,$(USER_PROGS)))
 

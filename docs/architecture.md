@@ -610,8 +610,9 @@ private-data isolation, a 50 ms sleep, two CPU-bound tasks with a heartbeat, and
 a deliberate read of supervisor memory that kills only the offending process.
 
 A user stack starts at four pages and grows on demand to 64 pages; a fault
-below `FPROC_STACK_LIMIT` is fatal, which is the hard guard region. Still
-missing: ASLR and automatic reclaim under PMM pressure.
+below `FPROC_STACK_LIMIT` is fatal, which is the hard guard region. Each
+process randomizes its first anonymous mapping base within a 4 MiB window;
+stack ASLR/PIE and automatic reclaim under PMM pressure are still missing.
 
 ## 13. HAL and portability
 

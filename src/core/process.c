@@ -1539,7 +1539,14 @@ static void proc_init_maps(fproc_t *p)
 {
     proc_maps_release(p);
     finte_memset(p->maps, 0, sizeof(p->maps));
-    p->mmap_next = FPROC_MMAP_BASE;
+    /* Randomize the first anonymous mapping per process. The fixed code,
+     * stack, shared and arena regions are unaffected. */
+    uint64_t seed = hal_cycles() ^ ((uint64_t)p->pid << 32) ^
+                    (uintptr_t)p;
+    seed ^= seed >> 33;
+    seed *= 0xff51afd7ed558ccdull;
+    seed ^= seed >> 33;
+    p->mmap_next = FPROC_MMAP_BASE + ((seed & 0x3FFull) * 4096ull);
 }
 
 static void proc_free_aux(fproc_t *p)

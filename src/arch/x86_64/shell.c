@@ -1511,6 +1511,14 @@ static void cmd_stacktest(const sh_ctx_t *ctx)
     }
 }
 
+static void cmd_aslrtest(const sh_ctx_t *ctx)
+{
+    (void)ctx;
+    sh_sync();
+    (void)finte_usermode_run("aslr.elf");
+    (void)finte_usermode_run("aslr.elf");
+}
+
 static void cmd_mem(const sh_ctx_t *ctx)
 {
     (void)ctx;
@@ -1684,6 +1692,7 @@ static const sh_command_t sh_command_table[] = {
     { "net", "network info, ARP, ping and TCP test", cmd_net },
     { "netuser", "run the userland TCP client", cmd_netuser },
     { "stacktest", "grow a user stack past its initial pages", cmd_stacktest },
+    { "aslrtest", "compare anonymous mapping addresses across processes", cmd_aslrtest },
     { "mount", "mount <dev> <dir> [fs]  or list mounts", cmd_mount },
     { "mv", "rename a file on one filesystem", cmd_mv },
     { "parts", "list partitions", cmd_parts },

@@ -590,7 +590,8 @@ The performance argument is structural: handles are direct indexes, capability c
 - **User page permissions.** Code is mapped RX and data/stack/mmap pages RW-NX;
   `fork` shares them read-only and copies on the first write. Demand paging,
   on-demand stack growth with a 256 KiB hard guard, `mincore`,
-  `MADV_PAGEOUT` and raw-block swap are in place; there is no ASLR or
+  `MADV_PAGEOUT` and raw-block swap are in place. Anonymous mapping bases are
+  randomized per process (`aslrtest`); there is no stack ASLR/PIE or
   filesystem permission model yet.
 
 Roadmap order: userland socket ABI and Linux libc/TLS → writable NTFS and ext4
