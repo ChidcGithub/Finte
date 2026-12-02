@@ -42,6 +42,8 @@ jobs:
         run: make ext4-write-test
       - name: Run network TCP test
         run: make net-test
+      - name: Run network TCP test through VT-d
+        run: make net-iommu-test
       - name: Run FAT32 write test
         run: make fat-test
       - name: Run UEFI recovery test

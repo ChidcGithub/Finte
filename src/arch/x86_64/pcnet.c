@@ -1,10 +1,11 @@
 /* AMD PCnet-PCI (Am79C970A) polled Ethernet driver.
  *
  * The PCnet has an I/O BAR and uses 16-byte descriptor rings in guest RAM.
- * Both the rings and the initialization block are identity-mapped kernel
- * memory, so their virtual addresses are also their physical addresses. */
+ * The rings, packet buffers and initialization block live in one page block
+ * so the IOMMU can map exactly that window and nothing else. */
 #include "finte/net.h"
 #include "finte/hal.h"
+#include "iommu.h"
 
 #define PCNET_VENDOR 0x1022u
 #define PCNET_DEVICE 0x2000u
@@ -43,6 +44,16 @@ typedef struct __attribute__((packed)) pcnet_init {
     uint32_t tx_ring;
 } pcnet_init_t;
 
+/* One allocation holds every structure the device may touch. The whole block
+ * is what the IOMMU maps; no other kernel page is reachable from the NIC. */
+typedef struct pcnet_dma {
+    pcnet_desc_t rx[RX_COUNT] __attribute__((aligned(16)));
+    pcnet_desc_t tx[TX_COUNT] __attribute__((aligned(16)));
+    uint8_t rx_buf[RX_COUNT][PCNET_BUF] __attribute__((aligned(16)));
+    uint8_t tx_buf[TX_COUNT][PCNET_BUF] __attribute__((aligned(16)));
+    pcnet_init_t init __attribute__((aligned(16)));
+} pcnet_dma_t;
+
 static inline void outw(uint16_t port, uint16_t v)
 {
     __asm__ volatile("outw %0, %1" : : "a"(v), "Nd"(port));
@@ -71,11 +82,7 @@ static uint16_t g_io;
 static int g_up;
 static uint32_t g_rx_at;
 static uint32_t g_tx_at;
-static pcnet_desc_t g_rx[RX_COUNT] __attribute__((aligned(16)));
-static pcnet_desc_t g_tx[TX_COUNT] __attribute__((aligned(16)));
-static uint8_t g_rx_buf[RX_COUNT][PCNET_BUF] __attribute__((aligned(16)));
-static uint8_t g_tx_buf[TX_COUNT][PCNET_BUF] __attribute__((aligned(16)));
-static pcnet_init_t g_init __attribute__((aligned(16)));
+static pcnet_dma_t *g_dma;
 
 static uint16_t csr_read(uint16_t reg)
 {
@@ -133,9 +140,9 @@ static int pcnet_start(void)
     csr_write(CSR0, CSR0_STOP);
     bcr_write(20, 2); /* 32-bit shared-memory mode */
 
-    finte_memset(&g_init, 0, sizeof(g_init));
-    g_init.mode = 0;
-    g_init.tlen_rlen = (uint16_t)((3u << 12) | (4u << 4));
+    finte_memset(&g_dma->init, 0, sizeof(g_dma->init));
+    g_dma->init.mode = 0;
+    g_dma->init.tlen_rlen = (uint16_t)((3u << 12) | (4u << 4));
     uint8_t mac[6] = { 0x52, 0x54, 0x00, 0x12, 0x34, 0x56 };
     uint16_t m0 = csr_read(12);
     uint16_t m1 = csr_read(13);
@@ -148,29 +155,29 @@ static int pcnet_start(void)
         mac[4] = (uint8_t)m2;
         mac[5] = (uint8_t)(m2 >> 8);
     }
-    finte_memcpy(g_init.mac, mac, 6);
-    g_init.filter[0] = 0;
-    g_init.filter[1] = 0;
-    g_init.rx_ring = (uint32_t)(uintptr_t)&g_rx[0];
-    g_init.tx_ring = (uint32_t)(uintptr_t)&g_tx[0];
+    finte_memcpy(g_dma->init.mac, mac, 6);
+    g_dma->init.filter[0] = 0;
+    g_dma->init.filter[1] = 0;
+    g_dma->init.rx_ring = (uint32_t)(uintptr_t)&g_dma->rx[0];
+    g_dma->init.tx_ring = (uint32_t)(uintptr_t)&g_dma->tx[0];
 
     for (uint32_t i = 0; i < RX_COUNT; i++) {
-        g_rx[i].base = (uint32_t)(uintptr_t)&g_rx_buf[i][0];
-        g_rx[i].length = (uint16_t)(-PCNET_BUF);
-        g_rx[i].status = 0x8000u;
-        g_rx[i].misc = 0;
-        g_rx[i].reserved = 0;
+        g_dma->rx[i].base = (uint32_t)(uintptr_t)&g_dma->rx_buf[i][0];
+        g_dma->rx[i].length = (uint16_t)(-PCNET_BUF);
+        g_dma->rx[i].status = 0x8000u;
+        g_dma->rx[i].misc = 0;
+        g_dma->rx[i].reserved = 0;
     }
     for (uint32_t i = 0; i < TX_COUNT; i++) {
-        g_tx[i].base = (uint32_t)(uintptr_t)&g_tx_buf[i][0];
-        g_tx[i].length = 0;
-        g_tx[i].status = 0;
-        g_tx[i].misc = 0;
-        g_tx[i].reserved = 0;
+        g_dma->tx[i].base = (uint32_t)(uintptr_t)&g_dma->tx_buf[i][0];
+        g_dma->tx[i].length = 0;
+        g_dma->tx[i].status = 0;
+        g_dma->tx[i].misc = 0;
+        g_dma->tx[i].reserved = 0;
     }
 
-    csr_write(1, (uint16_t)((uintptr_t)&g_init & 0xFFFF));
-    csr_write(2, (uint16_t)(((uintptr_t)&g_init >> 16) & 0xFFFF));
+    csr_write(1, (uint16_t)((uintptr_t)&g_dma->init & 0xFFFF));
+    csr_write(2, (uint16_t)(((uintptr_t)&g_dma->init >> 16) & 0xFFFF));
     csr_write(4, 0x0915); /* auto transmit padding */
     csr_write(CSR0, CSR0_INIT);
     for (int i = 0; i < 100000; i++) {
@@ -191,20 +198,20 @@ static int pcnet_send(const void *frame, size_t len)
         return -1;
     }
     uint32_t tries = 0;
-    volatile uint16_t *ready = &g_tx[g_tx_at].status;
+    volatile uint16_t *ready = &g_dma->tx[g_tx_at].status;
     while ((*ready & 0x8000u) != 0) {
         if (++tries > 1000000u) {
             return -1;
         }
     }
     uint32_t slot = g_tx_at;
-    finte_memcpy(g_tx_buf[slot], frame, len);
-    g_tx[slot].length = (uint16_t)(-(int)len);
-    g_tx[slot].misc = 0;
+    finte_memcpy(g_dma->tx_buf[slot], frame, len);
+    g_dma->tx[slot].length = (uint16_t)(-(int)len);
+    g_dma->tx[slot].misc = 0;
     __asm__ volatile("mfence" ::: "memory");
-    g_tx[slot].status = 0x8300u;
+    g_dma->tx[slot].status = 0x8300u;
     csr_write(CSR0, CSR0_START | CSR0_TXPOLL);
-    volatile uint16_t *status = &g_tx[slot].status;
+    volatile uint16_t *status = &g_dma->tx[slot].status;
     for (uint32_t i = 0; i < 1000000u; i++) {
         if ((*status & 0x8000u) == 0) {
             g_tx_at = (slot + 1) % TX_COUNT;
@@ -221,7 +228,7 @@ static int pcnet_recv(void *frame, size_t max)
         return 0;
     }
     for (uint32_t n = 0; n < RX_COUNT; n++) {
-        pcnet_desc_t *d = &g_rx[g_rx_at];
+        pcnet_desc_t *d = &g_dma->rx[g_rx_at];
         volatile uint16_t *st = &d->status;
         if ((*st & 0x8000u) != 0) {
             break;
@@ -230,7 +237,7 @@ static int pcnet_recv(void *frame, size_t max)
         uint32_t len = d->misc;
         if ((status >> 8) == 0x03u && len > 0 && len <= max &&
             len <= PCNET_BUF) {
-            finte_memcpy(frame, g_rx_buf[g_rx_at], len);
+            finte_memcpy(frame, g_dma->rx_buf[g_rx_at], len);
             d->length = (uint16_t)(-PCNET_BUF);
             d->misc = 0;
             __asm__ volatile("mfence" ::: "memory");
@@ -274,11 +281,38 @@ int fnet_hw_init(fnet_hw_t *hw)
                 cmd |= 0x5u; /* I/O space + bus master */
                 pci_write32((uint8_t)bus, (uint8_t)dev, (uint8_t)fn, 0x04,
                             cmd);
+                if (!g_dma) {
+                    g_dma = (pcnet_dma_t *)hal_pages_alloc(
+                        sizeof(pcnet_dma_t));
+                    if (!g_dma) {
+                        return -1;
+                    }
+                }
+                uint64_t dma_phys = (uint64_t)(uintptr_t)g_dma;
+                if (dma_phys > 0xFFFFFFFFull - sizeof(pcnet_dma_t)) {
+                    return -1;
+                }
+                finte_dma_region_t region = {
+                    dma_phys, (uint64_t)sizeof(pcnet_dma_t)
+                };
+                int iommu = finte_iommu_protect((uint8_t)bus, (uint8_t)dev,
+                                                (uint8_t)fn, &region, 1);
+                if (iommu < 0) {
+                    /* A DMAR unit exists but the domain could not be built:
+                     * keep the NIC off rather than DMA around the IOMMU. */
+                    return -1;
+                }
+                if (iommu == 0) {
+                    char msg[64];
+                    int n = finte_format(msg, sizeof(msg),
+                                         "pcnet: VT-d domain active\n");
+                    hal_console_write(msg, (size_t)n);
+                }
                 g_io = (uint16_t)(bar & ~3u);
                 if (pcnet_start() != 0) {
                     return -1;
                 }
-                finte_memcpy(hw->mac, g_init.mac, 6);
+                finte_memcpy(hw->mac, g_dma->init.mac, 6);
                 hw->send = pcnet_send;
                 hw->recv = pcnet_recv;
                 return 0;

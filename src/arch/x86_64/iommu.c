@@ -1,27 +1,57 @@
-/* Minimal Intel VT-d (DMAR) test path.
+/* Intel VT-d (DMAR) DMA isolation.
  *
- * Discover the IOMMU through ACPI, then give the QEMU edu DMA engine a
- * second-level page table that maps only two scratch pages. A successful
- * device read and write through those pages proves translation is live; a
- * DMA aimed at an unmapped kernel page must be blocked and recorded as a
- * translation fault.
+ * Discovery is through ACPI: RSDP -> XSDT/RSDT -> DMAR -> first DRHD. Each
+ * protected PCI function gets a legacy context entry and its own second-level
+ * page table. Only the pages passed to finte_iommu_protect() are mapped; any
+ * other DMA address faults and is blocked by the IOMMU.
  *
- * This is a proof of the isolation mechanism, not yet a policy for the normal
- * drivers: QEMU exposes a single DRHD and the test device is found through
- * legacy PCI config space. Mapping every DMA-capable device, selecting a DRHD
- * by device scope on multi-unit systems, and handling faults are next.
+ * Other PCI functions keep working through pass-through context entries. That
+ * is deliberate bring-up order: PCnet is protected first, then the same path
+ * can cover AHCI/NVMe/xHCI. Pass-through devices have no IOMMU protection yet.
+ *
+ * This path assumes a single DRHD and 48-bit second-level paging, which is
+ * what QEMU's intel-iommu exposes; selecting a DRHD by device scope on
+ * multi-unit hardware is still future work.
  */
 #include "finte/finte.h"
+#include "hal_x86.h"
 #include "iommu.h"
 
 #define ACPI_RSDP_SIG "RSD PTR "
 #define EDU_VENDOR 0x1234u
 #define EDU_DEVICE 0x11e8u
 
+#define IOMMU_MAX_DOMAINS 4
+#define IOMMU_MAX_PTS 8
+
 typedef struct dmar_unit {
     uint64_t base;
-    uint8_t include_all;
 } dmar_unit_t;
+
+typedef struct iommu_domain {
+    uint8_t bus;
+    uint8_t dev;
+    uint8_t fn;
+    uint64_t pml4_phys;
+    uint64_t pdpt_phys;
+    uint64_t pd_phys;
+    uint64_t pt_phys[IOMMU_MAX_PTS];
+    uint16_t pt_index[IOMMU_MAX_PTS];
+    int pt_count;
+} iommu_domain_t;
+
+static struct {
+    int probed;
+    int available;
+    int active;
+    uint64_t base;
+    uint64_t root_phys;
+    uint64_t ctx_phys[256];
+    iommu_domain_t domains[IOMMU_MAX_DOMAINS];
+    int domain_count;
+} g_io;
+
+static volatile uint8_t *g_regs;
 
 static inline void outl(uint16_t port, uint32_t v)
 {
@@ -69,6 +99,11 @@ static void pci_write32(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t off,
                     (off & 0xFCu);
     outl(0xCF8, addr);
     outl(0xCFC, value);
+}
+
+static int pci_present(uint8_t bus, uint8_t dev, uint8_t fn)
+{
+    return (pci_read32(bus, dev, fn, 0) & 0xFFFFu) != 0xFFFFu;
 }
 
 static uint8_t *acpi_dmar(uint64_t rsdp_addr)
@@ -127,7 +162,6 @@ static int dmar_drhd(uint8_t *dmar, dmar_unit_t *unit)
             return -1;
         }
         if (type == 0 && size >= 16) {
-            unit->include_all = (dmar[off + 4] & 1u) != 0;
             unit->base = rd64(dmar + off + 8);
             return unit->base ? 0 : -1;
         }
@@ -135,8 +169,6 @@ static int dmar_drhd(uint8_t *dmar, dmar_unit_t *unit)
     }
     return -1;
 }
-
-static volatile uint8_t *g_regs;
 
 static uint32_t reg32(uint32_t off)
 {
@@ -156,6 +188,285 @@ static void set32(uint32_t off, uint32_t v)
 static void set64(uint32_t off, uint64_t v)
 {
     *(volatile uint64_t *)(g_regs + off) = v;
+}
+
+static void iommu_log(const char *what, uint64_t a, uint64_t b)
+{
+    char buf[128];
+    int n = finte_format(buf, sizeof(buf),
+                         "iommu: %s a=0x%llx b=0x%llx\n", what,
+                         (unsigned long long)a, (unsigned long long)b);
+    hal_console_write(buf, (size_t)n);
+}
+
+static int iommu_probe(void)
+{
+    if (g_io.probed) {
+        return g_io.available ? 0 : 1;
+    }
+    g_io.probed = 1;
+    const fboot_info_t *bi = hal_boot_info_get();
+    if (!bi || !(bi->flags & FINTE_BOOT_FLAG_ACPI) || !bi->acpi_addr) {
+        return 1;
+    }
+    dmar_unit_t unit;
+    uint8_t *dmar = acpi_dmar(bi->acpi_addr);
+    if (!dmar || dmar_drhd(dmar, &unit) != 0) {
+        return 1;
+    }
+    if (!unit.base || unit.base > 0xFFFFFFFFull) {
+        return 1;
+    }
+    g_io.base = unit.base;
+    g_regs = (volatile uint8_t *)(uintptr_t)unit.base;
+    if ((reg32(0) & 0xF0u) == 0) {
+        return 1;
+    }
+    uint64_t cap = reg64(0x08);
+    uint64_t ecap = reg64(0x10);
+    /* Need 48-bit second-level paging and pass-through contexts. */
+    if ((cap & (1ull << 10)) == 0 || (ecap & (1ull << 6)) == 0) {
+        return 1;
+    }
+    g_io.available = 1;
+    return 0;
+}
+
+static uint64_t page_alloc(void)
+{
+    void *p = hal_pages_alloc(4096);
+    if (!p) {
+        return 0;
+    }
+    finte_memset(p, 0, 4096);
+    return (uint64_t)(uintptr_t)p;
+}
+
+static uint64_t *ctx_table(uint8_t bus)
+{
+    if (!g_io.root_phys) {
+        g_io.root_phys = page_alloc();
+        if (!g_io.root_phys) {
+            return NULL;
+        }
+    }
+    if (!g_io.ctx_phys[bus]) {
+        uint64_t ctx = page_alloc();
+        if (!ctx) {
+            return NULL;
+        }
+        g_io.ctx_phys[bus] = ctx;
+        uint64_t *root = (uint64_t *)(uintptr_t)g_io.root_phys;
+        root[bus * 2] = ctx | 1u;
+    }
+    return (uint64_t *)(uintptr_t)g_io.ctx_phys[bus];
+}
+
+static uint64_t *ctx_entry(uint64_t *ctx, uint8_t dev, uint8_t fn)
+{
+    uint32_t devfn = ((uint32_t)dev << 3) | fn;
+    return &ctx[devfn * 2];
+}
+
+/* Legacy context entry: SSPTPTR in the low qword, AW and DID in the high
+ * qword. TT=00 selects second-level translation. */
+static void ctx_translated(uint64_t *ctx, uint8_t dev, uint8_t fn,
+                           uint64_t pml4_phys)
+{
+    uint64_t *e = ctx_entry(ctx, dev, fn);
+    e[0] = (pml4_phys & ~0xFFFull) | 1u;
+    e[1] = 2u | (1u << 8); /* AW=2 (48-bit), domain 1 */
+}
+
+/* TT=10b: the device bypasses translation. */
+static void ctx_pass_through(uint64_t *ctx, uint8_t dev, uint8_t fn)
+{
+    uint64_t *e = ctx_entry(ctx, dev, fn);
+    e[0] = 1u | (2u << 2);
+    e[1] = 2u | (1u << 8);
+}
+
+static iommu_domain_t *domain_find(uint8_t bus, uint8_t dev, uint8_t fn)
+{
+    for (int i = 0; i < g_io.domain_count; i++) {
+        iommu_domain_t *d = &g_io.domains[i];
+        if (d->bus == bus && d->dev == dev && d->fn == fn) {
+            return d;
+        }
+    }
+    return NULL;
+}
+
+static iommu_domain_t *domain_get(uint8_t bus, uint8_t dev, uint8_t fn)
+{
+    iommu_domain_t *d = domain_find(bus, dev, fn);
+    if (d) {
+        return d;
+    }
+    if (g_io.domain_count >= IOMMU_MAX_DOMAINS) {
+        return NULL;
+    }
+    d = &g_io.domains[g_io.domain_count];
+    finte_memset(d, 0, sizeof(*d));
+    d->bus = bus;
+    d->dev = dev;
+    d->fn = fn;
+    d->pml4_phys = page_alloc();
+    d->pdpt_phys = page_alloc();
+    d->pd_phys = page_alloc();
+    if (!d->pml4_phys || !d->pdpt_phys || !d->pd_phys) {
+        return NULL;
+    }
+    g_io.domain_count++;
+    return d;
+}
+
+static uint64_t *domain_pt(iommu_domain_t *d, uint32_t index)
+{
+    for (int i = 0; i < d->pt_count; i++) {
+        if (d->pt_index[i] == index) {
+            return (uint64_t *)(uintptr_t)d->pt_phys[i];
+        }
+    }
+    if (d->pt_count >= IOMMU_MAX_PTS) {
+        return NULL;
+    }
+    uint64_t phys = page_alloc();
+    if (!phys) {
+        return NULL;
+    }
+    d->pt_phys[d->pt_count] = phys;
+    d->pt_index[d->pt_count] = (uint16_t)index;
+    d->pt_count++;
+    uint64_t *pd = (uint64_t *)(uintptr_t)d->pd_phys;
+    pd[index] = phys | 3u;
+    return (uint64_t *)(uintptr_t)phys;
+}
+
+static int domain_map(iommu_domain_t *d, uint64_t phys, uint64_t size)
+{
+    if (size == 0) {
+        return 0;
+    }
+    uint64_t end = phys + size;
+    if (end < phys || ((end - 1) >> 30) != 0) {
+        return -1; /* this path covers the first 1 GiB only */
+    }
+    uint64_t *pml4 = (uint64_t *)(uintptr_t)d->pml4_phys;
+    uint64_t *pdpt = (uint64_t *)(uintptr_t)d->pdpt_phys;
+    pml4[0] = d->pdpt_phys | 3u;
+    pdpt[0] = d->pd_phys | 3u;
+    for (uint64_t pa = phys & ~0xFFFull; pa < end; pa += 4096) {
+        uint32_t i2 = (uint32_t)((pa >> 21) & 0x1FFu);
+        uint64_t *pt = domain_pt(d, i2);
+        if (!pt) {
+            return -1;
+        }
+        pt[(pa >> 12) & 0x1FFu] = pa | 3u;
+    }
+    return 0;
+}
+
+static void invalidate_context(void)
+{
+    set64(0x28, (1ull << 63) | (1ull << 61)); /* ICC + global */
+    for (int i = 0; i < 1000000; i++) {
+        if ((reg64(0x28) & (1ull << 63)) == 0) {
+            break;
+        }
+    }
+}
+
+static void invalidate_iotlb(void)
+{
+    set64(0xF8, (1ull << 63) | (1ull << 60)); /* IVT + global */
+    for (int i = 0; i < 1000000; i++) {
+        if ((reg64(0xF8) & (1ull << 63)) == 0) {
+            break;
+        }
+    }
+}
+
+static int mark_others_pass_through(uint8_t tbus, uint8_t tdev, uint8_t tfn)
+{
+    for (uint32_t bus = 0; bus < 256; bus++) {
+        for (uint32_t dev = 0; dev < 32; dev++) {
+            for (uint32_t fn = 0; fn < 8; fn++) {
+                if (!pci_present((uint8_t)bus, (uint8_t)dev, (uint8_t)fn)) {
+                    continue;
+                }
+                if (bus == tbus && dev == tdev && fn == tfn) {
+                    continue;
+                }
+                if (domain_find((uint8_t)bus, (uint8_t)dev, (uint8_t)fn)) {
+                    continue;
+                }
+                uint64_t *ctx = ctx_table((uint8_t)bus);
+                if (!ctx) {
+                    return -1;
+                }
+                ctx_pass_through(ctx, (uint8_t)dev, (uint8_t)fn);
+            }
+        }
+    }
+    return 0;
+}
+
+int finte_iommu_protect(uint8_t bus, uint8_t dev, uint8_t fn,
+                        const finte_dma_region_t *regions, size_t count)
+{
+    if (iommu_probe() != 0) {
+        return 1;
+    }
+    if (!regions || count == 0) {
+        return -1;
+    }
+    iommu_domain_t *d = domain_get(bus, dev, fn);
+    if (!d) {
+        return -1;
+    }
+    for (size_t i = 0; i < count; i++) {
+        if (domain_map(d, regions[i].phys, regions[i].size) != 0) {
+            return -1;
+        }
+    }
+    uint64_t *ctx = ctx_table(bus);
+    if (!ctx) {
+        return -1;
+    }
+    ctx_translated(ctx, dev, fn, d->pml4_phys);
+
+    if (g_io.active) {
+        invalidate_context();
+        invalidate_iotlb();
+        return 0;
+    }
+
+    /* Mask fault interrupts: a blocked DMA is reported in the fault record
+     * but must not raise an MSI. */
+    set32(0x38, 1u << 31);
+    if (mark_others_pass_through(bus, dev, fn) != 0) {
+        return -1;
+    }
+    set64(0x20, g_io.root_phys);
+    invalidate_context();
+    set32(0x18, 1u << 30); /* SRTP */
+    for (int i = 0; i < 1000000; i++) {
+        if (reg32(0x1C) & (1u << 30)) {
+            break;
+        }
+    }
+    if ((reg32(0x1C) & (1u << 30)) == 0) {
+        return -1;
+    }
+    set32(0x18, 1u << 31); /* TE */
+    for (int i = 0; i < 1000000; i++) {
+        if (reg32(0x1C) & (1u << 31)) {
+            g_io.active = 1;
+            return 0;
+        }
+    }
+    return -1;
 }
 
 static int find_edu(uint8_t *bus_out, uint8_t *dev_out, uint8_t *fn_out,
@@ -217,114 +528,13 @@ static void edu_dma(volatile uint32_t *mmio, uint32_t src, uint32_t dst,
     __sync_synchronize();
 }
 
-static int setup_unit(uint64_t base, uint8_t bus, uint8_t dev, uint8_t fn,
-                      uint64_t scratch_phys, uint32_t scratch_bytes)
-{
-    if (!base || base > 0xFFFFFFFFull) {
-        return -1;
-    }
-    g_regs = (volatile uint8_t *)(uintptr_t)base;
-    uint32_t ver = reg32(0);
-    if ((ver & 0xF0u) == 0) {
-        return -1;
-    }
-
-    uint64_t *root = (uint64_t *)hal_pages_alloc(4096);
-    uint64_t *ctx = (uint64_t *)hal_pages_alloc(4096);
-    uint64_t *pml4 = (uint64_t *)hal_pages_alloc(4096);
-    uint64_t *pdpt = (uint64_t *)hal_pages_alloc(4096);
-    uint64_t *pd = (uint64_t *)hal_pages_alloc(4096);
-    uint64_t *pt = (uint64_t *)hal_pages_alloc(4096);
-    if (!root || !ctx || !pml4 || !pdpt || !pd || !pt) {
-        return -1;
-    }
-    finte_memset(root, 0, 4096);
-    finte_memset(ctx, 0, 4096);
-    finte_memset(pml4, 0, 4096);
-    finte_memset(pdpt, 0, 4096);
-    finte_memset(pd, 0, 4096);
-    finte_memset(pt, 0, 4096);
-
-    uint64_t root_phys = (uint64_t)(uintptr_t)root;
-    uint64_t ctx_phys = (uint64_t)(uintptr_t)ctx;
-    uint64_t pml4_phys = (uint64_t)(uintptr_t)pml4;
-    uint64_t pdpt_phys = (uint64_t)(uintptr_t)pdpt;
-    uint64_t pd_phys = (uint64_t)(uintptr_t)pd;
-    uint64_t pt_phys = (uint64_t)(uintptr_t)pt;
-
-    root[bus * 2] = ctx_phys | 1u;
-    uint32_t devfn = ((uint32_t)dev << 3) | fn;
-    /* Legacy context entry: SSPTPTR in the low qword; AW and DID in the
-     * high qword (AW=2 for 48-bit, domain 1). */
-    ctx[devfn * 2] = (pml4_phys & ~0xFFFull) | 1u;
-    ctx[devfn * 2 + 1] = 2u | (1u << 8);
-
-    /* Map only the scratch window the device may touch. Second-level
-     * entries use read/write bits (bit 0/1) like EPT. */
-    for (uint64_t pa = scratch_phys & ~0xFFFull;
-         pa < scratch_phys + scratch_bytes; pa += 4096) {
-        uint32_t i4 = (uint32_t)((pa >> 39) & 0x1FFu);
-        uint32_t i3 = (uint32_t)((pa >> 30) & 0x1FFu);
-        uint32_t i2 = (uint32_t)((pa >> 21) & 0x1FFu);
-        uint32_t i1 = (uint32_t)((pa >> 12) & 0x1FFu);
-        pml4[i4] = pdpt_phys | 3u;
-        pdpt[i3] = pd_phys | 3u;
-        pd[i2] = pt_phys | 3u;
-        pt[i1] = pa | 3u;
-    }
-
-    /* Mask fault interrupts: the deliberate blocked DMA must not raise an
-     * MSI (the test has no interrupt handler). */
-    set32(0x38, 1u << 31);
-    set64(0x20, root_phys);
-    /* Global context-cache invalidation: ICC (63) + CIRG global (61). */
-    set64(0x28, (1ull << 63) | (1ull << 61));
-    for (int i = 0; i < 1000000; i++) {
-        if ((reg64(0x28) & (1ull << 63)) == 0) {
-            break;
-        }
-    }
-    /* Make the root table live (SRTP), then enable translation (TE). */
-    set32(0x18, 1u << 30);
-    for (int i = 0; i < 1000000; i++) {
-        if (reg32(0x1C) & (1u << 30)) {
-            break;
-        }
-    }
-    if ((reg32(0x1C) & (1u << 30)) == 0) {
-        return -1;
-    }
-    set32(0x18, 1u << 31);
-    for (int i = 0; i < 1000000; i++) {
-        if (reg32(0x1C) & (1u << 31)) {
-            return 0;
-        }
-    }
-    return -1;
-}
-
-static void iommu_log(const char *what, uint64_t a, uint64_t b)
-{
-    char buf[128];
-    int n = finte_format(buf, sizeof(buf),
-                         "iommu: %s a=0x%llx b=0x%llx\n", what,
-                         (unsigned long long)a, (unsigned long long)b);
-    hal_console_write(buf, (size_t)n);
-}
-
 int finte_iommu_test(const fboot_info_t *bi)
 {
-    if (!bi || !(bi->flags & FINTE_BOOT_FLAG_ACPI) || !bi->acpi_addr) {
-        iommu_log("no ACPI", bi ? bi->flags : 0, 0);
+    (void)bi;
+    if (iommu_probe() != 0) {
+        iommu_log("no IOMMU", 0, 0);
         return -1;
     }
-    uint8_t *dmar = acpi_dmar(bi->acpi_addr);
-    dmar_unit_t unit;
-    if (!dmar || dmar_drhd(dmar, &unit) != 0) {
-        iommu_log("no DMAR", bi->acpi_addr, dmar ? 1 : 0);
-        return -1;
-    }
-
     uint8_t bus = 0, dev = 0, fn = 0;
     uint64_t bar = 0;
     if (find_edu(&bus, &dev, &fn, &bar) != 0 || bar > 0xFFFFFFFFull) {
@@ -334,7 +544,7 @@ int finte_iommu_test(const fboot_info_t *bi)
     char info[128];
     int in = finte_format(info, sizeof(info),
                           "iommu: DMAR base=0x%llx edu=%02x:%02x.%x\n",
-                          (unsigned long long)unit.base, (unsigned)bus,
+                          (unsigned long long)g_io.base, (unsigned)bus,
                           (unsigned)dev, (unsigned)fn);
     hal_console_write(info, (size_t)in);
 
@@ -355,8 +565,9 @@ int finte_iommu_test(const fboot_info_t *bi)
         return -1;
     }
 
-    if (setup_unit(unit.base, bus, dev, fn, safe_phys, 8192) != 0) {
-        iommu_log("setup failed", unit.base, safe_phys);
+    finte_dma_region_t region = { safe_phys, 8192 };
+    if (finte_iommu_protect(bus, dev, fn, &region, 1) != 0) {
+        iommu_log("protection failed", safe_phys, 0);
         return -1;
     }
 

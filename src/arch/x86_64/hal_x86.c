@@ -144,6 +144,11 @@ static void timestamp_prefix(void)
     console_emit(buf, (size_t)n);
 }
 
+const fboot_info_t *hal_boot_info_get(void)
+{
+    return g_boot;
+}
+
 void hal_boot_info(const fboot_info_t *bi)
 {
     g_boot = bi;

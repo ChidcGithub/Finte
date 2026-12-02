@@ -6,6 +6,7 @@
 #include "finte/hal.h"
 
 void hal_boot_info(const fboot_info_t *bi);
+const fboot_info_t *hal_boot_info_get(void);
 int hal_is_uefi(void);
 void hal_user_bind_stack(void *top);
 void hal_cpu_enable_sse(void);

@@ -68,6 +68,7 @@ make journal-test   # lfc1 journal replay, data redo, incremental reuse
 make ext4-write-test # ext4 writes followed by e2fsck -fn
 make fat-test       # FAT32 writes followed by fsck.fat -n
 make net-test       # userland TCP client over a PCI NIC against a host peer
+make net-iommu-test # same TCP exchange with the PCnet rings behind VT-d
 make recovery-test  # UEFI loader falls back to KERNEL.BAK under OVMF
 make update-test    # RSA-signed A/B slots; corrupt A rolls back to B
 make iommu-test     # VT-d second-level mapping; blocked DMA to kernel memory

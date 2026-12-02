@@ -87,8 +87,8 @@ ARM64_OBJ := $(patsubst %.c,$(BUILD)/arm64/obj/%.o,$(ARM64_SRC)) \
 .PHONY: all host kernel kernel-elf image uefi bootloader initrd test selfcheck \
         bench demo compat qemu qemu-uefi qemu-uefi-test qemu-kernel qemu-test \
         disk-image disk-test qemu-disk-test qemu-uefi-disk-test journal-test \
-        ext4-write-test net-test fat-test recovery-test update-test iommu-test \
-        install-test capacity-test linux-test linux-fixtures \
+        ext4-write-test net-test net-iommu-test fat-test recovery-test \
+        update-test iommu-test install-test capacity-test linux-test linux-fixtures \
         user clean FORCE \
         arm64 arm64-test arm64-uefi-test arm64-disk-test arm64-uefi-disk-test \
         abi-test qemu-arm64 images iso vmware nvme-test xhci-test
@@ -519,6 +519,9 @@ ext4-write-test: host $(BUILD)/disk-test.img
 
 net-test: image
 	QEMU=$(QEMU) bash tools/qemu_net_test.sh
+
+net-iommu-test: $(BUILD)/finte-x86_64.iso
+	QEMU=$(QEMU) python3 tools/net_iommu_test.py
 
 fat-test: host
 	bash tools/fat_write_test.sh
