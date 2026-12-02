@@ -8,6 +8,7 @@
 #include "finte/net.h"
 #include "shell.h"
 #include "input.h"
+#include "iommu.h"
 
 #define LINE_MAX 160
 #define ARG_MAX 16
@@ -1502,6 +1503,12 @@ static void cmd_watchdog(const sh_ctx_t *ctx)
     sh_puts("\n  usage: watchdog | watchdog test | watchdog reset\n");
 }
 
+static void cmd_iommu(const sh_ctx_t *ctx)
+{
+    int rc = finte_iommu_test(ctx->boot);
+    sh_printf("iommu: %s\n", rc == 0 ? "PASS" : "FAIL");
+}
+
 static void cmd_net(const sh_ctx_t *ctx)
 {
     finte_net_command(ctx->argc, ctx->argv);
@@ -1701,6 +1708,7 @@ static const sh_command_t sh_command_table[] = {
     { "help", "this list; -v shows descriptions", cmd_help },
     { "hexdump", "hex and ASCII dump", cmd_hexdump },
     { "hwtest", "physical-hardware validation suite", cmd_hwtest },
+    { "iommu", "VT-d DMA isolation test", cmd_iommu },
     { "linux", "run a static Linux x86_64 ELF from the ramdisk", cmd_linux },
     { "ls", "list ramdisk or mounted files", cmd_ls },
     { "mem", "heap and core counters", cmd_mem },

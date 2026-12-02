@@ -87,6 +87,7 @@ make fat-test       # FAT32 create/append/rename/truncate/unlink + fsck.fat
 make net-test       # userland TCP client over a PCI NIC, host loopback peer
 make recovery-test  # UEFI loader falls back to KERNEL.BAK
 make update-test   # signed A/B slots; corrupt A rolls back to B
+make iommu-test     # VT-d second-level mapping; blocked DMA to kernel memory
 make install-test   # installer dry-run, write and boot-area backup
 make capacity-test  # 10 MiB of files on a 32 MiB lfc1 image
 make linux-test     # static-pie musl hello + execve + pthread in QEMU
@@ -618,6 +619,14 @@ The performance argument is structural: handles are direct indexes, capability c
   validates this. `tools/mkupdate.py` creates signed slot payloads. There is
   still no package channel or boot-success health check, so rollback is
   triggered by signature failure rather than a kernel that hangs after boot.
+- **DMA isolation (x86_64).** The kernel discovers the ACPI DMAR unit and can
+  program a VT-d second-level page table that maps only an explicit DMA
+  window. The `iommu` shell command (also `make iommu-test`) maps two pages for
+  a QEMU `edu` DMA device, checks that translated reads and writes succeed,
+  then checks that a DMA aimed at an unmapped kernel page is blocked and
+  recorded as a translation fault. The PCnet/AHCI/NVMe/xHCI drivers still
+  program physical addresses directly, so normal I/O needs per-device domains
+  before it runs behind the IOMMU.
 - **Physical arm64 validation.** x86_64 `hwtest` passes on real hardware and
   under VMware Workstation UEFI; see
   [hardware-validation.md](docs/hardware-validation.md). Physical arm64 still

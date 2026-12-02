@@ -70,6 +70,7 @@ make fat-test       # FAT32 writes followed by fsck.fat -n
 make net-test       # userland TCP client over a PCI NIC against a host peer
 make recovery-test  # UEFI loader falls back to KERNEL.BAK under OVMF
 make update-test    # RSA-signed A/B slots; corrupt A rolls back to B
+make iommu-test     # VT-d second-level mapping; blocked DMA to kernel memory
 make install-test   # installer dry-run, write and boot-area backup
 make capacity-test  # 10 MiB of files on a 32 MiB lfc1 image
 make linux-test     # bundled static-pie musl hello + execve + pthread

@@ -48,6 +48,8 @@ jobs:
         run: make recovery-test
       - name: Run signed A/B update test
         run: make update-test
+      - name: Run VT-d DMA isolation test
+        run: make iommu-test
       - name: Run installer test
         run: make install-test
       - name: Run lfc1 capacity test

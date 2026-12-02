@@ -68,7 +68,7 @@ KERNEL_SRC := $(CORE_SRC) src/arch/x86_64/kmain.c src/arch/x86_64/hal_x86.c \
               src/arch/x86_64/input.c src/arch/x86_64/scroll.c \
               src/arch/x86_64/blk.c src/arch/x86_64/xhci.c src/arch/x86_64/timer.c src/arch/x86_64/usermode.c \
               src/arch/x86_64/process.c src/arch/x86_64/smp.c src/arch/x86_64/shell.c \
-              src/arch/x86_64/pcnet.c \
+              src/arch/x86_64/pcnet.c src/arch/x86_64/iommu.c \
               $(BUILD)/ap_trampoline_bin.c
 KERNEL_ASM := src/arch/x86_64/context.S src/arch/x86_64/faults.S src/arch/x86_64/entry64.S \
               src/arch/x86_64/usermode.S src/arch/x86_64/timer.S
@@ -87,8 +87,8 @@ ARM64_OBJ := $(patsubst %.c,$(BUILD)/arm64/obj/%.o,$(ARM64_SRC)) \
 .PHONY: all host kernel kernel-elf image uefi bootloader initrd test selfcheck \
         bench demo compat qemu qemu-uefi qemu-uefi-test qemu-kernel qemu-test \
         disk-image disk-test qemu-disk-test qemu-uefi-disk-test journal-test \
-        ext4-write-test net-test fat-test recovery-test update-test install-test \
-        capacity-test linux-test linux-fixtures \
+        ext4-write-test net-test fat-test recovery-test update-test iommu-test \
+        install-test capacity-test linux-test linux-fixtures \
         user clean FORCE \
         arm64 arm64-test arm64-uefi-test arm64-disk-test arm64-uefi-disk-test \
         abi-test qemu-arm64 images iso vmware nvme-test xhci-test
@@ -528,6 +528,9 @@ recovery-test: images
 
 update-test: images
 	bash tools/qemu_update_test.sh
+
+iommu-test: $(BUILD)/finte-x86_64.iso
+	bash tools/qemu_iommu_test.sh
 
 install-test: images
 	bash tools/install_test.sh
