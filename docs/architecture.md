@@ -480,7 +480,11 @@ The disk manager is a thin layer over block devices and filesystems:
   `src/core/fs_internal.h`. NTFS is read-only. lfc1 v4 is writable with a
   superblock commit journal, a data redo record, incremental sync and
   free-space reuse. ext4 is writable for extent volumes with a clean journal;
-  it updates the bitmaps, group descriptors and checksums directly.
+  it updates the bitmaps, group descriptors and checksums directly. FAT32 is
+  writable with 8.3 short names.
+- **Network**: a PCI scan finds the AMD PCnet-PCI NIC; a polled driver feeds
+  Ethernet/ARP/IPv4/ICMP and a TCP client. The `net` shell command drives it,
+  and `make net-test` checks a full TCP exchange against a host peer.
 - **lfc1 writes**: mount loads the whole tree into RAM (512 nodes, 8 MiB data,
   64 KiB directory blobs) and builds a free-space list. Mutations update RAM
   only. `sync` allocates new extents only for dirty files and the directory

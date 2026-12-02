@@ -2,6 +2,18 @@
 
 Short notes only. GitHub releases carry the per-commit changes.
 
+## 2026-12-02 — networking and FAT32
+- Added PCI configuration-space discovery and a polled AMD PCnet-PCI NIC
+  driver. The core stack implements Ethernet, ARP, IPv4, ICMP echo and a TCP
+  client with retransmission and timeouts.
+- Added the `net` shell command (`info`, `config`, `arp`, `ping`, `test`).
+  `make net-test` boots a BIOS image with a QEMU PCnet, resolves the gateway,
+  connects to a host loopback server, sends `finte-hello`, receives
+  `hello-from-host` and checks both logs.
+- Added a writable FAT32 driver: 8.3 short names, both FAT copies, FSInfo,
+  cluster chains, directories, create/write/truncate/unlink and same-directory
+  rename. `make fat-test` validates the image with `fsck.fat -n`.
+
 ## 2026-12-02 — writable ext4
 - ext4 create, write, truncate, unlink, rename and mkdir allocate inodes and
   blocks from the on-disk bitmaps and update group descriptor and superblock

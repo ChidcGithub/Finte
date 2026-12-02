@@ -464,6 +464,11 @@ void hal_idle(uint64_t ns)
     }
 }
 
+void hal_yield(void)
+{
+    __asm__ volatile("wfi");
+}
+
 static void psci_call(uint64_t function)
 {
     register uint64_t x0 __asm__("x0") = function;

@@ -1,9 +1,9 @@
 # Disk manager
 
 Finte has a small disk manager. It enumerates block devices, parses MBR and GPT
-partition tables, mounts NTFS, ext4 and the native **lfc1** format, and routes
-absolute shell paths to mounted filesystems. lfc1 is writable; NTFS and ext4 are
-read-only.
+partition tables, mounts FAT32, NTFS, ext4 and the native **lfc1** format, and
+routes absolute shell paths to mounted filesystems. lfc1, ext4 and FAT32 are
+writable; NTFS is read-only.
 
 The design goal is not to replace Linux's block layer. It is to make the
 filesystems that carry real data usable from a from-scratch kernel, safely and
@@ -145,6 +145,21 @@ Unsupported: compressed or encrypted files, alternate data streams, attribute
 lists that move attributes to extension records, journal replay, and NTFS
 transactions. Encountering one of those returns a clean error rather than
 guessing. Non-ASCII names are displayed as `?`; ASCII names round-trip.
+
+## FAT32 (writable)
+
+- 512-byte sectors, the FAT32 BPB, both FAT copies, FSInfo and its backup;
+- cluster-chain allocation and freeing, directory growth by appending a
+  cluster to the parent chain;
+- `create`, `write`, `truncate`, `unlink`, same-directory `rename` and
+  `mkdir` with `.` and `..` entries;
+- 8.3 short names; existing long-name entries are skipped on read and removal
+  but new files are given unique 8.3 names.
+
+The driver accepts FAT32 volumes only (not FAT12/16 or exFAT), uses the first
+FAT for reads and writes every FAT copy, and records free/next clusters in
+FSInfo. `make fat-test` creates a 256 MiB image, exercises every operation and
+runs `fsck.fat -n`.
 
 ## ext4 (writable)
 
@@ -374,6 +389,8 @@ make arm64-disk-test       # arm64 virtio-mmio legacy + modern, three filesystem
 make arm64-uefi-disk-test  # arm64 UEFI ISO + virtio-mmio test disk
 make journal-test          # lfc1 commit replay, data redo, torn records, reuse
 make ext4-write-test       # ext4 writes followed by e2fsck -fn
+make fat-test              # FAT32 writes followed by fsck.fat -n
+make net-test              # PCI NIC, ARP and TCP against a host peer
 ```
 
 Writable lfc1 is exercised by the shell tests: create, write, mkdir, cp, sync,
@@ -393,7 +410,7 @@ partitions and deterministic file contents. A GPT image can be made with
 
 ## Limits and next steps
 
-- **lfc1** and **ext4** are writable; **NTFS** is read-only.
+- **lfc1**, **ext4** and **FAT32** are writable; **NTFS** is read-only.
 - lfc1 has a two-slot superblock journal and a one-extent data redo record,
   but no permissions, timestamps, hard links or symlinks. Sync is atomic at the
   superblock; an interrupted sync leaves the previous tree unless a complete
@@ -413,7 +430,9 @@ partitions and deterministic file contents. A GPT image can be made with
   concurrent writer protocol.
 - NTFS attribute lists and ext4 journal replay/transactions are not
   implemented. ext4 writes are capped at 4 MiB, use at most four inline
-  extents, and refuse indexed directories and extent trees.
+  extents, and refuse indexed directories and extent trees. FAT32 writes
+  support 8.3 names and same-directory renames; long-name creation, exFAT and
+  FAT12/16 are not implemented.
 
 Adding a new read-only filesystem means implementing `fdfs_ops_t` from
 `src/core/fs_internal.h`, adding it to the probe list in `src/core/disk.c`, and adding a

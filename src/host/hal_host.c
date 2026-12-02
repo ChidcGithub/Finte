@@ -14,6 +14,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #else
+#include <sched.h>
 #include <ucontext.h>
 #include <unistd.h>
 #endif
@@ -217,6 +218,15 @@ uint64_t hal_now_ns(void)
 {
     return (uint64_t)((long double)hal_cycles() * 1000000000.0L /
                       (long double)hal_cycles_per_sec());
+}
+
+void hal_yield(void)
+{
+#if defined(_WIN32)
+    Sleep(0);
+#else
+    sched_yield();
+#endif
 }
 
 void hal_idle(uint64_t ns)

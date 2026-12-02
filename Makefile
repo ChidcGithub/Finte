@@ -55,7 +55,8 @@ CORE_SRC := src/core/util.c src/core/object.c src/core/cap.c src/core/arena.c sr
             src/core/demo.c src/core/guest_linux.c src/core/selftest.c src/core/initrd.c \
             src/core/disk.c src/core/lfc1.c src/core/ext4.c src/core/ntfs.c src/core/file.c \
             src/core/lock.c src/core/cas.c src/core/ansi.c src/core/watchdog.c \
-            src/core/bootinfo.c src/core/pmm.c src/core/process.c src/core/service.c
+            src/core/bootinfo.c src/core/pmm.c src/core/process.c src/core/service.c \
+            src/core/net.c src/core/fat.c
 HOST_SRC := $(CORE_SRC) src/host/hal_host.c src/host/blk_host.c src/host/process_host.c \
             src/host/main.c src/host/bench.c src/tests/test_main.c
 
@@ -65,6 +66,7 @@ KERNEL_SRC := $(CORE_SRC) src/arch/x86_64/kmain.c src/arch/x86_64/hal_x86.c \
               src/arch/x86_64/input.c src/arch/x86_64/scroll.c \
               src/arch/x86_64/blk.c src/arch/x86_64/xhci.c src/arch/x86_64/timer.c src/arch/x86_64/usermode.c \
               src/arch/x86_64/process.c src/arch/x86_64/smp.c src/arch/x86_64/shell.c \
+              src/arch/x86_64/pcnet.c \
               $(BUILD)/ap_trampoline_bin.c
 KERNEL_ASM := src/arch/x86_64/context.S src/arch/x86_64/faults.S src/arch/x86_64/entry64.S \
               src/arch/x86_64/usermode.S src/arch/x86_64/timer.S
@@ -83,7 +85,7 @@ ARM64_OBJ := $(patsubst %.c,$(BUILD)/arm64/obj/%.o,$(ARM64_SRC)) \
 .PHONY: all host kernel kernel-elf image uefi bootloader initrd test selfcheck \
         bench demo compat qemu qemu-uefi qemu-uefi-test qemu-kernel qemu-test \
         disk-image disk-test qemu-disk-test qemu-uefi-disk-test journal-test \
-        ext4-write-test \
+        ext4-write-test net-test fat-test \
         user clean FORCE \
         arm64 arm64-test arm64-uefi-test arm64-disk-test arm64-uefi-disk-test \
         abi-test qemu-arm64 images iso vmware nvme-test xhci-test
@@ -405,6 +407,12 @@ journal-test: host
 
 ext4-write-test: host $(BUILD)/disk-test.img
 	bash tools/ext4_write_test.sh
+
+net-test: image
+	QEMU=$(QEMU) bash tools/qemu_net_test.sh
+
+fat-test: host
+	bash tools/fat_write_test.sh
 
 qemu-disk-test: image $(BUILD)/disk-test.img
 	bash tools/qemu_disk_test.sh bios

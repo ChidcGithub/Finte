@@ -77,6 +77,7 @@ uint64_t hal_cycles(void);
 uint64_t hal_cycles_per_sec(void);
 uint64_t hal_now_ns(void);
 void hal_idle(uint64_t ns);
+void hal_yield(void);
 void hal_exit(int code) __attribute__((noreturn));
 void hal_panic(const char *msg) __attribute__((noreturn));
 

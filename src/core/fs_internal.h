@@ -47,6 +47,7 @@ int fdfs_mount_as(fdfs_t *fs, const char *name);
 extern const fdfs_ops_t fdfs_lfc1;
 extern const fdfs_ops_t fdfs_ext4;
 extern const fdfs_ops_t fdfs_ntfs;
+extern const fdfs_ops_t fdfs_fat32;
 
 /* Shared path helpers. */
 int fdfs_split_next(const char **path, char *name, size_t name_size);

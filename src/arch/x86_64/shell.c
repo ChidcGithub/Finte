@@ -5,6 +5,7 @@
 #include "finte/guest.h"
 #include "finte/initrd.h"
 #include "finte/selftest.h"
+#include "finte/net.h"
 #include "shell.h"
 #include "input.h"
 
@@ -1485,6 +1486,11 @@ static void cmd_watchdog(const sh_ctx_t *ctx)
     sh_puts("\n  usage: watchdog | watchdog test | watchdog reset\n");
 }
 
+static void cmd_net(const sh_ctx_t *ctx)
+{
+    finte_net_command(ctx->argc, ctx->argv);
+}
+
 static void cmd_mem(const sh_ctx_t *ctx)
 {
     (void)ctx;
@@ -1655,6 +1661,7 @@ static const sh_command_t sh_command_table[] = {
     { "mem", "heap and core counters", cmd_mem },
     { "mkdir", "create a directory", cmd_mkdir },
     { "motd", "print the message of the day", cmd_motd },
+    { "net", "network info, ARP, ping and TCP test", cmd_net },
     { "mount", "mount <dev> <dir> [fs]  or list mounts", cmd_mount },
     { "mv", "rename a file on one filesystem", cmd_mv },
     { "parts", "list partitions", cmd_parts },

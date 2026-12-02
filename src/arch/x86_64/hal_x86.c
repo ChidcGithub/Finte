@@ -548,6 +548,11 @@ void hal_idle(uint64_t ns)
     }
 }
 
+void hal_yield(void)
+{
+    __asm__ volatile("sti; hlt");
+}
+
 void hal_exit(int code)
 {
     (void)code;

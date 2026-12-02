@@ -73,6 +73,7 @@ static const fdfs_ops_t *const g_fs[] = {
     &fdfs_lfc1,
     &fdfs_ext4,
     &fdfs_ntfs,
+    &fdfs_fat32,
 };
 
 static uint16_t rd16(const uint8_t *p)
