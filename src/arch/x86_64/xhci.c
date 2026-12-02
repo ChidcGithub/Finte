@@ -6,10 +6,12 @@
 #include "xhci.h"
 #include "input.h"
 #include "hal_x86.h"
+#include "iommu.h"
 
 #define XHCI_MAX_CTRL 2
 #define XHCI_MAX_DEV 8
 #define XHCI_RING_TRBS 256
+#define XHCI_PAGE 4096u
 
 #define XHCI_CMD_ENABLE_SLOT 0x09
 #define XHCI_CMD_ADDRESS_DEV 0x0B
@@ -69,7 +71,7 @@ typedef struct xhci_dev {
     xtrb_t *hid_ring;
     uint32_t hid_tail;
     uint16_t hid_cycle;
-    uint8_t hid_buf[8] __attribute__((aligned(64)));
+    uint8_t *hid_buf;
     uint8_t hid_prev[6];
     uint16_t keyq[32];
     uint8_t key_head;
@@ -94,10 +96,44 @@ typedef struct xhci_dev {
 
 static xhci_ctrl_t g_ctrl[XHCI_MAX_CTRL];
 static xhci_dev_t g_dev[XHCI_MAX_DEV];
-static uint8_t g_desc[4096] __attribute__((aligned(64)));
+static uint8_t *g_desc;
 static int g_xhci_ready;
 static int xhci_alloc_dev_index;
 static volatile int g_xhci_io_lock;
+
+/* All xHCI-accessible memory (rings, contexts, scratchpad, data buffers)
+ * comes from this block. The IOMMU domain maps the block once; no kernel
+ * page is reachable from the controller. */
+#define XHCI_DMA_BYTES (2u * 1024u * 1024u)
+static uint8_t *g_xhci_dma;
+static uint32_t g_xhci_dma_used;
+
+static void *xhci_dma_alloc(size_t bytes)
+{
+    if (!g_xhci_dma) {
+        return NULL;
+    }
+    size_t aligned = (bytes + 63u) & ~(size_t)63u;
+    if (g_xhci_dma_used + aligned > XHCI_DMA_BYTES) {
+        return NULL;
+    }
+    void *p = g_xhci_dma + g_xhci_dma_used;
+    g_xhci_dma_used += (uint32_t)aligned;
+    finte_memset(p, 0, aligned);
+    return p;
+}
+
+static int xhci_dma_ready(void)
+{
+    if (!g_xhci_dma) {
+        g_xhci_dma = (uint8_t *)hal_pages_alloc(XHCI_DMA_BYTES);
+        if (!g_xhci_dma) {
+            return -1;
+        }
+        g_xhci_dma_used = 0;
+    }
+    return 0;
+}
 
 static inline uint32_t rd32(volatile uint32_t *p, uint32_t off)
 {
@@ -512,10 +548,10 @@ static int storage_init(xhci_dev_t *d, uint8_t in_ep, uint16_t in_mps,
     d->bulk_out = (uint8_t)(out_ep << 1);
     d->bulk_in_mps = in_mps;
     d->bulk_out_mps = out_mps;
-    d->bulk_in_ring = (xtrb_t *)hal_pages_alloc(4096);
-    d->bulk_out_ring = (xtrb_t *)hal_pages_alloc(4096);
-    d->bot = (uint8_t *)hal_pages_alloc(4096);
-    d->io_buf = (uint8_t *)hal_pages_alloc(4096);
+    d->bulk_in_ring = (xtrb_t *)xhci_dma_alloc(4096);
+    d->bulk_out_ring = (xtrb_t *)xhci_dma_alloc(4096);
+    d->bot = (uint8_t *)xhci_dma_alloc(4096);
+    d->io_buf = (uint8_t *)xhci_dma_alloc(4096);
     if (!d->bulk_in_ring || !d->bulk_out_ring || !d->bot || !d->io_buf) {
         return -1;
     }
@@ -770,13 +806,17 @@ static void dev_enumerate(xhci_ctrl_t *c, uint8_t slot, uint8_t port,
     d->port = port;
     d->speed = speed;
     d->ep0_mps = speed == 4 ? 512 : (speed == 3 ? 64 : 8);
-    d->dev_ctx = (uint8_t *)hal_pages_alloc(4096);
+    d->dev_ctx = (uint8_t *)xhci_dma_alloc(4096);
     if (!d->dev_ctx) {
         return;
     }
     finte_memset(d->dev_ctx, 0, 4096);
+    d->hid_buf = (uint8_t *)xhci_dma_alloc(64);
+    if (!d->hid_buf) {
+        return;
+    }
     c->dcbaa[slot] = (uint64_t)(uintptr_t)d->dev_ctx;
-    d->ep0 = (xtrb_t *)hal_pages_alloc(4096);
+    d->ep0 = (xtrb_t *)xhci_dma_alloc(4096);
     if (!d->ep0) {
         return;
     }
@@ -786,7 +826,7 @@ static void dev_enumerate(xhci_ctrl_t *c, uint8_t slot, uint8_t port,
     if (dev_address(c, d) != 0) {
         return;
     }
-    finte_memset(g_desc, 0, sizeof(g_desc));
+    finte_memset(g_desc, 0, XHCI_PAGE);
     if (control_xfer(d, 0x80, 6, 0x0100, 0, g_desc, 8, 1) != 0) {
         return;
     }
@@ -797,12 +837,12 @@ static void dev_enumerate(xhci_ctrl_t *c, uint8_t slot, uint8_t port,
     if (mps && mps != d->ep0_mps) {
         d->ep0_mps = mps;
     }
-    finte_memset(g_desc, 0, sizeof(g_desc));
+    finte_memset(g_desc, 0, XHCI_PAGE);
     if (control_xfer(d, 0x80, 6, 0x0200, 0, g_desc, 255, 1) != 0) {
         return;
     }
     uint16_t total = rd16p(g_desc + 2);
-    if (total < 9 || total > sizeof(g_desc)) {
+    if (total < 9 || total > XHCI_PAGE) {
         return;
     }
     uint8_t cfg = g_desc[5];
@@ -855,7 +895,7 @@ static void dev_enumerate(xhci_ctrl_t *c, uint8_t slot, uint8_t port,
 
     if (hid_ep > 0) {
         uint8_t ep_id = (uint8_t)((hid_ep << 1) | 1);
-        d->hid_ring = (xtrb_t *)hal_pages_alloc(4096);
+        d->hid_ring = (xtrb_t *)xhci_dma_alloc(4096);
         if (!d->hid_ring) {
             return;
         }
@@ -880,7 +920,8 @@ static void dev_enumerate(xhci_ctrl_t *c, uint8_t slot, uint8_t port,
     xhci_alloc_dev_index++;
 }
 
-static int ctrl_start(xhci_ctrl_t *c, volatile uint32_t *mmio)
+static int ctrl_start(xhci_ctrl_t *c, volatile uint32_t *mmio, uint8_t bus,
+                      uint8_t dev, uint8_t fn)
 {
     finte_memset(c, 0, sizeof(*c));
     c->mmio = mmio;
@@ -909,11 +950,35 @@ static int ctrl_start(xhci_ctrl_t *c, volatile uint32_t *mmio)
         return -1;
     }
 
-    c->cmd = (xtrb_t *)hal_pages_alloc(4096);
-    c->evt = (xtrb_t *)hal_pages_alloc(4096);
-    c->dcbaa = (uint64_t *)hal_pages_alloc(4096);
-    c->input = (uint8_t *)hal_pages_alloc(4096);
-    uint8_t *erst = (uint8_t *)hal_pages_alloc(4096);
+    if (xhci_dma_ready() != 0) {
+        return -1;
+    }
+    if (!g_desc) {
+        g_desc = (uint8_t *)xhci_dma_alloc(4096);
+        if (!g_desc) {
+            return -1;
+        }
+    }
+    finte_dma_region_t region = {
+        (uint64_t)(uintptr_t)g_xhci_dma, XHCI_DMA_BYTES
+    };
+    int iommu = finte_iommu_protect(bus, dev, fn, &region, 1);
+    if (iommu < 0) {
+        /* Never let the controller fetch memory if its domain failed. */
+        return -1;
+    }
+    if (iommu == 0) {
+        char msg[64];
+        int n = finte_format(msg, sizeof(msg),
+                             "xhci: VT-d domain active\n");
+        hal_console_write(msg, (size_t)n);
+    }
+
+    c->cmd = (xtrb_t *)xhci_dma_alloc(4096);
+    c->evt = (xtrb_t *)xhci_dma_alloc(4096);
+    c->dcbaa = (uint64_t *)xhci_dma_alloc(4096);
+    c->input = (uint8_t *)xhci_dma_alloc(4096);
+    uint8_t *erst = (uint8_t *)xhci_dma_alloc(4096);
     if (!c->cmd || !c->evt || !c->dcbaa || !c->input || !erst) {
         return -1;
     }
@@ -931,12 +996,12 @@ static int ctrl_start(xhci_ctrl_t *c, volatile uint32_t *mmio)
     uint32_t scratch = ((hcs2 >> 21) & 0x1Fu) |
                        (((hcs2 >> 27) & 0x1Fu) << 5);
     if (scratch) {
-        uint64_t *arr = (uint64_t *)hal_pages_alloc(4096);
+        uint64_t *arr = (uint64_t *)xhci_dma_alloc(4096);
         if (!arr) {
             return -1;
         }
         for (uint32_t i = 0; i < scratch && i < 64; i++) {
-            void *page = hal_pages_alloc(4096);
+            void *page = xhci_dma_alloc(4096);
             if (!page) {
                 return -1;
             }
@@ -1010,7 +1075,9 @@ static void xhci_scan(void)
                 pci_wr16((uint8_t)bus, (uint8_t)dev, (uint8_t)fn, 0x04,
                          (uint16_t)(cmd | 0x6u));
                 if (ctrl_start(&g_ctrl[ctrl_count],
-                               (volatile uint32_t *)(uintptr_t)bar) != 0) {
+                               (volatile uint32_t *)(uintptr_t)bar,
+                               (uint8_t)bus, (uint8_t)dev,
+                               (uint8_t)fn) != 0) {
                     continue;
                 }
                 ctrl_count++;

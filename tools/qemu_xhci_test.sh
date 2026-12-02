@@ -4,6 +4,12 @@
 set -u
 cd "$(dirname "$0")/.." || exit 1
 mkdir -p build
+IOMMU=${XHCI_IOMMU:-0}
+IOMMU_ARG=""
+if [ "$IOMMU" = "1" ]; then
+    IOMMU_ARG="-device intel-iommu,caching-mode=on"
+fi
+
 LOG=build/xhci-hid.log
 PORT=$(( (RANDOM % 1000) + 47000 ))
 FIFO=${TMPDIR:-/tmp}/finte-xhci-$$.in
@@ -12,7 +18,7 @@ mkfifo "$FIFO"
 
 VARS=build/OVMF_VARS_XHCI.fd
 cp /usr/share/OVMF/OVMF_VARS_4M.fd "$VARS"
-qemu-system-x86_64 -m 512M -smp 4 -machine q35 -accel tcg \
+qemu-system-x86_64 -m 512M -smp 4 -machine q35 $IOMMU_ARG -accel tcg \
     -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
     -drive if=pflash,format=raw,file="$VARS" \
     -cdrom build/finte-x86_64.iso \
@@ -60,13 +66,27 @@ kill "$qpid" 2>/dev/null || true
 wait "$qpid" 2>/dev/null || true
 rm -f "$FIFO" "$VARS"
 
-if grep -q "Finte 0.0.2.*x86_64" "$LOG" &&
-   grep -q "hd0  64.0 MiB" "$LOG" &&
-   grep -q "mounted hd0p1 on /mnt type=lfc1" "$LOG" &&
-   grep -q "hello from lfc1" "$LOG" &&
-   grep -q "usb write OK" "$LOG"; then
-    echo "xHCI HID/storage test: OK"
-    grep -E "Finte 0.0.2|hd0|mounted|hello from|usb write|fstype=" "$LOG" | tail -10
+ok=1
+for pat in 'Finte 0.0.2.*x86_64' 'hd0  64.0 MiB' \
+           'mounted hd0p1 on /mnt type=lfc1' 'hello from lfc1' \
+           'usb write OK'; do
+    if ! grep -q "$pat" "$LOG"; then
+        echo "missing: $pat"
+        ok=0
+    fi
+done
+if [ "$IOMMU" = "1" ] && ! grep -q 'xhci: VT-d domain active' "$LOG"; then
+    echo "missing: xhci: VT-d domain active"
+    ok=0
+fi
+
+if [ "$ok" -eq 1 ]; then
+    if [ "$IOMMU" = "1" ]; then
+        echo "xHCI HID/storage + VT-d test: OK"
+    else
+        echo "xHCI HID/storage test: OK"
+    fi
+    grep -E "Finte 0.0.2|hd0|mounted|hello from|usb write|fstype=|xhci: VT-d" "$LOG" | tail -10
     exit 0
 fi
 echo "xHCI HID/storage test: FAILED"

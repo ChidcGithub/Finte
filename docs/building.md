@@ -78,6 +78,7 @@ make capacity-test  # 10 MiB of files on a 32 MiB lfc1 image
 make linux-test     # bundled static-pie musl hello + execve + pthread
 make linux-fixtures # rebuild those fixtures with musl-gcc (optional)
 make xhci-test      # x86_64 UEFI xHCI USB keyboard + USB storage
+make xhci-iommu-test # same USB HID/storage test with xHCI behind VT-d
 make arm64-test     # arm64 4-CPU MMU/GIC/timer/SMP + EL0 user/procs/ABI
 make arm64-uefi-test # same arm64 checks under AAVMF
 make arm64-disk-test # arm64 virtio-mmio lfc1/ext4/NTFS (legacy + modern)

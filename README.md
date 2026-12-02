@@ -104,6 +104,7 @@ make abi-test       # x86_64 process ABI (fd/mmap/filemmap/cow-fork/waitpid/exec
 make nvme-test      # x86_64 UEFI + polled NVMe + lfc1 mount/read/write
 make nvme-iommu-test # same NVMe read/write with the queues behind VT-d
 make xhci-test      # x86_64 UEFI + USB HID keyboard + USB storage
+make xhci-iommu-test # same USB HID/storage test with xHCI behind VT-d
 make arm64-test     # 4-CPU MMU/timer/SMP + EL0 user/procs/ABI + 147 core checks
 make arm64-uefi-test # same platform checks through AAVMF
 make arm64-disk-test # arm64 virtio-mmio lfc1/ext4/NTFS (legacy + modern)
@@ -564,7 +565,8 @@ The performance argument is structural: handles are direct indexes, capability c
   writes a file (`make nvme-test`); `make nvme-iommu-test` repeats it with the
   admin/IO queues and bounce page behind a VT-d domain.
 - x86_64 xHCI: USB boot keyboard types a shell command and USB BOT storage
-  mounts/reads/writes lfc1 (`make xhci-test`).
+  mounts/reads/writes lfc1 (`make xhci-test`); `make xhci-iommu-test` repeats
+  it with the controller rings, contexts and buffers behind a VT-d domain.
 - VMware Workstation UEFI and physical x86_64 hardware: `hwtest` passes
   (147 core checks, four-process demo and `init.elf`).
 
@@ -637,8 +639,10 @@ The performance argument is structural: handles are direct indexes, capability c
   and writes and reads a file through the translated AHCI path. NVMe maps both
   queue pairs, its ID buffer and bounce page before setting CC.EN;
   `make nvme-iommu-test` mounts lfc1 and writes and reads a file through the
-  translated path. xHCI still programs physical addresses directly and is not
-  isolated yet.
+  translated path. xHCI keeps its command/event rings, device and input
+  contexts, scratchpad, endpoint rings, HID buffer and storage buffers in one
+  mapped block before starting the controller; `make xhci-iommu-test` types
+  `uname` on a USB keyboard and mounts and writes USB storage with VT-d on.
 - **Physical arm64 validation.** x86_64 `hwtest` passes on real hardware and
   under VMware Workstation UEFI; see
   [hardware-validation.md](docs/hardware-validation.md). Physical arm64 still

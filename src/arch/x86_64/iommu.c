@@ -21,7 +21,7 @@
 #define EDU_VENDOR 0x1234u
 #define EDU_DEVICE 0x11e8u
 
-#define IOMMU_MAX_DOMAINS 4
+#define IOMMU_MAX_DOMAINS 8
 #define IOMMU_MAX_PTS 8
 
 typedef struct dmar_unit {
