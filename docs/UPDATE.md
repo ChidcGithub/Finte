@@ -2,6 +2,20 @@
 
 Short notes only. GitHub releases carry the per-commit changes.
 
+## 2026-12-02 — incremental lfc1
+- lfc1 v4 builds a sorted free-space list at mount. Sync allocates new extents
+  only for dirty files and the directory blobs above them, so untouched files
+  keep their extents and write amplification drops from the whole tree to the
+  changed set.
+- Old extents are released after the superblock commit and reused by later
+  syncs. A rewrite needs a free run for the new extent plus room for the old
+  copy until the commit; allocation failure leaves the previous tree intact.
+- Removed the whole-tree compaction fallback and the append cursor. `next_free`
+  is now the live high-water mark, `free_sectors` is the actual free count, and
+  `lfc1ck.py` validates both.
+- `make journal-test` now rewrites a 1 MiB file twelve times with constant free
+  space, then checks that twenty small writes do not move the untouched file.
+
 ## 2026-12-02 — lfc1 data journal and online compaction
 - lfc1 v3 writes every extent through a checksummed data redo record: journal,
   flush, checkpoint, flush. Mount replays a record that is ahead of the

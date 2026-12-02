@@ -1,5 +1,5 @@
 #!/bin/bash
-# lfc1 v3 tests: redo replay of a lost data extent and online compaction.
+# lfc1 v4 tests: redo replay of a lost extent and incremental space reuse.
 set -u
 cd "$(dirname "$0")/.." || exit 1
 mkdir -p build
@@ -41,9 +41,7 @@ with open(out, "wb") as f:
     f.write(disk)
 PY
 
-# 1 MiB of deterministic data, rewritten repeatedly. The volume is 8 MiB and
-# each generation appends a copy, so the loop only finishes if compaction
-# reclaims the dead generations.
+# 1 MiB of deterministic data, rewritten repeatedly.
 python3 - "$LOCAL" <<'PY'
 import sys
 with open(sys.argv[1], "wb") as f:
@@ -119,19 +117,44 @@ if [ "$out" -ne 1048576 ]; then
 fi
 echo "torn data record: ignored"
 
-# Rewrite the 1 MiB file many times. Sixteen MiB into an 8 MiB volume needs
-# compaction to keep going.
+# Emit "free_sectors start_of_big" from a disk image.
+big_stat() {
+    python3 - "$1" <<'PY'
+import struct, sys
+img = open(sys.argv[1], "rb").read()
+p = 2048 * 512
+sb = img[p:p + 512]
+free = struct.unpack_from("<I", sb, 92)[0]
+root, size = struct.unpack_from("<II", sb, 16)
+blob = img[p + root * 512:p + root * 512 + size]
+count = struct.unpack_from("<I", blob, 4)[0]
+names = struct.unpack_from("<I", blob, 8)[0]
+start = 0
+for i in range(count):
+    e = 16 + i * 16
+    if blob[names + struct.unpack_from("<I", blob, e)[0]:
+             names + struct.unpack_from("<I", blob, e)[0] + blob[e + 13]] == b"big.bin":
+        start = struct.unpack_from("<I", blob, e + 4)[0]
+print(free, start)
+PY
+}
+
 cp "$DISK" build/lfc1-gc.img
-prev=0
-compacted=0
+read -r free0 big0 <<<"$(big_stat build/lfc1-gc.img)"
+if [ "$free0" -le 0 ]; then
+    echo "no free space after the initial write"
+    exit 1
+fi
+
+# Rewrite the 1 MiB file. The previous extent is freed after each commit, so
+# free space must return to its starting value instead of shrinking.
 for i in $(seq 1 12); do
     python3 - "$LOCAL" "$i" <<'PY'
 import sys
 path, seed = sys.argv[1], int(sys.argv[2])
 data = bytes(((i + seed * 17) & 0xFF) for i in range(256)) * 4096
-data = data[:1024 * 1024]
 with open(path, "wb") as f:
-    f.write(data)
+    f.write(data[:1024 * 1024])
 PY
     if ! "$FINTE" disk build/lfc1-gc.img put "$PART" "$LOCAL" big.bin \
             >build/lfc1-gc.out 2>&1; then
@@ -145,27 +168,33 @@ PY
         echo "rewrite $i read back different data"
         exit 1
     fi
-    read -r nf gen <<<"$(python3 - build/lfc1-gc.img <<'PY'
-import struct, sys
-img = open(sys.argv[1], "rb").read()
-p = 2048 * 512
-sb = img[p:p + 512]
-print(struct.unpack_from("<I", sb, 84)[0],
-      struct.unpack_from("<I", sb, 88)[0])
-PY
-)"
-    if [ "$nf" -lt "$prev" ]; then
-        compacted=1
+    read -r free big <<<"$(big_stat build/lfc1-gc.img)"
+    if [ "$free" -lt $((free0 - 32)) ] || [ "$free" -gt $((free0 + 32)) ]; then
+        echo "rewrite $i changed free space from $free0 to $free"
+        exit 1
     fi
-    prev=$nf
 done
-if [ "$compacted" -ne 1 ]; then
-    echo "compaction never moved the append cursor"
+echo "large rewrite reuse: OK"
+
+# A small file rewrite must not move the untouched 1 MiB file.
+read -r free1 big1 <<<"$(big_stat build/lfc1-gc.img)"
+for i in $(seq 1 20); do
+    printf 'small-%s' "$i" >"$LOCAL"
+    "$FINTE" disk build/lfc1-gc.img put "$PART" "$LOCAL" small.txt \
+        >/dev/null || exit 1
+done
+read -r free2 big2 <<<"$(big_stat build/lfc1-gc.img)"
+if [ "$big1" -ne "$big2" ]; then
+    echo "small writes moved the large file: $big1 -> $big2"
     exit 1
 fi
-echo "online compaction: OK"
+if [ "$free2" -lt $((free1 - 16)) ] || [ "$free2" -gt "$free1" ]; then
+    echo "small writes consumed free space: $free1 -> $free2"
+    exit 1
+fi
+echo "incremental rewrite: OK"
 
-python3 - build/lfc1-gc.img "$SIZE" <<'PY'
+python3 - build/lfc1-gc.img <<'PY'
 import struct, sys
 img = open(sys.argv[1], "rb").read()
 p = 2048 * 512
@@ -174,9 +203,9 @@ start = struct.unpack_from("<I", sb, 24)[0]
 jstart = struct.unpack_from("<I", sb, 96)[0]
 next_free = struct.unpack_from("<I", sb, 84)[0]
 if next_free < start or next_free >= jstart:
-    print(f"append cursor outside the data area: {next_free}")
+    print(f"high-water sector outside the data area: {next_free}")
     raise SystemExit(1)
-print(f"append cursor {next_free} < journal start {jstart}")
+print(f"high-water {next_free} < journal start {jstart}")
 PY
 python3 - build/lfc1-gc.img <<'PY'
 import struct, sys
@@ -187,4 +216,4 @@ with open("build/lfc1-gc-part.img", "wb") as f:
 PY
 python3 tools/lfc1ck.py build/lfc1-gc-part.img >/dev/null || exit 1
 
-echo "lfc1 data journal and gc test: OK"
+echo "lfc1 data journal and incremental test: OK"

@@ -19,7 +19,7 @@ import sys
 
 MAGIC = 0x3143464C          # "LFC1" little-endian
 DIR_MAGIC = 0x3144524C      # "LDR1"
-VERSION = 3
+VERSION = 4
 BLOCK = 4096
 SECTOR = 512
 NAME_MAX = 255

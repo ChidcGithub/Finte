@@ -24,7 +24,7 @@ Finte is a from-scratch x86_64/arm64 system core and a small CLI OS. It has its 
 - **Own boot path**, no GRUB: 512-byte MBR boot sector + CHS stage2 for BIOS, PE32+ UEFI loaders for x86_64 and arm64, and FAT ESPs. `make images` produces x86_64 BIOS/UEFI hybrid media and arm64 UEFI ISO/IMG media.
 - **Boots in QEMU** under SeaBIOS and OVMF, and runs a **CLI shell** with VGA text (BIOS) or a GOP framebuffer (UEFI).
 - **Startup POST** checks boot protocol, boot info, CPU mode, GDT/IDT, kernel mapping, TSC and heap, then runs **147 core checks** before the shell starts.
-- **Disk manager** with MBR/GPT partitions, ATA PIO (BIOS), AHCI (UEFI; firmware Block I/O only if `fw_services`), writable **lfc1 v3** with a data redo record and online compaction, and read-only **NTFS**/**ext4**. An 8-entry read cache, superblock-last sync, host `lfc1ck.py` validation/compaction, and capability-backed file handles.
+- **Disk manager** with MBR/GPT partitions, ATA PIO (BIOS), AHCI (UEFI; firmware Block I/O only if `fw_services`), writable **lfc1 v4** with a data redo record and incremental sync, and read-only **NTFS**/**ext4**. An 8-entry read cache, superblock-last sync, host `lfc1ck.py` validation/compaction, and capability-backed file handles.
 - **Shell** with `cd`/`pwd`, `write`, `mkdir`, `rm`, `touch`, `cp`, `mv`, `head`, `tail`, `hexdump`, `tree`, `df`, `sync`, history, arrows, home/end/delete and tab completion, in addition to the diagnostic commands.
 - **Timer preemption**: PIT at 100 Hz on the x86 BSP, calibrated LAPIC timers on x86 APs, and the AArch64 generic timer through GICv2 PPI 30. Flows run with interrupts enabled; the scheduler and verb dispatcher run with them off. The `preempt` command proves two non-yielding flows make progress.
 - **Flow/Thread split**: each Flow now owns an internal `fthread_t` with its own context, stack, CPU affinity, scheduling state and runtime accounting; Fuel, capabilities and task state stay on the Flow. User-visible Thread creation and Parallel Flows are future work.
@@ -469,8 +469,8 @@ The performance argument is structural: handles are direct indexes, capability c
   transports, polled). Firmware
   Block I/O remains only for a producer that keeps `fw_services`; current
   loaders exit boot services, with MBR/GPT
-  parsing, an 8-entry read cache, a journaled lfc1 v3 writer with online
-  compaction, host-side
+  parsing, an 8-entry read cache, a journaled lfc1 v4 writer with incremental
+  sync and free-space reuse, host-side
   `lfc1ck.py` validation/compaction, and capability-backed file handles.
 - Node table with generation-checked handles and refcounts.
 - Capability install/drop/dup/grant and cap transfer in messages.
@@ -525,11 +525,12 @@ The performance argument is structural: handles are direct indexes, capability c
   static default affinity, verbs take one global core lock, and work stealing
   is currently disabled. `finte_sched_migrate()` can move flows between CPUs;
   there is no general load balancer or Parallel Flow model yet.
-- **Writable NTFS/ext4 and incremental lfc1.** Only lfc1 is writable. lfc1 v3
-  has a two-slot superblock journal, a one-extent data redo record and online
-  compaction, so old generations are reclaimed. Every sync still rewrites the
-  whole tree, needs room for roughly two trees, and a volume is capped at
-  8 MiB of file data; there is no trim or writable NTFS/ext4.
+- **Writable NTFS/ext4.** Only lfc1 is writable. lfc1 v4 has a two-slot
+  superblock journal, a one-extent data redo record, incremental sync and a
+  free-space allocator. Only dirty files and the directory blobs above them are
+  rewritten; released extents are reused. A volume is capped at 8 MiB of file
+  data, a file needs one contiguous free run, and there is no trim or writable
+  NTFS/ext4.
 - **Native USB storage and HID.** x86 UEFI has a polled xHCI controller with a
   boot HID keyboard and bulk-only USB mass storage (BOT/SCSI), tested on the
   USB2 port set. USB hubs, SuperSpeed companion descriptors and non-boot HID
@@ -555,8 +556,8 @@ The performance argument is structural: handles are direct indexes, capability c
   `mincore`, `MADV_PAGEOUT` and raw-block swap are in place; there is no
   guard-page or stack-growth enforcement yet.
 
-Roadmap order: writable NTFS/ext4 or incremental lfc1 sync → per-core scheduler
-shards → arm64 ACPI/DTB + GICv3 → signed UEFI build.
+Roadmap order: writable NTFS/ext4 → per-core scheduler shards → arm64 ACPI/DTB
++ GICv3 → signed UEFI build.
 
 ## Repository map
 

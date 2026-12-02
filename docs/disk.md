@@ -175,11 +175,12 @@ sequential read speed:
 
 Version 1 is read-only. Version 2 adds copy-on-write updates and a two-slot
 write-ahead journal for the superblock commit. Version 3 adds a data redo
-record and online compaction; `mklfc1.py` writes v3. Mounting loads the whole
-tree into RAM: at most **512 nodes**, **8 MiB of file data**, **64 KiB per
-directory blob**, depth 24, and 255-byte names. v3 also caps a single file at
-the volume's recorded extent limit, roughly one third of the data area; the
-builder and `lfc1ck.py` enforce it.
+record. Version 4 adds incremental sync: only changed extents are rewritten,
+and a free-space list reuses extents released by earlier commits. `mklfc1.py`
+writes v4. Mounting loads the whole tree into RAM: at most **512 nodes**,
+**8 MiB of file data**, **64 KiB per directory blob**, depth 24, and 255-byte
+names. v4 also caps a single file at the volume's recorded extent limit,
+roughly one third of the data area; the builder and `lfc1ck.py` enforce it.
 
 ### On-disk layout
 
@@ -195,7 +196,7 @@ Superblock (little-endian):
 | Offset | Size | Field |
 | --- | --- | --- |
 | 0x00 | 4 | magic `LFC1` |
-| 0x04 | 2 | version (1, 2 or 3) |
+| 0x04 | 2 | version (1, 2, 3 or 4) |
 | 0x06 | 2 | flags (bit 0 = checksum present) |
 | 0x08 | 4 | block size (4096) |
 | 0x0C | 4 | total 512-byte sectors |
@@ -205,14 +206,14 @@ Superblock (little-endian):
 | 0x1C | 32 | label, NUL padded |
 | 0x3C | 16 | UUID |
 | 0x4C | 8 | creation time (0 for reproducible images) |
-| 0x54 | 4 | next free sector (append cursor) |
+| 0x54 | 4 | highest live extent end (v4 high-water) |
 | 0x58 | 4 | generation (incremented on each sync) |
-| 0x5C | 4 | free sectors at the last sync |
+| 0x5C | 4 | free sectors in the data area |
 | 0x60 | 4 | journal start sector |
 | 0x64 | 4 | journal length in sectors |
 | 0x68 | 4 | last committed journal sequence |
 | 0x6C | 4 | journal flags (bit 0 = data redo record) |
-| 0x70 | 4 | v3 maximum extent size in bytes |
+| 0x70 | 4 | maximum extent size in bytes |
 | 0x74 | 392 | reserved |
 | 0x1FC | 4 | FNV-1a checksum of bytes 0..507 |
 
@@ -225,7 +226,7 @@ The journal region is laid out as:
 | 4 | 1 sector | data redo header |
 | 5 | remaining | one data extent payload |
 
-The two commit slots alternate by generation. The v3 data record holds one
+The two commit slots alternate by generation. The v3/v4 data record holds one
 extent, its target sector, length and FNV-1a checksum.
 
 Directory blob:
@@ -253,45 +254,47 @@ from the cached extent.
 
 ### Writes and sync
 
-Writes are copy-on-write. Every sync writes a complete new tree:
+Writes are copy-on-write and incremental:
 
 1. `create`, `write`, `truncate`, `mkdir`, `unlink` and `rename` update the
-   in-memory tree only.
-2. `sync` assigns the tree at `next_free` (never below the live tree). If that
-   would cross `journal_start`, it compacts: the tree is assigned at
-   `data_start`, provided the compacted end stays below the first live extent.
-   If neither placement fits, sync returns `FINTE_ERR_NOMEM` and the on-disk
-   tree is unchanged.
-3. Every directory blob and file extent is written to the data redo record,
-   flushed, checkpointed to its final sector, and flushed again.
+   in-memory tree only. A changed file, and every directory whose blob would
+   change, is marked dirty.
+2. Mount builds a sorted free list by walking the live extents. `sync`
+   best-fit allocates a new contiguous extent for each dirty file or directory
+   from that list; unchanged files keep their old extents.
+3. Every new extent is written to the data redo record, flushed, checkpointed
+   to its final sector, and flushed again.
 4. The new superblock, with a higher generation, is written to the alternate
    commit slot and committed with an FNV-1a record checksum. The commit is
    flushed; only then is sector 0 updated and flushed.
 5. The superblock write is last. If a sync fails before it, the previous tree
-   and superblock remain valid. The checkpointed extents are outside the live
-   tree and are simply ignored.
-6. Mount replays the newest valid commit slot whose sequence is ahead of the
+   and superblock remain valid. New extents were allocated from free space and
+   are simply ignored.
+6. After the commit the old extents of the rewritten nodes become free and are
+   reused by later syncs.
+7. Mount replays the newest valid commit slot whose sequence is ahead of the
    superblock. It then checks the data redo record: a record ahead of the
    superblock is replayed, and a record at the current generation has its
    target checksum verified and is replayed if the checkpoint was lost. Torn
    or stale records are ignored.
-7. Mount recomputes `next_free` from the live tree, so dead tail space above
-   the tree is reusable.
+8. Mount rebuilds the free list from the live tree and recomputes the
+   high-water sector and free count.
+
+Each file has one contiguous extent, so a rewrite needs a free run of that
+size. The old extent cannot be reused until the commit, so rewriting a file
+temporarily needs room for a second copy. Allocation failure returns
+`FINTE_ERR_NOMEM` and leaves the previous tree intact. There is no in-kernel
+compaction; `lfc1ck.py --compact` rewrites an image from the host.
 
 The redo record holds **one extent**. Earlier extents are made durable by the
 flush after each checkpoint, before the superblock can commit. The record is
 therefore a repair log for the most recently written extent, not a log of the
 whole transaction.
 
-Compaction is online: the old tree stays intact below/above the replacement
-until the commit. Peak occupancy is about two live trees, and the builder caps
-a file at roughly one third of the data area so a replacement always fits. The
-same limit is enforced at mount and by `lfc1ck.py`.
-
-`lfc1ck.py` validates the superblock checksum, version 3 extent and journal
-bounds, directory magic and sorting, extents inside the image, overlaps, and
-`next_free`. `--list` prints the tree; `--compact` writes a host-compacted
-copy.
+`lfc1ck.py` validates the superblock checksum, version 4 extent and journal
+bounds, directory magic and sorting, extents inside the image, overlaps,
+`next_free`, and the free-sector count. `--list` prints the tree; `--compact`
+writes a host-compacted copy.
 
 Writes go through the block layer, which keeps an **8-entry, 4 KiB read-through
 cache**. Any write invalidates all cache entries for that mount. The cache turns
@@ -316,7 +319,7 @@ cap cannot escape the mounted path stored in the handle.
 
 ### Host tools
 
-`tools/mklfc1.py` builds a writable v3 image from a host directory:
+`tools/mklfc1.py` builds a writable v4 image from a host directory:
 
 ```bash
 python3 tools/mklfc1.py --source rootfs/ --out lfc1.img \
@@ -348,7 +351,7 @@ make qemu-disk-test        # BIOS/ATA + MBR + lfc1/ext4/NTFS
 make qemu-uefi-disk-test   # UEFI/AHCI + MBR + lfc1/ext4/NTFS
 make arm64-disk-test       # arm64 virtio-mmio legacy + modern, three filesystems
 make arm64-uefi-disk-test  # arm64 UEFI ISO + virtio-mmio test disk
-make journal-test          # lfc1 commit replay, data redo, torn records, GC
+make journal-test          # lfc1 commit replay, data redo, torn records, reuse
 ```
 
 Writable lfc1 is exercised by the shell tests: create, write, mkdir, cp, sync,
@@ -373,10 +376,12 @@ partitions and deterministic file contents. A GPT image can be made with
   but no permissions, timestamps, hard links or symlinks. Sync is atomic at the
   superblock; an interrupted sync leaves the previous tree unless a complete
   newer journal record exists.
-- Every sync rewrites the full tree, so write amplification is high and a
-  volume needs room for two trees. If the live tree cannot be replaced, sync
-  returns `FINTE_ERR_NOMEM` and the previous tree stays valid; delete files to
-  make room. There is no trim/discard and no partial-extent update.
+- Incremental sync rewrites only dirty files and their directory blobs. A file
+  has one contiguous extent, so a write needs a free run of the new size plus
+  room for the old copy until the commit. Allocation failure returns
+  `FINTE_ERR_NOMEM` and the previous tree stays valid. There is no in-kernel
+  defragmentation, trim/discard, or partial-extent update; use
+  `lfc1ck.py --compact` to repack an image.
 - NVMe is available through the UEFI polled single-queue driver (512-byte
   logical namespaces). USB mass storage is available through the UEFI xHCI
   bulk-only driver on USB2 ports. BIOS has ATA PIO only.

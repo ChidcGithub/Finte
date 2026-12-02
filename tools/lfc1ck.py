@@ -46,8 +46,8 @@ def parse_dir(img, start, size, depth, ranges, errors):
     if entries_end > size or names_off < entries_end or names_off > size:
         errors.append(f"bad directory header at sector {start}")
         return None
-    ranges.append((start, start + (size + SECTOR - 1) // SECTOR,
-                   "directory"))
+    dsectors = (size + SECTOR - 1) // SECTOR
+    ranges.append((start, start + ((dsectors + 7) // 8) * 8, "directory"))
     children = []
     names = []
     for i in range(count):
@@ -70,7 +70,8 @@ def parse_dir(img, start, size, depth, ranges, errors):
             ent = mklfc1.Entry(name.encode(), True, child.size, child=child)
         else:
             if fsize:
-                ranges.append((fstart, fstart + (fsize + SECTOR - 1) // SECTOR,
+                fsectors = (fsize + SECTOR - 1) // SECTOR
+                ranges.append((fstart, fstart + ((fsectors + 7) // 8) * 8,
                                name))
             data = bytes(img[fstart * SECTOR:fstart * SECTOR + fsize])
             ent = mklfc1.Entry(name.encode(), False, fsize, data=data)
@@ -109,7 +110,7 @@ def main():
         print("lfc1ck: bad magic")
         return 1
     version, flags = struct.unpack_from("<HH", sb, 4)
-    if version not in (1, 2, 3):
+    if version not in (1, 2, 3, 4):
         errors.append(f"unsupported version {version}")
     if flags & 1 and fnv1a(sb[:508]) != rd32(sb, 508):
         errors.append("bad superblock checksum")
@@ -155,6 +156,23 @@ def main():
         if version >= 3 and largest > max_data:
             errors.append(f"file of {largest} bytes exceeds the extent limit")
         check_ranges(ranges, errors)
+        if version >= 4:
+            cursor = rd32(sb, 24)
+            free = 0
+            for start, end, _ in sorted(ranges):
+                if start > cursor:
+                    free += start - cursor
+                if end > cursor:
+                    cursor = end
+            limit = journal_start if journal_start else total
+            if cursor < limit:
+                free += limit - cursor
+            if free != rd32(sb, 92):
+                errors.append(
+                    f"free sector count {rd32(sb, 92)} != {free}")
+            if next_free != used_end:
+                errors.append(
+                    f"next_free {next_free} != live end {used_end}")
     if version >= 3 and journal_start and journal_start + 5 <= total:
         rec = bytes(img[(journal_start + 4) * SECTOR:
                         (journal_start + 5) * SECTOR])

@@ -477,15 +477,16 @@ The disk manager is a thin layer over block devices and filesystems:
   prefix. Absolute shell paths are resolved by longest-prefix match; relative
   names stay on the current disk directory or the ramdisk.
 - **Filesystems**: NTFS, ext4 and lfc1 implement `fdfs_ops_t` in
-  `src/core/fs_internal.h`. NTFS and ext4 are read-only. lfc1 v3 is writable,
-  with a superblock commit journal, a data redo record and online compaction.
+  `src/core/fs_internal.h`. NTFS and ext4 are read-only. lfc1 v4 is writable,
+  with a superblock commit journal, a data redo record, incremental sync and
+  free-space reuse.
 - **lfc1 writes**: mount loads the whole tree into RAM (512 nodes, 8 MiB data,
-  64 KiB directory blobs). Mutations update RAM only. `sync` writes every
-  extent through a data redo record, then writes a new superblock last; an
-  interrupted sync leaves the previous tree valid. When the append area is
-  full, sync rewrites the tree into the dead space below it, so old generations
-  are reclaimed online. `tools/lfc1ck.py --compact` can still compact an image
-  from the host.
+  64 KiB directory blobs) and builds a free-space list. Mutations update RAM
+  only. `sync` allocates new extents only for dirty files and the directory
+  blobs above them, writes each through a data redo record, then writes a new
+  superblock last; an interrupted sync leaves the previous tree valid. Old
+  extents are released after the commit. `tools/lfc1ck.py --compact` can repack
+  an image from the host.
 - **Read cache**: eight 4 KiB read-through entries, invalidated on any write to
   the mount.
 - **File handles**: opened disk files are core nodes with READ/WRITE rights.
@@ -632,7 +633,7 @@ firmware-call window. Platform-specific boot data and UEFI hooks live in
 
 The trade-offs are equally explicit: preemptive but coarse-grained SMP (a
 global core lock), static flow affinity, one shared user address space, static
-table limits, copy-on-write lfc1 with online compaction, and a small Linux
+table limits, copy-on-write lfc1 with incremental sync, and a small Linux
 subset.
 These are the boundaries of v0.0.2, not accidents.
 
