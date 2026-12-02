@@ -19,11 +19,15 @@ import sys
 
 MAGIC = 0x3143464C          # "LFC1" little-endian
 DIR_MAGIC = 0x3144524C      # "LDR1"
-VERSION = 2
+VERSION = 3
 BLOCK = 4096
 SECTOR = 512
 NAME_MAX = 255
 DIR_MAX = 64 * 1024
+MAX_DATA = 8 * 1024 * 1024
+MIN_PAYLOAD = 512 * 1024
+JOURNAL_HEADER_SECTORS = 5
+JOURNAL_FLAG_DATA = 1
 
 
 class Entry:
@@ -148,6 +152,16 @@ def print_tree(d, prefix="", show=True):
             print(f"{prefix}  {e.name.decode('utf-8', 'replace')} ({e.size} bytes)")
 
 
+def largest_file(d):
+    largest = 0
+    for e in d.entries:
+        if e.is_dir:
+            largest = max(largest, largest_file(e.child))
+        else:
+            largest = max(largest, e.size)
+    return largest
+
+
 def pack_image(root, out, label, min_size=0, uuid=None, generation=1):
     """Serialize a built tree to out. Returns (image_size, next_free)."""
     cursor = 8                              # root blob starts at sector 8
@@ -155,16 +169,32 @@ def pack_image(root, out, label, min_size=0, uuid=None, generation=1):
     data_start = align4k(cursor * SECTOR) // SECTOR
     cursor = assign_files(root, data_start)
     used = align4k(cursor * SECTOR)
-    JOURNAL_SECTORS = 4
-    image_size = max(align4k(used) + JOURNAL_SECTORS * SECTOR, min_size)
+
+    if min_size == 0:
+        min_size = max(2 * 1024 * 1024, align4k(used * 2))
+    image_size = max(align4k(used) + JOURNAL_HEADER_SECTORS * SECTOR
+                     + MIN_PAYLOAD, min_size)
     image_size = align4k(image_size)
     if image_size > 0xFFFFFFFF * SECTOR:
         raise ValueError("image exceeds lfc1 32-bit sector limit")
-    if image_size < 16 * 1024:
-        image_size = 16 * 1024
-    journal_start = image_size // SECTOR - JOURNAL_SECTORS
-    if journal_start * SECTOR < used:
+
+    journal_payload = min(MAX_DATA, max(MIN_PAYLOAD, image_size // 3))
+    journal_payload = align4k(journal_payload)
+    journal_sectors = JOURNAL_HEADER_SECTORS + journal_payload // SECTOR
+    journal_start = image_size // SECTOR - journal_sectors
+    if journal_start <= data_start or journal_start * SECTOR < used:
         raise ValueError("image too small for lfc1 journal")
+    data_area = (journal_start - data_start) * SECTOR
+
+    # A file, its directory path and one copy-on-write replacement must all
+    # fit in the data area, otherwise the volume could never be rewritten.
+    max_data = min(MAX_DATA, journal_payload, data_area // 3)
+    max_data = (max_data // BLOCK) * BLOCK
+    if max_data < 64 * 1024:
+        raise ValueError("image too small for lfc1 data extents")
+    if largest_file(root) > max_data:
+        raise ValueError(
+            f"file exceeds this volume's {max_data}-byte extent limit")
 
     serialize_all(root)
     image = bytearray(image_size)
@@ -182,7 +212,9 @@ def pack_image(root, out, label, min_size=0, uuid=None, generation=1):
     struct.pack_into("<Q", sb, 76, 0)       # reproducible builds
     struct.pack_into("<III", sb, 84, next_free, generation,
                      journal_start - next_free)
-    struct.pack_into("<IIII", sb, 96, journal_start, JOURNAL_SECTORS, 0, 0)
+    struct.pack_into("<IIII", sb, 96, journal_start, journal_sectors, 0,
+                     JOURNAL_FLAG_DATA)
+    struct.pack_into("<I", sb, 112, max_data)
     struct.pack_into("<I", sb, 508, fnv1a(sb[:508]))
     image[:SECTOR] = sb
 

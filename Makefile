@@ -400,6 +400,7 @@ disk-test: host $(BUILD)/disk-test.img
 
 journal-test: host
 	bash tools/lfc1_journal_test.sh
+	bash tools/lfc1_data_test.sh
 
 qemu-disk-test: image $(BUILD)/disk-test.img
 	bash tools/qemu_disk_test.sh bios

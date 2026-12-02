@@ -239,6 +239,23 @@ static int ata_write(ata_dev_t *d, uint64_t lba, const void *buf,
     return (inb(d->base + 7) & 0x01) ? -1 : 0;
 }
 
+static int ata_flush(ata_dev_t *d)
+{
+    if (!d->used) {
+        return -1;
+    }
+    if (ata_wait(d->base, 0x80, 0, 2000000) != 0) {
+        return -1;
+    }
+    outb(d->base + 6, (uint8_t)(0xE0 | (d->slave ? 0x10 : 0)));
+    io_delay();
+    outb(d->base + 7, 0xE7); /* FLUSH CACHE */
+    if (ata_wait(d->base, 0x80, 0, 2000000) != 0) {
+        return -1;
+    }
+    return (inb(d->base + 7) & 0x01) ? -1 : 0;
+}
+
 static void ata_scan(void)
 {
     static const struct {
@@ -381,6 +398,39 @@ static int ahci_cmd(ahci_dev_t *d, uint8_t cmd, uint64_t lba,
     __asm__ volatile("mfence" ::: "memory");
     d->port[0x38 / 4] = 1u << slot;
     if (ahci_wait_ci(d, slot) != 0) {
+        return -1;
+    }
+    uint32_t is = d->port[0x10 / 4];
+    uint32_t tfd = d->port[0x20 / 4];
+    if ((is & (1u << 30)) || (tfd & 0x21)) {
+        return -1;
+    }
+    return 0;
+}
+
+static int ahci_flush(ahci_dev_t *d)
+{
+    if (!d->used) {
+        return -1;
+    }
+    if (d->port[0x38 / 4] != 0 && ahci_wait_ci(d, 0) != 0) {
+        return -1;
+    }
+    finte_memset(d->cl, 0, 32);
+    finte_memset(d->ct, 0, 0x80);
+    uint32_t *hdr = (uint32_t *)(void *)d->cl;
+    hdr[0] = 5u; /* command FIS 5 words, no PRDT */
+    hdr[2] = (uint32_t)(uintptr_t)d->ct;
+    hdr[3] = (uint32_t)((uint64_t)(uintptr_t)d->ct >> 32);
+    uint8_t *f = d->ct;
+    f[0] = 0x27;
+    f[1] = 0x80;
+    f[2] = 0xEA; /* FLUSH CACHE EXT */
+    d->port[0x10 / 4] = 0xFFFFFFFFu;
+    d->port[0x30 / 4] = 0xFFFFFFFFu;
+    __asm__ volatile("mfence" ::: "memory");
+    d->port[0x38 / 4] = 1u << 0;
+    if (ahci_wait_ci(d, 0) != 0) {
         return -1;
     }
     uint32_t is = d->port[0x10 / 4];
@@ -811,6 +861,14 @@ static int nvme_io(nvme_dev_t *d, uint64_t lba, void *buf, uint32_t sectors,
     return 0;
 }
 
+static int nvme_flush(nvme_dev_t *d)
+{
+    if (!d->used) {
+        return -1;
+    }
+    return nvme_submit(d, &d->io, 0x00u, 1u, 0, 0, 0, 0); /* Flush */
+}
+
 static void nvme_scan(void)
 {
     if (!hal_is_uefi()) {
@@ -1088,4 +1146,32 @@ int hal_blk_write(int index, uint64_t lba, const void *buf, uint32_t sectors)
     return fw_write(&g_fw[index - g_ata_count - g_ahci_count -
                          g_nvme_count - xhci_blk_count()], lba, buf,
                     sectors);
+}
+
+int hal_blk_flush(int index)
+{
+    blk_init();
+    if (index < 0 || index >= g_blk_total) {
+        return -1;
+    }
+    if (index < g_ata_count) {
+        return ata_flush(&g_ata[index]);
+    }
+    if (index < g_ata_count + g_ahci_count) {
+        return ahci_flush(&g_ahci[index - g_ata_count]);
+    }
+    if (index < g_ata_count + g_ahci_count + g_nvme_count) {
+        nvme_dev_t *d = &g_nvme[index - g_ata_count - g_ahci_count];
+        hal_spin_lock(&g_nvme_lock);
+        int rc = nvme_flush(d);
+        hal_spin_unlock(&g_nvme_lock);
+        return rc;
+    }
+    if (index < g_ata_count + g_ahci_count + g_nvme_count +
+                    xhci_blk_count()) {
+        return xhci_blk_flush(index - g_ata_count - g_ahci_count -
+                                  g_nvme_count);
+    }
+    /* Firmware Block I/O has no cache-flush protocol. */
+    return 0;
 }

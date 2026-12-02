@@ -38,6 +38,7 @@ int fdfs_read_bytes(fdfs_t *fs, uint64_t off, void *buf, size_t len);
 int fdfs_write_sectors(fdfs_t *fs, uint64_t lba, const void *buf,
                        uint32_t sectors);
 int fdfs_write_bytes(fdfs_t *fs, uint64_t off, const void *buf, size_t len);
+int fdfs_flush(fdfs_t *fs);
 
 const fdfs_ops_t *fdfs_find(const char *name);
 int fdfs_probe(fdfs_t *fs);

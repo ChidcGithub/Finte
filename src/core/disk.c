@@ -478,6 +478,11 @@ int fdfs_write_sectors(fdfs_t *fs, uint64_t lba, const void *buf,
     return hal_blk_write(fs->disk, fs->start + lba, buf, sectors);
 }
 
+int fdfs_flush(fdfs_t *fs)
+{
+    return hal_blk_flush(fs->disk);
+}
+
 int fdfs_read_bytes(fdfs_t *fs, uint64_t off, void *buf, size_t len)
 {
     uint8_t *out = (uint8_t *)buf;

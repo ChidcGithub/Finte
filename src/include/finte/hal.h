@@ -118,6 +118,9 @@ int hal_blk_count(void);
 int hal_blk_info(int index, fblk_info_t *out);
 int hal_blk_read(int index, uint64_t lba, void *buf, uint32_t sectors);
 int hal_blk_write(int index, uint64_t lba, const void *buf, uint32_t sectors);
+/* Flush the device write cache. Returns 0 when the data is durable or the
+ * device has no cache to flush, -1 on a reported I/O error. */
+int hal_blk_flush(int index);
 
 /* Temporarily switch to the firmware IDT for UEFI Boot Services calls. */
 int hal_fw_begin(void);

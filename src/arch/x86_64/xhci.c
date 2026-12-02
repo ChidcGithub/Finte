@@ -1105,6 +1105,21 @@ int xhci_blk_write(int index, uint64_t lba, const void *buf,
     return rc;
 }
 
+int xhci_blk_flush(int index)
+{
+    xhci_dev_t *d = xhci_storage(index);
+    if (!d) {
+        return -1;
+    }
+    uint8_t cdb[16];
+    finte_memset(cdb, 0, sizeof(cdb));
+    cdb[0] = 0x35; /* SYNCHRONIZE CACHE(10), all blocks */
+    hal_spin_lock(&g_xhci_io_lock);
+    int rc = bot_command(d, cdb, 10, 0, 0, NULL);
+    hal_spin_unlock(&g_xhci_io_lock);
+    return rc;
+}
+
 void xhci_init(void)
 {
     if (g_xhci_ready) {

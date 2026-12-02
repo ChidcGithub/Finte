@@ -2,6 +2,24 @@
 
 Short notes only. GitHub releases carry the per-commit changes.
 
+## 2026-12-02 — lfc1 data journal and online compaction
+- lfc1 v3 writes every extent through a checksummed data redo record: journal,
+  flush, checkpoint, flush. Mount replays a record that is ahead of the
+  superblock and repairs a lost checkpoint when the target checksum does not
+  match.
+- Sync now compacts online. When the append area is full, the complete tree is
+  rewritten into the dead space below the live tree, so a volume can be
+  rewritten indefinitely instead of filling up. The builder records a
+  per-volume extent limit so a replacement always has room.
+- Added block-cache flushes to the host image backend, ATA PIO, AHCI, NVMe,
+  xHCI BOT and virtio-mmio. The journal commit and checkpoint ordering use
+  them instead of assuming write ordering.
+- `mklfc1.py` emits v3 images and reserves the data journal; `lfc1ck.py`
+  validates the extent limit, journal bounds and redo target. The host CLI
+  gained `put` for large test files.
+- `make journal-test` now also runs data replay, torn-record rejection and a
+  12 MiB rewrite loop over an 8 MiB volume.
+
 ## 2026-11-22 — shared process layer
 - Moved ELF loading, user copy, syscall dispatch, fault policy, fd tables,
   mmap, fork, exec, signals and the user demos into `src/core/process.c`.

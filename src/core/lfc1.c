@@ -1,15 +1,20 @@
 /* lfc1: compact, read-optimized filesystem.
  *
  * v1 is read-only. v2 adds copy-on-write updates and a metadata journal:
- * the mounted tree lives in RAM, sync appends a complete new tree, commits
- * a journal record containing the new superblock, then updates the
- * superblock. Mount replays the newest valid record if it is ahead of the
- * superblock; invalid/torn records are ignored. The journal is a reserved
- * tail region, so the live tree never overlaps it. */
+ * the mounted tree lives in RAM, sync writes a complete new tree, commits a
+ * journal record containing the new superblock, then updates the superblock.
+ *
+ * v3 adds a data redo record and online compaction. Every new extent is
+ * written to the redo record, flushed, checkpointed, and flushed again
+ * before the superblock commit. Mount replays the record when the most
+ * recent extent was committed but not checkpointed. When the append area is
+ * full, sync compacts the complete tree into the dead space below it, so a
+ * volume can be rewritten indefinitely instead of growing until it is full.
+ */
 #include "fs_internal.h"
 
 #define LFC1_MAGIC 0x3143464Cu
-#define LFC1_VERSION 2
+#define LFC1_VERSION 3
 #define LFC1_DIR_MAGIC 0x3144524Cu
 #define LFC1_DIR_MAX (64u * 1024u)
 #define LFC1_NAME_MAX 255u
@@ -21,6 +26,11 @@
 #define LFC1_JOURNAL_COMMIT 0x54494D43u
 #define LFC1_JOURNAL_SLOTS 2u
 #define LFC1_JOURNAL_SLOT_SECTORS 2u
+#define LFC1_JOURNAL_META_SECTORS 4u
+#define LFC1_JOURNAL_HDR_OFF 4u
+#define LFC1_JOURNAL_DATA_OFF 5u
+#define LFC1_JOURNAL_DATA_MAGIC 0x314A444Cu
+#define LFC1_JOURNAL_FLAG_DATA 1u
 
 typedef struct __attribute__((packed)) lfc1_sb {
     uint32_t magic;
@@ -41,7 +51,8 @@ typedef struct __attribute__((packed)) lfc1_sb {
     uint32_t journal_sectors;
     uint32_t journal_sequence;
     uint32_t journal_flags;
-    uint8_t reserved[396];
+    uint32_t max_data;
+    uint8_t reserved[392];
     uint32_t checksum;
 } lfc1_sb_t;
 
@@ -78,7 +89,7 @@ typedef struct __attribute__((packed)) lfc1_de {
 typedef struct lfc1_node {
     uint8_t used;
     uint8_t is_dir;
-    uint16_t pad;
+    uint16_t reserved;
     uint32_t size;
     uint32_t start;
     uint32_t blob_size;
@@ -93,9 +104,12 @@ typedef struct lfc1_ctx {
     fdfs_t *fs;
     lfc1_sb_t sb;
     int writable;
+    int data_journal;
     int dirty;
+    uint32_t max_data;
     uint32_t node_count;
     uint32_t data_bytes;
+    uint32_t save_start[LFC1_MAX_NODES];
     lfc1_node_t nodes[LFC1_MAX_NODES];
     lfc1_node_t *sort_buf[LFC1_MAX_NODES];
     uint8_t dirbuf[LFC1_DIR_MAX];
@@ -123,6 +137,24 @@ static uint32_t align4k(uint32_t sec)
         return 0xFFFFFFFFu;
     }
     return (sec + 7u) & ~7u;
+}
+
+static uint32_t data_limit(const lfc1_ctx_t *c)
+{
+    return c->sb.journal_start ? c->sb.journal_start : c->sb.total_sectors;
+}
+
+static uint32_t journal_payload_capacity_sb(const lfc1_sb_t *s)
+{
+    if (s->journal_sectors <= LFC1_JOURNAL_DATA_OFF) {
+        return 0;
+    }
+    return s->journal_sectors - LFC1_JOURNAL_DATA_OFF;
+}
+
+static uint32_t journal_payload_capacity(const lfc1_ctx_t *c)
+{
+    return journal_payload_capacity_sb(&c->sb);
 }
 
 static int name_eq(const char *a, const char *b)
@@ -239,6 +271,7 @@ static int load_dir(lfc1_ctx_t *c, lfc1_node_t *dir, uint32_t start,
         return FINTE_ERR_IO;
     }
     dir->size = size;
+    dir->start = start;
     if ((uint64_t)start * 512u + size >
         (uint64_t)c->sb.total_sectors * 512u) {
         return FINTE_ERR_IO;
@@ -298,7 +331,7 @@ static int load_dir(lfc1_ctx_t *c, lfc1_node_t *dir, uint32_t start,
                 return rc;
             }
         } else if (e->size) {
-            if (e->size > LFC1_MAX_DATA ||
+            if (e->size > c->max_data ||
                 c->data_bytes + e->size > LFC1_MAX_DATA) {
                 hal_pages_free(buf, (size + 4095u) & ~4095u);
                 return FINTE_ERR_NOMEM;
@@ -412,6 +445,28 @@ static uint32_t blob_size(const lfc1_node_t *dir)
     return 16u + count * 16u + names;
 }
 
+static void compute_blob_sizes(lfc1_node_t *n)
+{
+    if (!n->is_dir) {
+        return;
+    }
+    n->blob_size = blob_size(n);
+    for (lfc1_node_t *ch = n->child; ch; ch = ch->next) {
+        compute_blob_sizes(ch);
+    }
+}
+
+static uint32_t node_sectors(const lfc1_node_t *n)
+{
+    uint32_t bytes = n->is_dir ? n->blob_size : n->size;
+    return (bytes + 511u) / 512u;
+}
+
+static uint32_t node_end(const lfc1_node_t *n)
+{
+    return align4k(n->start + node_sectors(n));
+}
+
 static void sort_children(lfc1_node_t *dir, lfc1_node_t **kids, uint32_t count)
 {
     uint32_t i = 0;
@@ -472,12 +527,24 @@ static int build_blob(lfc1_ctx_t *c, lfc1_node_t *dir, uint8_t *buf,
     return 0;
 }
 
+static void tree_bounds(lfc1_node_t *n, uint32_t *min, uint32_t *max)
+{
+    if (n->used && (n->is_dir || n->size)) {
+        uint32_t end = node_end(n);
+        if (n->start < *min) {
+            *min = n->start;
+        }
+        if (end > *max) {
+            *max = end;
+        }
+    }
+    for (lfc1_node_t *ch = n->child; ch; ch = ch->next) {
+        tree_bounds(ch, min, max);
+    }
+}
+
 static int assign_dirs(lfc1_node_t *n, uint32_t *cur)
 {
-    n->blob_size = blob_size(n);
-    if (n->blob_size > LFC1_DIR_MAX) {
-        return FINTE_ERR_LIMIT;
-    }
     n->start = align4k(*cur);
     uint32_t need = align4k(n->start + (n->blob_size + 511u) / 512u);
     if (need == 0xFFFFFFFFu || need < n->start) {
@@ -515,20 +582,66 @@ static int assign_files(lfc1_node_t *n, uint32_t *cur)
     return 0;
 }
 
-static int write_dirs(lfc1_ctx_t *c, lfc1_node_t *n)
+static int lfc1_data_write(lfc1_ctx_t *c, uint32_t lba, const void *buf,
+                           uint32_t bytes, uint32_t sequence)
+{
+    if (!c->data_journal || bytes == 0) {
+        return fdfs_write_bytes(c->fs, (uint64_t)lba * 512u, buf, bytes) == 0
+                   ? 0
+                   : FINTE_ERR_IO;
+    }
+    uint32_t sectors = (bytes + 511u) / 512u;
+    if (sectors > journal_payload_capacity(c)) {
+        return FINTE_ERR_LIMIT;
+    }
+    uint64_t payload = ((uint64_t)c->sb.journal_start +
+                        LFC1_JOURNAL_DATA_OFF) * 512u;
+    if (fdfs_write_bytes(c->fs, payload, buf, bytes) != 0) {
+        return FINTE_ERR_IO;
+    }
+    uint8_t rec[512];
+    finte_memset(rec, 0, sizeof(rec));
+    uint32_t *h = (uint32_t *)(void *)rec;
+    h[0] = LFC1_JOURNAL_DATA_MAGIC;
+    h[1] = sequence;
+    h[2] = lba;
+    h[3] = bytes;
+    h[4] = fnv1a((const uint8_t *)buf, bytes);
+    h[5] = 0;
+    uint32_t crc = fnv1a(rec, 508);
+    finte_memcpy(rec + 508, &crc, sizeof(crc));
+    if (fdfs_write_sectors(c->fs, c->sb.journal_start +
+                           LFC1_JOURNAL_HDR_OFF, rec, 1) != 0) {
+        return FINTE_ERR_IO;
+    }
+    if (fdfs_flush(c->fs) != 0) {
+        return FINTE_ERR_IO;
+    }
+    if (fdfs_write_bytes(c->fs, (uint64_t)lba * 512u, buf, bytes) != 0) {
+        return FINTE_ERR_IO;
+    }
+    if (fdfs_flush(c->fs) != 0) {
+        return FINTE_ERR_IO;
+    }
+    return 0;
+}
+
+static int write_dirs(lfc1_ctx_t *c, lfc1_node_t *n, uint32_t sequence)
 {
     uint32_t len = 0;
     int rc = build_blob(c, n, c->dirbuf, &len);
     if (rc != 0) {
         return rc;
     }
-    if (fdfs_write_bytes(c->fs, (uint64_t)n->start * 512u,
-                         c->dirbuf, len) != 0) {
-        return FINTE_ERR_IO;
+    uint32_t bytes = (len + 511u) & ~511u;
+    finte_memset(c->dirbuf + len, 0, bytes - len);
+    rc = lfc1_data_write(c, n->start, c->dirbuf, bytes, sequence);
+    if (rc != 0) {
+        return rc;
     }
     for (lfc1_node_t *ch = n->child; ch; ch = ch->next) {
         if (ch->is_dir) {
-            rc = write_dirs(c, ch);
+            rc = write_dirs(c, ch, sequence);
             if (rc != 0) {
                 return rc;
             }
@@ -537,18 +650,19 @@ static int write_dirs(lfc1_ctx_t *c, lfc1_node_t *n)
     return 0;
 }
 
-static int write_files(lfc1_ctx_t *c, lfc1_node_t *n)
+static int write_files(lfc1_ctx_t *c, lfc1_node_t *n, uint32_t sequence)
 {
     for (lfc1_node_t *ch = n->child; ch; ch = ch->next) {
         if (ch->is_dir) {
-            int rc = write_files(c, ch);
+            int rc = write_files(c, ch, sequence);
             if (rc != 0) {
                 return rc;
             }
         } else if (ch->size) {
-            if (fdfs_write_bytes(c->fs, (uint64_t)ch->start * 512u,
-                                 ch->data, ch->size) != 0) {
-                return FINTE_ERR_IO;
+            int rc = lfc1_data_write(c, ch->start, ch->data, ch->size,
+                                     sequence);
+            if (rc != 0) {
+                return rc;
             }
         }
     }
@@ -568,7 +682,8 @@ static int lfc1_journal_valid(const uint8_t *rec, uint32_t *seq,
         return -1;
     }
     const lfc1_sb_t *s = (const lfc1_sb_t *)(const void *)j->sb;
-    if (s->magic != LFC1_MAGIC || (s->version != 1 && s->version != 2)) {
+    if (s->magic != LFC1_MAGIC ||
+        (s->version != 1 && s->version != 2 && s->version != 3)) {
         return -1;
     }
     if (s->flags & 1u) {
@@ -616,10 +731,105 @@ static int lfc1_journal_replay(fdfs_t *fs, uint8_t *sbraw)
     if (!found) {
         return 0;
     }
-    if (fdfs_write_sectors(fs, 0, best_sb, 1) != 0) {
+    if (fdfs_write_sectors(fs, 0, best_sb, 1) != 0 ||
+        fdfs_flush(fs) != 0) {
         return FINTE_ERR_IO;
     }
     finte_memcpy(sbraw, best_sb, 512);
+    return 0;
+}
+
+static uint32_t crc_region(fdfs_t *fs, uint64_t off, uint32_t bytes)
+{
+    uint8_t buf[512];
+    uint32_t h = 2166136261u;
+    uint32_t done = 0;
+    while (done < bytes) {
+        uint32_t take = bytes - done;
+        if (take > sizeof(buf)) {
+            take = sizeof(buf);
+        }
+        if (fdfs_read_bytes(fs, off + done, buf, take) != 0) {
+            return 0;
+        }
+        for (uint32_t i = 0; i < take; i++) {
+            h ^= buf[i];
+            h *= 16777619u;
+        }
+        done += take;
+    }
+    return h;
+}
+
+static int lfc1_data_replay(fdfs_t *fs, const lfc1_sb_t *s)
+{
+    if (s->version < 3 || !(s->journal_flags & LFC1_JOURNAL_FLAG_DATA) ||
+        s->journal_start == 0 ||
+        s->journal_sectors <= LFC1_JOURNAL_DATA_OFF) {
+        return 0;
+    }
+    uint8_t rec[512];
+    if (fdfs_read_sectors(fs, s->journal_start + LFC1_JOURNAL_HDR_OFF,
+                          rec, 1) != 0) {
+        return 0;
+    }
+    uint32_t crc = 0;
+    finte_memcpy(&crc, rec + 508, sizeof(crc));
+    if (fnv1a(rec, 508) != crc) {
+        return 0;
+    }
+    uint32_t magic = rd32(rec + 0);
+    uint32_t sequence = rd32(rec + 4);
+    uint32_t target = rd32(rec + 8);
+    uint32_t bytes = rd32(rec + 12);
+    uint32_t data_crc = rd32(rec + 16);
+    if (magic != LFC1_JOURNAL_DATA_MAGIC || bytes == 0 ||
+        s->data_start == 0 ||
+        target < s->data_start ||
+        (uint64_t)target * 512u + bytes >
+            (uint64_t)s->journal_start * 512u ||
+        (bytes + 511u) / 512u > journal_payload_capacity_sb(s)) {
+        return 0;
+    }
+    uint64_t payload = ((uint64_t)s->journal_start +
+                        LFC1_JOURNAL_DATA_OFF) * 512u;
+    if (crc_region(fs, payload, bytes) != data_crc) {
+        return 0;
+    }
+    int redo = 0;
+    if (sequence > s->generation) {
+        redo = 1;
+    } else if (sequence == s->generation &&
+               crc_region(fs, (uint64_t)target * 512u, bytes) != data_crc) {
+        redo = 1;
+    }
+    if (!redo) {
+        return 0;
+    }
+    uint8_t buf[512];
+    uint32_t done = 0;
+    while (done < bytes) {
+        uint32_t take = bytes - done;
+        if (take > sizeof(buf)) {
+            take = sizeof(buf);
+        }
+        if (fdfs_read_bytes(fs, payload + done, buf, take) != 0 ||
+            fdfs_write_bytes(fs, (uint64_t)target * 512u + done, buf,
+                             take) != 0) {
+            return FINTE_ERR_IO;
+        }
+        done += take;
+    }
+    if (fdfs_flush(fs) != 0) {
+        return FINTE_ERR_IO;
+    }
+    uint8_t zero[512];
+    finte_memset(zero, 0, sizeof(zero));
+    if (fdfs_write_sectors(fs, s->journal_start + LFC1_JOURNAL_HDR_OFF,
+                           zero, 1) != 0 ||
+        fdfs_flush(fs) != 0) {
+        return FINTE_ERR_IO;
+    }
     return 0;
 }
 
@@ -644,54 +854,95 @@ static int lfc1_journal_commit(lfc1_ctx_t *c, const lfc1_sb_t *nsb)
     if (fdfs_write_bytes(c->fs, off, rec, sizeof(rec)) != 0) {
         return FINTE_ERR_IO;
     }
+    if (fdfs_flush(c->fs) != 0) {
+        return FINTE_ERR_IO;
+    }
     return 0;
 }
+
 
 static int lfc1_sync(void *ctx)
 {
     lfc1_ctx_t *c = (lfc1_ctx_t *)ctx;
-    if (!c->writable) {
-        return 0;
-    }
-    if (!c->dirty) {
+    if (!c->writable || !c->dirty) {
         return 0;
     }
     lfc1_node_t *root = &c->nodes[0];
-    uint32_t limit = c->sb.journal_start ? c->sb.journal_start
-                                         : c->sb.total_sectors;
-    uint32_t cur = align4k(c->sb.next_free);
-    if (cur == 0xFFFFFFFFu || cur >= limit) {
-        return FINTE_ERR_NOMEM;
+    compute_blob_sizes(root);
+    uint32_t limit = data_limit(c);
+    uint32_t live_min = 0xFFFFFFFFu;
+    uint32_t live_end = 0;
+    tree_bounds(root, &live_min, &live_end);
+    if (live_min == 0xFFFFFFFFu) {
+        live_min = c->sb.data_start;
     }
+
+    for (uint32_t i = 0; i < LFC1_MAX_NODES; i++) {
+        c->save_start[i] = c->nodes[i].start;
+    }
+    uint32_t base = align4k(c->sb.next_free);
+    if (base < live_end) {
+        base = live_end;
+    }
+    uint32_t cur = base;
     int rc = assign_dirs(root, &cur);
     if (rc == 0) {
         rc = assign_files(root, &cur);
     }
-    uint32_t next = align4k(cur);
-    if (rc != 0 || next == 0xFFFFFFFFu || next > limit) {
-        return FINTE_ERR_NOMEM;
-    }
-    rc = write_dirs(c, root);
-    if (rc == 0) {
-        rc = write_files(c, root);
+    uint32_t end = align4k(cur);
+    if (rc == 0 && end != 0xFFFFFFFFu && end > limit) {
+        rc = FINTE_ERR_NOMEM;
     }
     if (rc != 0) {
+        /* The append region is full. Every live extent belongs to the
+         * current generation, so the dead space below the tree can hold a
+         * complete replacement without touching the old tree. */
+        for (uint32_t i = 0; i < LFC1_MAX_NODES; i++) {
+            c->nodes[i].start = c->save_start[i];
+        }
+        cur = c->sb.data_start;
+        rc = assign_dirs(root, &cur);
+        if (rc == 0) {
+            rc = assign_files(root, &cur);
+        }
+        end = align4k(cur);
+        if (rc != 0 || end == 0xFFFFFFFFu || end > limit ||
+            end > live_min) {
+            for (uint32_t i = 0; i < LFC1_MAX_NODES; i++) {
+                c->nodes[i].start = c->save_start[i];
+            }
+            return FINTE_ERR_NOMEM;
+        }
+    }
+
+    uint32_t sequence = c->sb.generation + 1u;
+    rc = write_dirs(c, root, sequence);
+    if (rc == 0) {
+        rc = write_files(c, root, sequence);
+    }
+    if (rc != 0) {
+        for (uint32_t i = 0; i < LFC1_MAX_NODES; i++) {
+            c->nodes[i].start = c->save_start[i];
+        }
         return rc;
     }
+
     lfc1_sb_t nsb = c->sb;
     nsb.root_start = root->start;
     nsb.root_size = root->blob_size;
-    nsb.next_free = next;
-    nsb.generation++;
-    nsb.free_sectors = limit - next;
-    nsb.journal_sequence = nsb.generation;
+    nsb.next_free = end;
+    nsb.generation = sequence;
+    nsb.journal_sequence = sequence;
+    nsb.free_sectors = limit - end;
     nsb.checksum = fnv1a((const uint8_t *)&nsb, 508);
-    if (lfc1_journal_commit(c, &nsb) != 0) {
-        return FINTE_ERR_IO;
+    rc = lfc1_journal_commit(c, &nsb);
+    if (rc != 0) {
+        return rc;
     }
     uint8_t sb[512];
     finte_memcpy(sb, &nsb, sizeof(sb));
-    if (fdfs_write_sectors(c->fs, 0, sb, 1) != 0) {
+    if (fdfs_write_sectors(c->fs, 0, sb, 1) != 0 ||
+        fdfs_flush(c->fs) != 0) {
         return FINTE_ERR_IO;
     }
     c->sb = nsb;
@@ -707,7 +958,7 @@ static int lfc1_mount(fdfs_t *fs)
     }
     const lfc1_sb_t *s = (const lfc1_sb_t *)sbraw;
     if (s->magic != LFC1_MAGIC ||
-        (s->version != 1 && s->version != 2)) {
+        (s->version != 1 && s->version != 2 && s->version != 3)) {
         return FINTE_ERR_TYPE;
     }
     if (s->version >= 2 && s->journal_start != 0) {
@@ -723,16 +974,35 @@ static int lfc1_mount(fdfs_t *fs)
         }
     }
     uint32_t bs = s->block_size;
+    uint32_t sb_limit = s->journal_start ? s->journal_start
+                                         : s->total_sectors;
     if (bs < 512 || bs > 65536 || (bs & (bs - 1)) != 0 ||
         s->total_sectors == 0 || s->total_sectors > fs->sectors ||
         s->root_size < sizeof(lfc1_dhdr_t) || s->root_size > LFC1_DIR_MAX ||
         (uint64_t)s->root_start * 512u + s->root_size >
-            (uint64_t)s->total_sectors * 512u ||
+            (uint64_t)sb_limit * 512u ||
         (s->journal_start != 0 &&
          (s->journal_sectors < 4 ||
           (uint64_t)s->journal_start + s->journal_sectors >
               s->total_sectors))) {
         return FINTE_ERR_IO;
+    }
+    if (s->version >= 3) {
+        uint32_t payload = s->journal_sectors > LFC1_JOURNAL_DATA_OFF
+                               ? (s->journal_sectors -
+                                  LFC1_JOURNAL_DATA_OFF) * 512u
+                               : 0;
+        if (s->journal_start == 0 || s->journal_sectors < 6 ||
+            !(s->journal_flags & LFC1_JOURNAL_FLAG_DATA) ||
+            s->max_data < 4096 || s->max_data > LFC1_MAX_DATA ||
+            s->max_data > payload || s->data_start < 1 ||
+            s->data_start >= s->journal_start) {
+            return FINTE_ERR_IO;
+        }
+        int dr = lfc1_data_replay(fs, s);
+        if (dr != 0) {
+            return dr;
+        }
     }
     lfc1_ctx_t *c = (lfc1_ctx_t *)hal_pages_alloc(sizeof(*c));
     if (!c) {
@@ -742,6 +1012,9 @@ static int lfc1_mount(fdfs_t *fs)
     c->fs = fs;
     finte_memcpy(&c->sb, s, sizeof(c->sb));
     c->writable = (s->version >= 2);
+    c->data_journal = (s->version >= 3 &&
+                       (s->journal_flags & LFC1_JOURNAL_FLAG_DATA));
+    c->max_data = (s->version >= 3) ? s->max_data : LFC1_MAX_DATA;
     c->node_count = 1;
     c->nodes[0].used = 1;
     c->nodes[0].is_dir = 1;
@@ -752,34 +1025,27 @@ static int lfc1_mount(fdfs_t *fs)
         hal_pages_free(c, sizeof(*c));
         return rc;
     }
-    /* Never append over the tree that was just loaded. */
-    uint32_t end = align4k(c->sb.root_start +
-                           (c->sb.root_size + 511u) / 512u);
-    for (uint32_t i = 0; i < LFC1_MAX_NODES; i++) {
-        lfc1_node_t *n = &c->nodes[i];
-        if (!n->used) {
-            continue;
-        }
-        uint32_t e = align4k(n->start + (n->size + 511u) / 512u);
-        if (e > end) {
-            end = e;
-        }
-    }
-    if (c->sb.next_free < end) {
-        c->sb.next_free = end;
-    }
-    uint32_t limit = c->sb.journal_start ? c->sb.journal_start
-                                         : c->sb.total_sectors;
-    if (c->sb.next_free > limit) {
+    uint32_t live_min = 0xFFFFFFFFu;
+    uint32_t end = 0;
+    tree_bounds(&c->nodes[0], &live_min, &end);
+    if (end == 0 || end > data_limit(c)) {
         node_free_tree(c, &c->nodes[0]);
         hal_pages_free(c, sizeof(*c));
         return FINTE_ERR_IO;
     }
-    if (c->sb.journal_start &&
-        (c->sb.free_sectors > limit - c->sb.next_free ||
-         c->sb.free_sectors == 0)) {
-        c->sb.free_sectors = limit - c->sb.next_free;
+    if (c->data_journal) {
+        /* Dead tail space is reusable; the next sync starts above the
+         * live tree and never below it. */
+        c->sb.next_free = end;
+    } else if (c->sb.next_free < end) {
+        c->sb.next_free = end;
     }
+    if (c->sb.next_free > data_limit(c)) {
+        node_free_tree(c, &c->nodes[0]);
+        hal_pages_free(c, sizeof(*c));
+        return FINTE_ERR_IO;
+    }
+    c->sb.free_sectors = data_limit(c) - c->sb.next_free;
     fs->ctx = c;
     return 0;
 }
@@ -870,11 +1136,12 @@ static int lfc1_info(void *ctx, fdfs_info_t *out)
     out->block_size = c->sb.block_size;
     out->total_bytes = (uint64_t)c->sb.total_sectors * 512u;
     uint32_t used = c->sb.next_free;
-    if (used > c->sb.total_sectors) {
-        used = c->sb.total_sectors;
+    uint32_t limit = data_limit(c);
+    if (used > limit) {
+        used = limit;
     }
     out->used_bytes = (uint64_t)used * 512u;
-    out->free_bytes = (uint64_t)(c->sb.total_sectors - used) * 512u;
+    out->free_bytes = (uint64_t)(limit - used) * 512u;
     return 0;
 }
 
@@ -901,6 +1168,7 @@ static int lfc1_create(void *ctx, const char *rel, int is_dir)
         return FINTE_ERR_NOMEM;
     }
     node_attach(parent, n);
+
     c->dirty = 1;
     return 0;
 }
@@ -922,8 +1190,12 @@ static int lfc1_unlink(void *ctx, const char *rel)
     if (n->is_dir && n->child) {
         return FINTE_ERR_BUSY;
     }
+    lfc1_node_t *parent = n->parent;
     node_detach(n);
     node_free_tree(c, n);
+    if (parent) {
+
+    }
     c->dirty = 1;
     return 0;
 }
@@ -961,9 +1233,14 @@ static int lfc1_rename(void *ctx, const char *from, const char *to)
             }
         }
     }
+    lfc1_node_t *old_parent = n->parent;
     node_detach(n);
     finte_strlcpy(n->name, name, sizeof(n->name));
     node_attach(parent, n);
+    if (old_parent) {
+
+    }
+
     c->dirty = 1;
     return 0;
 }
@@ -983,8 +1260,7 @@ static int64_t lfc1_write(void *ctx, const char *rel, uint64_t off,
     if (n->is_dir) {
         return FINTE_ERR_TYPE;
     }
-    if (off > LFC1_MAX_DATA || len > LFC1_MAX_DATA ||
-        off + len > LFC1_MAX_DATA) {
+    if (off > c->max_data || len > c->max_data - off) {
         return FINTE_ERR_LIMIT;
     }
     uint64_t end = off + len;
@@ -1016,17 +1292,19 @@ static int64_t lfc1_write(void *ctx, const char *rel, uint64_t off,
     node_free_data(c, n);
     n->data = nb;
     n->size = new_size;
+
     c->data_bytes += new_size;
     c->dirty = 1;
     return (int64_t)len;
 }
+
 static int lfc1_truncate(void *ctx, const char *rel, uint64_t size)
 {
     lfc1_ctx_t *c = (lfc1_ctx_t *)ctx;
     if (!c->writable) {
         return FINTE_ERR_PERM;
     }
-    if (size > LFC1_MAX_DATA) {
+    if (size > c->max_data) {
         return FINTE_ERR_LIMIT;
     }
     lfc1_node_t *n = NULL;
@@ -1039,6 +1317,7 @@ static int lfc1_truncate(void *ctx, const char *rel, uint64_t size)
     }
     if (size == 0) {
         node_free_data(c, n);
+
         c->dirty = 1;
         return 0;
     }
@@ -1059,6 +1338,7 @@ static int lfc1_truncate(void *ctx, const char *rel, uint64_t size)
     node_free_data(c, n);
     n->data = nb;
     n->size = (uint32_t)size;
+
     c->data_bytes += (uint32_t)size;
     c->dirty = 1;
     return 0;

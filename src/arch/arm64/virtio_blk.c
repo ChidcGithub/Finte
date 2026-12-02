@@ -45,6 +45,7 @@
 #define VIO_STATUS_FEATURES_OK 8u
 
 #define VIRTIO_BLK_F_RO      5u
+#define VIRTIO_BLK_F_FLUSH   9u
 #define VIRTIO_F_VERSION_1   32u
 
 #define VIO_QUEUE_SIZE 64u
@@ -56,6 +57,7 @@
 
 #define VIO_REQ_IN    0u
 #define VIO_REQ_OUT   1u
+#define VIO_REQ_FLUSH 4u
 #define VIO_MAX_SECTORS 128u
 
 typedef struct vio_desc {
@@ -94,6 +96,7 @@ typedef struct vio_dev {
     uint32_t version;
     uint64_t capacity;
     int readonly;
+    int has_flush;
     vio_desc_t *desc;
     volatile vio_avail_t *avail;
     volatile vio_used_t *used;
@@ -184,11 +187,13 @@ static int vio_probe(uint32_t slot)
         }
     }
     d->readonly = (features_lo & (1u << VIRTIO_BLK_F_RO)) != 0;
+    d->has_flush = (features_lo & (1u << VIRTIO_BLK_F_FLUSH)) != 0;
 
-    /* No optional features: the minimal driver needs no indirect
-     * descriptors, event index or block-size negotiation. */
+    /* Flush is the only optional feature we negotiate. Indirect
+     * descriptors, event index and block-size negotiation stay off. */
     vio_wr(mmio, VIO_DRIVER_FEATURES_SEL, 0);
-    vio_wr(mmio, VIO_DRIVER_FEATURES, 0);
+    vio_wr(mmio, VIO_DRIVER_FEATURES,
+           d->has_flush ? (1u << VIRTIO_BLK_F_FLUSH) : 0u);
     if (version == 2u) {
         vio_wr(mmio, VIO_DRIVER_FEATURES_SEL, 1);
         vio_wr(mmio, VIO_DRIVER_FEATURES, 1);
@@ -312,6 +317,54 @@ static int vio_request(vio_dev_t *d, uint32_t type, uint64_t lba,
     return ok ? 0 : -1;
 }
 
+static int vio_flush(vio_dev_t *d)
+{
+    if (!d || !d->has_flush) {
+        return 0; /* no write cache to flush */
+    }
+
+    uint64_t flags = hal_irq_save();
+    hal_spin_lock(&g_vio_io_lock);
+
+    d->req.type = VIO_REQ_FLUSH;
+    d->req.reserved = 0;
+    d->req.sector = 0;
+    d->status = 0xFF;
+
+    d->desc[0].addr = (uint64_t)(uintptr_t)&d->req;
+    d->desc[0].len = sizeof(d->req);
+    d->desc[0].flags = 1u; /* NEXT */
+    d->desc[0].next = 1;
+    d->desc[1].addr = (uint64_t)(uintptr_t)&d->status;
+    d->desc[1].len = 1;
+    d->desc[1].flags = 2u; /* WRITE */
+    d->desc[1].next = 0;
+
+    d->avail->ring[d->avail->idx % VIO_QUEUE_SIZE] = 0;
+    vio_mb();
+    d->avail->idx++;
+    vio_mb();
+    vio_wr(d->mmio, VIO_QUEUE_NOTIFY, 0);
+
+    uint64_t timeout = hal_cycles() + hal_cycles_per_sec() * 2u;
+    while (d->used->idx == d->last_used) {
+        if (hal_cycles() > timeout) {
+            hal_spin_unlock(&g_vio_io_lock);
+            hal_irq_restore(flags);
+            return -1;
+        }
+        __asm__ volatile("yield");
+    }
+    vio_rmb();
+    uint32_t id = d->used->ring[d->last_used % VIO_QUEUE_SIZE].id;
+    d->last_used++;
+    int ok = (id == 0 && d->status == 0);
+
+    hal_spin_unlock(&g_vio_io_lock);
+    hal_irq_restore(flags);
+    return ok ? 0 : -1;
+}
+
 int hal_blk_count(void)
 {
     vio_init();
@@ -349,4 +402,13 @@ int hal_blk_write(int index, uint64_t lba, const void *buf, uint32_t sectors)
         return -1;
     }
     return vio_request(&g_vio[index], VIO_REQ_OUT, lba, (void *)buf, sectors);
+}
+
+int hal_blk_flush(int index)
+{
+    vio_init();
+    if (index < 0 || index >= g_vio_count) {
+        return -1;
+    }
+    return vio_flush(&g_vio[index]);
 }

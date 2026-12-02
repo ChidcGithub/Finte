@@ -10,6 +10,11 @@
 
 #include <stdio.h>
 #include <string.h>
+#if defined(_WIN32)
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
 
 #define HOST_BLK_MAX 8
 
@@ -129,4 +134,23 @@ int hal_blk_write(int index, uint64_t lba, const void *buf, uint32_t sectors)
     }
     fflush(b->f);
     return 0;
+}
+
+int hal_blk_flush(int index)
+{
+    if (index < 0 || index >= g_blk_count || !g_blk[index].used) {
+        return -1;
+    }
+    host_blk_t *b = &g_blk[index];
+    if (!b->writable) {
+        return 0;
+    }
+    if (fflush(b->f) != 0) {
+        return -1;
+    }
+#if defined(_WIN32)
+    return _commit(_fileno(b->f)) == 0 ? 0 : -1;
+#else
+    return fsync(fileno(b->f)) == 0 ? 0 : -1;
+#endif
 }

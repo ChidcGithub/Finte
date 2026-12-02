@@ -109,7 +109,7 @@ def main():
         print("lfc1ck: bad magic")
         return 1
     version, flags = struct.unpack_from("<HH", sb, 4)
-    if version not in (1, 2):
+    if version not in (1, 2, 3):
         errors.append(f"unsupported version {version}")
     if flags & 1 and fnv1a(sb[:508]) != rd32(sb, 508):
         errors.append("bad superblock checksum")
@@ -117,8 +117,11 @@ def main():
     root_start = rd32(sb, 16)
     root_size = rd32(sb, 20)
     next_free = rd32(sb, 84)
+    generation = rd32(sb, 88)
     journal_start = rd32(sb, 96)
     journal_sectors = rd32(sb, 100)
+    journal_flags = rd32(sb, 108)
+    max_data = rd32(sb, 112)
     label = sb[28:60].split(b"\0", 1)[0]
     uuid = sb[60:76]
     if total > len(img) // SECTOR:
@@ -128,17 +131,40 @@ def main():
             errors.append("bad lfc1 journal extent")
         elif journal_start * SECTOR < 16 * 1024:
             errors.append("lfc1 journal overlaps metadata")
+    if version >= 3:
+        payload = max(0, journal_sectors - 5) * SECTOR
+        if not journal_flags & 1:
+            errors.append("lfc1 v3 data journal flag is missing")
+        if journal_sectors < 6:
+            errors.append("lfc1 v3 journal is too small")
+        if max_data < 64 * 1024 or max_data > 8 * 1024 * 1024:
+            errors.append(f"bad lfc1 extent limit {max_data}")
+        if max_data > payload:
+            errors.append("lfc1 extent limit exceeds the journal")
     ranges = []
     root = parse_dir(img, root_start, root_size, 0, ranges, errors)
     if root is not None:
         used_end = max((b for _, b, _ in ranges), default=0)
+        largest = mklfc1.largest_file(root)
         if version >= 2 and next_free < used_end:
             errors.append("next_free points into the live tree")
         if journal_start and used_end > journal_start:
             errors.append("live tree overlaps lfc1 journal")
         if journal_start and next_free > journal_start:
             errors.append("next_free overlaps lfc1 journal")
+        if version >= 3 and largest > max_data:
+            errors.append(f"file of {largest} bytes exceeds the extent limit")
         check_ranges(ranges, errors)
+    if version >= 3 and journal_start and journal_start + 5 <= total:
+        rec = bytes(img[(journal_start + 4) * SECTOR:
+                        (journal_start + 5) * SECTOR])
+        if len(rec) == SECTOR and rd32(rec, 0) == 0x314A444C and \
+                fnv1a(rec[:508]) == rd32(rec, 508):
+            target = rd32(rec, 8)
+            size = rd32(rec, 12)
+            if size == 0 or target < rd32(sb, 24) or \
+                    target * SECTOR + size > journal_start * SECTOR:
+                errors.append("lfc1 data journal target is outside the data area")
     if args.list and root is not None:
         mklfc1.print_tree(root)
     if errors:
@@ -146,8 +172,9 @@ def main():
         for e in errors:
             print("  " + e)
         return 1
+    extra = f" max_data={max_data} gen={generation}" if version >= 3 else ""
     print(f"lfc1ck: OK  version={version} label={label.decode('utf-8','replace')} "
-          f"files={len(ranges)} size={len(img)} next_free={next_free}")
+          f"files={len(ranges)} size={len(img)} next_free={next_free}{extra}")
     if args.compact:
         generation = rd32(sb, 88) + 1
         size, nf = mklfc1.pack_image(root, args.compact, label, len(img),

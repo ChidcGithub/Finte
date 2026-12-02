@@ -477,12 +477,15 @@ The disk manager is a thin layer over block devices and filesystems:
   prefix. Absolute shell paths are resolved by longest-prefix match; relative
   names stay on the current disk directory or the ramdisk.
 - **Filesystems**: NTFS, ext4 and lfc1 implement `fdfs_ops_t` in
-  `src/core/fs_internal.h`. NTFS and ext4 are read-only. lfc1 v2 is writable.
+  `src/core/fs_internal.h`. NTFS and ext4 are read-only. lfc1 v3 is writable,
+  with a superblock commit journal, a data redo record and online compaction.
 - **lfc1 writes**: mount loads the whole tree into RAM (512 nodes, 8 MiB data,
-  64 KiB directory blobs). Mutations update RAM only. `sync` assigns fresh
-  extents at `next_free`, writes directories and files, then writes a new
-  superblock last; an interrupted sync leaves the previous tree valid. Old trees
-  are reclaimed with `tools/lfc1ck.py --compact`.
+  64 KiB directory blobs). Mutations update RAM only. `sync` writes every
+  extent through a data redo record, then writes a new superblock last; an
+  interrupted sync leaves the previous tree valid. When the append area is
+  full, sync rewrites the tree into the dead space below it, so old generations
+  are reclaimed online. `tools/lfc1ck.py --compact` can still compact an image
+  from the host.
 - **Read cache**: eight 4 KiB read-through entries, invalidated on any write to
   the mount.
 - **File handles**: opened disk files are core nodes with READ/WRITE rights.
@@ -490,7 +493,7 @@ The disk manager is a thin layer over block devices and filesystems:
   calling the filesystem, so the shell cannot bypass its own authority.
 
 There is no block allocator, VFS inode cache or page cache; lfc1 has a small
-superblock journal. `docs/disk.md`
+superblock journal and a one-extent data redo record. `docs/disk.md`
 contains the command reference, the on-disk lfc1 layout and the exact NTFS/ext4
 coverage.
 
@@ -629,7 +632,8 @@ firmware-call window. Platform-specific boot data and UEFI hooks live in
 
 The trade-offs are equally explicit: preemptive but coarse-grained SMP (a
 global core lock), static flow affinity, one shared user address space, static
-table limits, append-only lfc1, and a small Linux subset.
+table limits, copy-on-write lfc1 with online compaction, and a small Linux
+subset.
 These are the boundaries of v0.0.2, not accidents.
 
 ## 15. Comparison with Linux

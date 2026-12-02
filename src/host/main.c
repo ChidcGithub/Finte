@@ -1,3 +1,6 @@
+#if defined(_WIN32)
+#define _CRT_SECURE_NO_WARNINGS
+#endif
 #include "finte/finte.h"
 #include "finte/cas.h"
 #include "finte/demo.h"
@@ -233,6 +236,7 @@ static int cmd_disk(int argc, char **argv)
     if (argc < 4) {
         printf("usage: finte disk <image> list\n");
         printf("       finte disk <image> ls|cat|stat|info <partition> [path]\n");
+        printf("       finte disk <image> put <partition> <local> <remote>\n");
         return 1;
     }
     if (hal_blk_add_image(argv[2]) != 0) {
@@ -267,6 +271,57 @@ static int cmd_disk(int argc, char **argv)
             return 1;
         }
         finte_disk_sync();
+        return 0;
+    }
+    if (strcmp(op, "put") == 0) {
+        if (argc < 7) {
+            printf("put: missing local or remote path\n");
+            return 1;
+        }
+        FILE *in = fopen(argv[5], "rb");
+        if (!in) {
+            printf("put: cannot open %s\n", argv[5]);
+            return 1;
+        }
+        char rpath[FDISK_PATH_MAX];
+        snprintf(rpath, sizeof(rpath), "/mnt/%s", argv[6]);
+        for (char *q = rpath; *q; q++) {
+            if (*q == '\\') {
+                *q = '/';
+            }
+        }
+        fhandle_t fh;
+        int rc = finte_disk_file_open(rpath, FINTE_OPEN_WRITE |
+                                      FINTE_OPEN_CREATE | FINTE_OPEN_TRUNC,
+                                      &fh);
+        if (rc != 0) {
+            printf("put: %s (%d)\n", finte_disk_error(rc), rc);
+            fclose(in);
+            return 1;
+        }
+        uint8_t buf[4096];
+        size_t n;
+        int64_t total = 0;
+        while ((n = fread(buf, 1, sizeof(buf), in)) > 0) {
+            int64_t w = finte_file_handle_write(fh, buf, n);
+            if (w != (int64_t)n) {
+                printf("put: %s (%d)\n",
+                       finte_disk_error(w < 0 ? (int)w : FINTE_ERR_IO),
+                       w < 0 ? (int)w : FINTE_ERR_IO);
+                finte_file_handle_close(fh);
+                fclose(in);
+                return 1;
+            }
+            total += w;
+        }
+        fclose(in);
+        finte_file_handle_close(fh);
+        rc = finte_disk_sync();
+        if (rc != 0) {
+            printf("sync: %s (%d)\n", finte_disk_error(rc), rc);
+            return 1;
+        }
+        printf("put: %lld bytes -> %s\n", (long long)total, argv[6]);
         return 0;
     }
     if (strcmp(op, "write") == 0) {
