@@ -123,6 +123,9 @@ fret_t finte_flow_start(fhandle_t flow)
     }
     if (!t->ctx) {
         t->ctx = hal_ctx_create(flow_entry_trampoline, f, FINTE_FLOW_STACK);
+        if (t->ctx) {
+            t->ctx->fs_base = t->initial_fs_base;
+        }
     }
     if (!t->ctx) {
         finte_core_unlock();
@@ -297,6 +300,37 @@ void finte_flow_stop(fflow_t *f)
     finte_core_unlock();
 }
 
+static void linux_thread_exit(fflow_t *f, fproc_t *p, int code)
+{
+    if (!f || !p) {
+        return;
+    }
+    if (f->thread && f->thread->clear_child_tid) {
+        uint32_t zero = 0;
+        (void)finte_user_copy_out(f, f->thread->clear_child_tid, &zero,
+                                  sizeof(zero));
+        f->thread->clear_child_tid = 0;
+    }
+    if (p->thread_count) {
+        p->thread_count--;
+    }
+    if (f == p->flow) {
+        p->flow = NULL;
+    }
+    f->user = NULL;
+    if (p->thread_count != 0) {
+        return;
+    }
+    p->space = NULL;
+    p->exit_code = (uint32_t)code;
+    if (p->parent && p->parent->flow) {
+        p->parent->sigs[FPROC_SIGCHLD].pending = 1;
+        if (p->parent->flow->thread) {
+            finte_sched_wake_thread(p->parent->flow->thread);
+        }
+    }
+}
+
 void finte_flow_exit(fflow_t *f, int code)
 {
     if (!f || !f->thread) {
@@ -313,7 +347,9 @@ void finte_flow_exit(fflow_t *f, int code)
         t->release_space = f->space;
         f->space = NULL;
     }
-    if (f->user) {
+    if (f->user && f->persona == FINTE_PERSONA_LINUX) {
+        linux_thread_exit(f, (fproc_t *)f->user, code);
+    } else if (f->user) {
         fproc_t *p = (fproc_t *)f->user;
         p->space = NULL;
         p->flow = NULL;

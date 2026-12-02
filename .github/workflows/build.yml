@@ -16,7 +16,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang lld gcc-aarch64-linux-gnu \
             qemu-system-x86 qemu-system-arm qemu-efi-aarch64 ovmf \
-            e2fsprogs ntfs-3g dosfstools
+            e2fsprogs ntfs-3g dosfstools musl-tools
       - name: Build images
         run: make images
       - name: Show toolchain
@@ -48,6 +48,8 @@ jobs:
         run: make install-test
       - name: Run lfc1 capacity test
         run: make capacity-test
+      - name: Run Linux static musl test
+        run: make linux-test
       - name: Run x86 process ABI test
         run: make abi-test
       - name: Run polled NVMe test

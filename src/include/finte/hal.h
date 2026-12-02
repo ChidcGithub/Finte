@@ -25,6 +25,9 @@ typedef enum {
  * register may keep `self` first. */
 typedef struct fcpu {
     struct fcpu *self;
+    /* Fixed offsets used by the x86_64 syscall-instruction entry stub. */
+    uint64_t user_kstack;
+    uint64_t user_rsp_tmp;
     struct fflow *current;
     struct fthread *current_thread;
     struct fhal_ctx *sched_ctx;
@@ -56,6 +59,7 @@ struct fhal_ctx {
     void *stack;
     size_t stack_size;
     uint64_t addr_space; /* platform page-table root, 0 = keep current */
+    uint64_t fs_base;    /* user TLS base restored on every switch */
     uint64_t sp;         /* platform context stack pointer */
 };
 
@@ -88,6 +92,10 @@ void hal_watchdog_resume(void);
 int hal_watchdog_strikes(void);
 const char *hal_watchdog_last(void);
 void hal_watchdog_clear(void);
+
+/* Per-thread user TLS base. x86_64 uses IA32_FS_BASE, arm64 TPIDR_EL0. */
+void hal_user_set_fs(uint64_t base);
+uint64_t hal_user_get_fs(void);
 
 /* CPU-local state and SMP primitives. */
 fcpu_t *hal_cpu_self(void);

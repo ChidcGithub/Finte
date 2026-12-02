@@ -1254,6 +1254,22 @@ static void cmd_user(const sh_ctx_t *ctx)
     }
 }
 
+static void cmd_linux(const sh_ctx_t *ctx)
+{
+    const char *name = sh_arg(ctx, 1);
+    if (!name || !*name) {
+        sh_puts("usage: linux <elf>  (static-pie Linux binary in the ramdisk)\n");
+        return;
+    }
+    sh_sync();
+    int rc = finte_usermode_linux_run(name);
+    if (rc != 0) {
+        sh_printf("linux: %s\n", finte_disk_error(rc));
+        return;
+    }
+    sh_puts("linux: OK\n");
+}
+
 static void cmd_procs(const sh_ctx_t *ctx)
 {
     (void)ctx;
@@ -1685,6 +1701,7 @@ static const sh_command_t sh_command_table[] = {
     { "help", "this list; -v shows descriptions", cmd_help },
     { "hexdump", "hex and ASCII dump", cmd_hexdump },
     { "hwtest", "physical-hardware validation suite", cmd_hwtest },
+    { "linux", "run a static Linux x86_64 ELF from the ramdisk", cmd_linux },
     { "ls", "list ramdisk or mounted files", cmd_ls },
     { "mem", "heap and core counters", cmd_mem },
     { "mkdir", "create a directory", cmd_mkdir },

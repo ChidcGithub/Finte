@@ -18,6 +18,7 @@ ARM64_LD ?= aarch64-linux-gnu-ld
 ARM64_TARGET ?= aarch64-none-elf
 QEMU_ARM64 ?= qemu-system-aarch64
 PYTHON   ?= python3
+MUSL_CC  ?= musl-gcc
 BUILD    ?= build
 $(shell mkdir -p $(BUILD))
 VERSION_HEADER := $(BUILD)/finte_version.h
@@ -52,6 +53,7 @@ ARM64_USER_ELF := $(addprefix $(BUILD)/arm64/,$(addsuffix .elf,$(USER_PROGS)))
 HEADERS := $(wildcard src/include/finte/*.h) $(wildcard src/arch/x86_64/*.h)
 CORE_SRC := src/core/util.c src/core/object.c src/core/cap.c src/core/arena.c src/core/channel.c \
             src/core/flow.c src/core/sched.c src/core/verb.c src/core/compat_linux.c \
+            src/core/linux_user.c \
             src/core/demo.c src/core/guest_linux.c src/core/selftest.c src/core/initrd.c \
             src/core/disk.c src/core/lfc1.c src/core/ext4.c src/core/ntfs.c src/core/file.c \
             src/core/lock.c src/core/cas.c src/core/ansi.c src/core/watchdog.c \
@@ -86,7 +88,7 @@ ARM64_OBJ := $(patsubst %.c,$(BUILD)/arm64/obj/%.o,$(ARM64_SRC)) \
         bench demo compat qemu qemu-uefi qemu-uefi-test qemu-kernel qemu-test \
         disk-image disk-test qemu-disk-test qemu-uefi-disk-test journal-test \
         ext4-write-test net-test fat-test recovery-test install-test \
-        capacity-test \
+        capacity-test linux-test \
         user clean FORCE \
         arm64 arm64-test arm64-uefi-test arm64-disk-test arm64-uefi-disk-test \
         abi-test qemu-arm64 images iso vmware nvme-test xhci-test
@@ -291,6 +293,33 @@ $(BUILD)/finte.img: $(BUILD)/boot.bin $(BUILD)/stage2.bin $(BUILD)/kernel64.bin 
 	  --stage2 $(BUILD)/stage2.bin --kernel $(BUILD)/kernel64.bin \
 	  --ramdisk $(BUILD)/initrd.bin --efi $(BUILD)/uefi/BOOTX64.EFI \
 	  --out $@
+
+# Linux static-pie validation image. Kept separate from the normal image so a
+# cross-musl toolchain is only needed for this target.
+$(BUILD)/musl_hello.elf: tools/musl_hello.c
+	@mkdir -p $(BUILD)
+	$(MUSL_CC) -static-pie -O2 -o $@ $<
+
+$(BUILD)/musl_pthread.elf: tools/musl_pthread.c
+	@mkdir -p $(BUILD)
+	$(MUSL_CC) -static-pie -O2 -pthread -o $@ $<
+
+$(BUILD)/initrd-linux.bin: $(wildcard src/ramdisk/*) $(BUILD)/musl_hello.elf \
+                           $(BUILD)/musl_pthread.elf tools/mkinitrd.py
+	$(PYTHON) tools/mkinitrd.py --dir src/ramdisk --out $@ \
+	  --extra musl_hello.elf=$(BUILD)/musl_hello.elf \
+	  --extra musl_pthread.elf=$(BUILD)/musl_pthread.elf
+
+$(BUILD)/finte-linux.img: $(BUILD)/boot.bin $(BUILD)/stage2.bin \
+                          $(BUILD)/kernel64.bin $(BUILD)/initrd-linux.bin \
+                          $(BUILD)/uefi/BOOTX64.EFI tools/mkimage.py tools/mkfat32.py
+	$(PYTHON) tools/mkimage.py --boot $(BUILD)/boot.bin \
+	  --stage2 $(BUILD)/stage2.bin --kernel $(BUILD)/kernel64.bin \
+	  --ramdisk $(BUILD)/initrd-linux.bin --efi $(BUILD)/uefi/BOOTX64.EFI \
+	  --out $@
+
+linux-test: $(BUILD)/finte-linux.img
+	bash tools/qemu_linux_test.sh
 
 # A BIOS-only El Torito floppy image (1.44 MB). It contains the same stage-1,
 # stage-2, kernel and ramdisk as finte.img and boots both as a QEMU floppy and

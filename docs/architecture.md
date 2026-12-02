@@ -324,11 +324,14 @@ small: 23 verbs. See [abi.md](abi.md). Verbs dispatch through a direct-indexed
 handler table; the Linux personality uses a sorted syscall table and binary
 search.
 
-Native flows call the dispatcher directly. The ring-3 demo uses a separate
-`int 0x80` gate with a minimal `write`/`exit`/`getpid` ABI in
-`src/arch/x86_64/usermode.c`; general verbs do not yet cross the trap, and user
-pointers are only range-checked against the 64 MiB user limit. A production
-user ABI needs per-flow address spaces and copy-in/copy-out validation.
+Native flows call the dispatcher directly. Ring-3 programs use a per-process
+address space and two entry paths in `src/arch/x86_64/usermode.c`: the native
+demo ABI through `int 0x80`, and the Linux static-ELF ABI through the `syscall`
+instruction (`LSTAR`/`STAR`/`SFMASK`, XMM state in the context switch, FS base
+restored per thread). User pointers are copied in/out page by page after a
+range check rather than dereferenced directly. The Linux path currently
+expects a static-pie ET_DYN image or an ET_EXEC image linked inside the 4 GiB
+user window.
 
 ## 8. Linux persona
 
@@ -359,6 +362,31 @@ It provides:
 The core does not know what a path is. The persona owns the directory object and resolves names. This keeps naming policy out of the trusted core and makes alternative namespaces possible (a graph service registry, a capability-only UI, etc.).
 
 See [compat.md](compat.md) for supported numbers, return conventions and limitations.
+
+### 8.1 Ring-3 static Linux ELF
+
+`src/core/linux_user.c` is a separate syscall surface for user processes
+whose Flow carries `FINTE_PERSONA_LINUX`. It does not go through capability
+fds; it uses the process fd table, private address space and copy-in/copy-out
+helpers in `src/core/process.c`.
+
+- `proc_load_elf_linux` maps ET_DYN segments at the bottom of the 4 GiB user
+  window (or accepts ET_EXEC already linked there), zeroes BSS and points
+  `AT_PHDR` at the in-image program headers. musl's `rcrt1` self-relocator
+  therefore sees the load bias correctly.
+- `proc_setup_linux_stack` builds `argc/argv/envp/auxv`, including
+  `AT_PAGESZ`, `AT_ENTRY`, `AT_RANDOM`, `AT_EXECFN` and `AT_PLATFORM`.
+- `um_syscall_entry` saves the user frame, switches to the guarded kernel
+  stack from the per-CPU block, calls `finte_linux_proc_syscall`, and returns
+  with `sysretq`. SSE2 is enabled on every CPU because x86_64 libc code uses
+  XMM registers even when the kernel is built `-mgeneral-regs-only`.
+- `clone(CLONE_VM)` creates another Flow in the same `fproc`/address space,
+  copies the parent's syscall register frame with `RAX=0`, restores the
+  supplied TLS base, and writes the child TID for `pthread_join`. `futex` is
+  currently a bounded cooperative poll; the real wait-queue object is still
+  on the roadmap.
+- `make linux-test` builds `tools/musl_hello.c` and `tools/musl_pthread.c`
+  with the stock `musl-gcc -static-pie` and verifies both in QEMU.
 
 ## 9. Boot path
 
@@ -665,7 +693,7 @@ These are the boundaries of v0.0.2, not accidents.
 | scheduling | CFS/EEVDF, preemptive, SMP | two-band per-CPU FIFO, preemptive, up to 8 CPUs |
 | IPC | pipes, sockets, shared memory | fixed messages + cap transfer + arena |
 | error style | return value + errno | status + value |
-| compatibility | native | Linux persona subset + minimal ring-3 ELF |
-| isolation | MMU + rings | ring 3 for one demo address space; native flows ring 0 |
+| compatibility | native | Linux persona subset + ring-3 static-pie musl |
+| isolation | MMU + rings | ring 3 for user processes; native flows ring 0 |
 
 The point is not that one is universally better. Finte explores what a core looks like when authority and finiteness are the primary design constraints, and then adds enough Linux shape to run useful code.

@@ -41,6 +41,16 @@ uint32_t hal_cpu_count(void)
     return 1;
 }
 
+void hal_user_set_fs(uint64_t base)
+{
+    (void)base;
+}
+
+uint64_t hal_user_get_fs(void)
+{
+    return 0;
+}
+
 void hal_cpu_install(fcpu_t *cpu)
 {
     (void)cpu;

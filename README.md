@@ -26,6 +26,7 @@ Finte is a from-scratch x86_64/arm64 system core and a small CLI OS. It has its 
 - **Startup POST** checks boot protocol, boot info, CPU mode, GDT/IDT, kernel mapping, TSC and heap, then runs **147 core checks** before the shell starts.
 - **Disk manager** with MBR/GPT partitions, ATA PIO (BIOS), AHCI (UEFI; firmware Block I/O only if `fw_services`), writable **lfc1 v4** with a data redo record and incremental sync, writable **ext4** for extent volumes with a clean journal, writable **FAT32**, and read-only **NTFS**. An 8-entry read cache, superblock-last sync, host `lfc1ck.py` validation/compaction, and capability-backed file handles.
 - **Networking**: PCI configuration space discovery of the AMD PCnet-PCI NIC, a polled Ethernet driver, ARP, IPv4, ICMP echo and a TCP client. The shell's `net` command prints the MAC/address, configures a static IPv4 address, resolves ARP, pings, and runs a TCP exchange. Native `socket`/`connect`/`send`/`recv` syscalls expose the same stack to user programs, and `netuser` runs a ring-3 TCP client (`user net.elf`). `make net-test` checks the userland client against a host loopback server.
+- **Static Linux userspace**: the `linux` shell command runs real static-pie musl binaries in a private ring-3 address space with a Linux initial stack/auxv, `syscall` entry, FS-based TLS, `clone(CLONE_VM)` threads and a polling `futex`. `make linux-test` validates a musl hello (TLS/malloc/clock/getrandom) and a real `pthread_create`/`pthread_join`. This is separate from the older capability-flow `compat` persona.
 - **Shell** with `cd`/`pwd`, `write`, `mkdir`, `rm`, `touch`, `cp`, `mv`, `head`, `tail`, `hexdump`, `tree`, `df`, `sync`, history, arrows, home/end/delete and tab completion, in addition to the diagnostic commands.
 - **Timer preemption**: PIT at 100 Hz on the x86 BSP, calibrated LAPIC timers on x86 APs, and the AArch64 generic timer through GICv2 PPI 30. Flows run with interrupts enabled; the scheduler and verb dispatcher run with them off. The `preempt` command proves two non-yielding flows make progress.
 - **Flow/Thread split**: each Flow now owns an internal `fthread_t` with its own context, stack, CPU affinity, scheduling state and runtime accounting; Fuel, capabilities and task state stay on the Flow. User-visible Thread creation and Parallel Flows are future work.
@@ -87,6 +88,7 @@ make net-test       # userland TCP client over a PCI NIC, host loopback peer
 make recovery-test  # UEFI loader falls back to KERNEL.BAK
 make install-test   # installer dry-run, write and boot-area backup
 make capacity-test  # 10 MiB of files on a 32 MiB lfc1 image
+make linux-test     # real static-pie musl hello + pthread in QEMU
 make qemu-disk-test      # BIOS + ATA PIO + three filesystems
 make qemu-uefi-disk-test # UEFI + AHCI + three filesystems
 make demo           # host-side native pipeline
@@ -437,12 +439,27 @@ The `linux64` persona translates Linux syscall numbers into Finte verbs, then va
 
 `finte compat` runs a guest that opens and reads `/hello.txt`, calls `uname`, reads the monotonic clock, asks `mmap` for an arena-backed page, writes through the returned pointer, calls `brk`, and gets random bytes. The same flow runs on bare metal.
 
-This is **ABI-shaped compatibility**, not full binary compatibility. The Linux
-persona still runs as a kernel flow with a read-only RAMFS. Separately, `user`
-runs an isolated ring-3 ELF process and `procs` demonstrates private address
-spaces, capability IPC, shared memory and `time`/`sleep` syscalls. There is no
-libc/TLS, no signal delivery, and no general Linux binary loader yet. See
-[docs/compat.md](docs/compat.md) for the exact table and limits.
+There is also a **ring-3 static Linux ELF path**, separate from the
+capability-flow translator. `linux <file>` loads an ET_DYN static-pie binary
+(or an ET_EXEC binary linked inside Finte's 4 GiB user window), builds the
+Linux initial stack and `auxv`, and enters through the `syscall` instruction
+with an FS-based TLS base. The current surface covers `read`/`write`/`writev`,
+`brk`, anonymous `mmap`/`mprotect`/`munmap`, `arch_prctl(ARCH_SET_FS)`,
+`clock_gettime`, `getrandom`, `uname`, `ioctl(TTY)`, `set_tid_address`,
+`CLONE_VM` threads, a polling `futex`, `exit` and `exit_group`.
+
+`make linux-test` builds two unmodified programs with the real musl toolchain
+(`musl-gcc -static-pie`) and runs them in QEMU. The first exercises TLS,
+`malloc`/`brk`, the monotonic clock and `getrandom`; the second creates and
+joins a `pthread`, proving `clone`/FS base restoration. The older `finte
+compat` capability-flow guest still runs on bare metal.
+
+This is still **ABI-shaped compatibility**, not full binary compatibility.
+Signals, file-backed Linux syscalls, `execve` and the dynamic linker are not
+implemented; `futex` polling is a cooperative placeholder rather than a wait
+queue. The capability-flow persona continues to run as a kernel flow with a
+read-only RAMFS, while the static ELF path uses a private ring-3 address
+space. See [docs/compat.md](docs/compat.md) for the exact table and limits.
 
 ## Performance
 
@@ -539,8 +556,8 @@ The performance argument is structural: handles are direct indexes, capability c
   capped at 64 pages. The user stack starts at four pages and grows on demand
   to 64 pages; a fault below the 256 KiB stack region kills the process (the
   hard guard). Swap is explicit (`MADV_PAGEOUT`) rather than automatically
-  reclaimed under PMM pressure. The Linux persona still lacks a full
-  libc/TLS/dynamic-linker layer.
+  reclaimed under PMM pressure. The static Linux path now covers FS-based
+  musl TLS and CLONE_VM threads but still lacks signals and the dynamic linker.
 - **SMP fork/sleep stress.** The x86 process ABI suite is pinned to the BSP and
   the arm64 suite runs 4 CPUs. Simultaneous fork + sleep + migration is not yet
   a claimed stress-tested configuration.
@@ -584,8 +601,12 @@ The performance argument is structural: handles are direct indexes, capability c
   under VMware Workstation UEFI; see
   [hardware-validation.md](docs/hardware-validation.md). Physical arm64 still
   needs DTB/ACPI platform discovery.
-- **Full Linux ABI.** No libc/TLS setup, no `fork`, no `clone`, no `futex`, no
-  dynamic linker.
+- **Full Linux ABI.** Static-pie binaries and ET_EXEC binaries linked inside
+  the 4 GiB user window run with musl. `clone(CLONE_VM)` threads and FS-based
+  TLS work; `futex` is a 5-second cooperative poll, not a kernel wait queue.
+  There is no signal delivery, no file-backed Linux syscall surface, no
+  `execve`, no dynamic linker, and non-PIE binaries linked at the usual
+  0x400000 address are rejected.
 - **Arena slice lifetime.** A reserved page slice lasts until the arena is
   destroyed; dropping a scoped cap does not unreserve it.
 - **User page permissions.** Code is mapped RX and data/stack/mmap pages RW-NX;
@@ -595,9 +616,9 @@ The performance argument is structural: handles are direct indexes, capability c
   randomized per process (`aslrtest`); there is no stack ASLR/PIE or
   filesystem permission model yet.
 
-Roadmap order: userland socket ABI and Linux libc/TLS → writable NTFS and ext4
-journaling → installer/update and signed UEFI → per-core scheduler shards →
-arm64 ACPI/DTB + GICv3.
+Roadmap order: Linux dynamic linker/execve and a real futex wait queue →
+writable NTFS and ext4 journaling → installer/update and signed UEFI →
+per-core scheduler shards → arm64 ACPI/DTB + GICv3.
 
 ## Repository map
 

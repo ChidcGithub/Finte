@@ -31,7 +31,32 @@ static uint8_t g_gdt_ready[FINTE_MAX_CPUS];
 extern void um_load_gdt(const gdtr64_t *g);
 extern void um_enter(uint64_t rip, uint64_t rsp, uint64_t flags)
     __attribute__((noreturn));
+extern void um_syscall_entry(void);
 extern void faults_set_kernel_cs(uint16_t cs);
+
+static void wrmsr(uint32_t msr, uint64_t value)
+{
+    uint32_t lo = (uint32_t)value;
+    uint32_t hi = (uint32_t)(value >> 32);
+    __asm__ volatile("wrmsr" : : "c"(msr), "a"(lo), "d"(hi));
+}
+
+static void enable_syscall_instruction(void)
+{
+    uint32_t lo;
+    uint32_t hi;
+    __asm__ volatile("rdmsr" : "=a"(lo), "=d"(hi) : "c"(0xC0000080u));
+    if ((lo & 1u) == 0) {
+        lo |= 1u; /* EFER.SCE */
+        __asm__ volatile("wrmsr" : : "c"(0xC0000080u), "a"(lo), "d"(hi));
+    }
+    /* Return to user CS=0x23/SS=0x1B from kernel CS=0x08. */
+    wrmsr(0xC0000081u, ((uint64_t)0x13u << 48) | ((uint64_t)0x08u << 32));
+    wrmsr(0xC0000082u, (uint64_t)(uintptr_t)&um_syscall_entry);
+    /* TF|IF|DF|NT|RF|AC must be clear while the kernel uses the user stack
+     * slot before switching to the guarded kernel stack. */
+    wrmsr(0xC0000084u, 0x54700u);
+}
 
 static void gdt_set(uint64_t *gdt, int index, uint64_t value)
 {
@@ -43,6 +68,7 @@ static void build_gdt(uint32_t cpu)
     if (cpu >= FINTE_MAX_CPUS) {
         return;
     }
+    hal_cpu_enable_sse();
     uint64_t *gdt = g_gdt[cpu];
     tss64_t *tss = &g_tss[cpu];
     uint64_t base = (uint64_t)(uintptr_t)tss;
@@ -76,10 +102,12 @@ void hal_user_bind_stack(void *top)
     }
     if (!g_gdt_ready[cpu]) {
         build_gdt(cpu);
+        enable_syscall_instruction();
         g_gdt_ready[cpu] = 1;
     }
-    uint64_t rsp0 = (uint64_t)(uintptr_t)top;
-    g_tss[cpu].rsp0 = (rsp0 & ~0xFull) - 16u;
+    uint64_t rsp0 = ((uint64_t)(uintptr_t)top & ~0xFull) - 16u;
+    g_tss[cpu].rsp0 = rsp0;
+    hal_cpu_self()->user_kstack = rsp0;
 }
 
 void usermode_prepare_cpu(uint32_t cpu)
@@ -88,6 +116,7 @@ void usermode_prepare_cpu(uint32_t cpu)
         return;
     }
     build_gdt(cpu);
+    enable_syscall_instruction();
     g_gdt_ready[cpu] = 1;
 }
 
@@ -108,4 +137,20 @@ void usermode_syscall(uint64_t *regs)
     if (p) {
         finte_process_signal_check(p, regs);
     }
+}
+
+/* syscall instruction frame: regs[0..14] are r15..rax in the same order as
+ * the int 0x80 frame. regs[15..17] hold the user RIP, RFLAGS and RSP. */
+void usermode_linux_syscall(uint64_t *regs)
+{
+    fflow_t *f = finte_flow_current();
+    fproc_t *p = (f && f->user) ? (fproc_t *)f->user : NULL;
+    uint64_t args[6];
+    args[0] = regs[9];  /* rdi */
+    args[1] = regs[10]; /* rsi */
+    args[2] = regs[11]; /* rdx */
+    args[3] = regs[5];  /* r10 */
+    args[4] = regs[7];  /* r8 */
+    args[5] = regs[6];  /* r9 */
+    regs[14] = finte_linux_proc_syscall(p, regs[14], args, regs);
 }

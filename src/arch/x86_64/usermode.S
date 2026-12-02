@@ -53,6 +53,55 @@ isr128:
     jmp um_restore
 .size isr128, . - isr128
 
+/* Linux x86_64 syscall instruction entry. GS still addresses the kernel's
+ * per-CPU block, so %gs:8 is the guarded kernel stack supplied by
+ * hal_user_bind_stack and %gs:16 is the scratch user-RSP slot. */
+.globl um_syscall_entry
+.type um_syscall_entry, @function
+um_syscall_entry:
+    movq %rsp, %gs:16
+    movq %gs:8, %rsp
+    pushq %gs:16             /* frame[17] user RSP */
+    pushq %r11               /* frame[16] user RFLAGS */
+    pushq %rcx               /* frame[15] user RIP */
+    pushq %rax               /* frame[14] syscall number/return */
+    pushq %rbx               /* frame[13] */
+    pushq %rcx               /* frame[12] */
+    pushq %rdx               /* frame[11] */
+    pushq %rsi               /* frame[10] */
+    pushq %rdi               /* frame[9] */
+    pushq %rbp               /* frame[8] */
+    pushq %r8                /* frame[7] */
+    pushq %r9                /* frame[6] */
+    pushq %r10               /* frame[5] */
+    pushq %r11               /* frame[4] */
+    pushq %r12               /* frame[3] */
+    pushq %r13               /* frame[2] */
+    pushq %r14               /* frame[1] */
+    pushq %r15               /* frame[0] */
+    movq %rsp, %rdi
+    call usermode_linux_syscall
+    popq %r15
+    popq %r14
+    popq %r13
+    popq %r12
+    popq %r11
+    popq %r10
+    popq %r9
+    popq %r8
+    popq %rbp
+    popq %rdi
+    popq %rsi
+    popq %rdx
+    popq %rcx
+    popq %rbx
+    popq %rax
+    popq %rcx                /* user RIP */
+    popq %r11                /* user RFLAGS */
+    popq %rsp                /* user RSP */
+    sysretq
+.size um_syscall_entry, . - um_syscall_entry
+
 .globl um_restore
 .type um_restore, @function
 um_restore:

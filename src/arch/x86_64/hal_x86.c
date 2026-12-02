@@ -370,8 +370,23 @@ void hal_heap_info(uint64_t *used, uint64_t *total)
     }
 }
 
+void hal_cpu_enable_sse(void)
+{
+    uint64_t cr0;
+    uint64_t cr4;
+    __asm__ volatile("mov %%cr0, %0" : "=r"(cr0));
+    cr0 &= ~((1ull << 2) | (1ull << 3)); /* clear EM and TS */
+    cr0 |= 1ull << 1;                    /* MP */
+    __asm__ volatile("mov %0, %%cr0" : : "r"(cr0) : "memory");
+    __asm__ volatile("mov %%cr4, %0" : "=r"(cr4));
+    cr4 |= (1ull << 9) | (1ull << 10); /* OSFXSR | OSXMMEXCPT */
+    __asm__ volatile("mov %0, %%cr4" : : "r"(cr4) : "memory");
+    __asm__ volatile("fninit");
+}
+
 void hal_init(void)
 {
+    hal_cpu_enable_sse();
     uint64_t start_cycles = hal_cycles();
     calibrate_tsc();
     g_console_start_ns = cycles_to_ns(start_cycles);
@@ -437,11 +452,27 @@ uint32_t hal_cpu_count(void)
     return g_cpu_count;
 }
 
+void hal_user_set_fs(uint64_t base)
+{
+    uint32_t lo = (uint32_t)base;
+    uint32_t hi = (uint32_t)(base >> 32);
+    __asm__ volatile("wrmsr" : : "c"(0xC0000100u), "a"(lo), "d"(hi));
+}
+
+uint64_t hal_user_get_fs(void)
+{
+    uint32_t lo;
+    uint32_t hi;
+    __asm__ volatile("rdmsr" : "=a"(lo), "=d"(hi) : "c"(0xC0000100u));
+    return ((uint64_t)hi << 32) | lo;
+}
+
 void hal_cpu_install(fcpu_t *cpu)
 {
     if (!cpu) {
         return;
     }
+    hal_cpu_enable_sse();
     cpu->self = cpu;
     uint64_t base = (uint64_t)(uintptr_t)cpu;
     uint32_t lo = (uint32_t)base;
@@ -734,16 +765,13 @@ fhal_ctx_t *hal_ctx_create(void (*entry)(void *), void *arg, size_t stack_bytes)
     ctx->stack_size = stack_bytes;
     ctx->addr_space = 0;
 
+    /* kx_switch saves 7 qwords plus 256 bytes of XMM state and a return
+     * address. The initial frame mirrors that layout. */
     uintptr_t top = ((uintptr_t)stack + stack_bytes) & ~(uintptr_t)15;
-    uint64_t *sp = (uint64_t *)(top - 64);
+    uint64_t *sp = (uint64_t *)(top - 320);
+    finte_memset(sp, 0, 320);
     sp[0] = 0x202;           /* RFLAGS: IF=1, reserved bit 1 */
-    sp[1] = 0;
-    sp[2] = 0;
-    sp[3] = 0;
-    sp[4] = 0;
-    sp[5] = 0;
-    sp[6] = 0;
-    sp[7] = (uint64_t)(uintptr_t)kx_trampoline;
+    sp[39] = (uint64_t)(uintptr_t)kx_trampoline;
     ctx->sp = (uint64_t)(uintptr_t)sp;
     return ctx;
 }
@@ -788,6 +816,7 @@ void hal_ctx_switch(fhal_ctx_t *from, fhal_ctx_t *to)
         hal_user_bind_stack((uint8_t *)to->stack + to->stack_size);
     }
     if (to->addr_space) {
+        hal_user_set_fs(to->fs_base);
         __asm__ volatile("mov %0, %%cr3" : : "r"(to->addr_space) : "memory");
     }
     kx_switch(&from->sp, to->sp);

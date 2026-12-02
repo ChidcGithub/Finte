@@ -16,6 +16,47 @@ channel / arena / file / console
 
 This is why the core can stay small: compatibility cost is only paid by persona flows.
 
+## Ring-3 static Linux ELF path
+
+There is a second Linux surface for real binaries, implemented in
+`src/core/linux_user.c` and reached from the x86_64 `syscall` instruction.
+The shell runs it with `linux <file>`:
+
+- **Image types**: ET_DYN static-pie (musl `rcrt1.o` self-relocates) or
+  ET_EXEC linked inside Finte's 4 GiB user window. A normal non-PIE binary
+  linked at `0x400000` cannot be loaded because that address is the kernel's
+  low identity map.
+- **Initial stack**: `argc`, `argv`, an empty `envp`, and `auxv` with
+  `AT_PHDR`, `AT_PHENT`, `AT_PHNUM`, `AT_PAGESZ`, `AT_ENTRY`, `AT_RANDOM`,
+  `AT_EXECFN`, `AT_PLATFORM`, uid/gid 0 and no vDSO.
+- **TLS**: `arch_prctl(ARCH_SET_FS)` writes `IA32_FS_BASE`; each Flow keeps
+  its own FS base and the context switch restores it. `ARCH_SET_GS` is
+  rejected because the kernel owns GS for per-CPU state.
+- **Files**: `linux_user.c` gets stdin/stdout/stderr from the process fd
+  table (console); file and socket syscalls still return `ENOSYS`.
+- **Memory**: `brk` grows a private 32 MiB window through demand pages;
+  anonymous `mmap` uses the per-process ASLR mapping area;
+  `mprotect`/`munmap` update the map metadata.
+- **Threads**: `clone(CLONE_VM|CLONE_SETTLS|CLONE_PARENT_SETTID|
+  CLONE_CHILD_CLEARTID)` creates a Flow sharing the `fproc` and address
+  space. The child starts after the parent's `syscall` with `RAX=0` and the
+  supplied stack/TLS. `futex` waits are a bounded cooperative poll (1 ms
+  sleeps, 5 s cap), not a kernel wait queue.
+- **Exit**: a thread decrements the process thread count, clears
+  `clear_child_tid` and releases one address-space reference. The last
+  thread clears the process space.
+
+The build target is:
+
+```bash
+make linux-test
+```
+
+It builds `tools/musl_hello.c` and `tools/musl_pthread.c` with the stock
+`musl-gcc -static-pie` and boots `build/finte-linux.img` in QEMU. Expected
+evidence: `hello from musl ...`, `pthread value=42 ret=42`, and two
+`linux: OK` lines.
+
 ## Enabling the persona
 
 ```c
@@ -121,33 +162,45 @@ The core's `fret_t` status/value split is preserved underneath; the persona flat
 
 ## What is deliberately missing
 
-- **No general ELF loader for the persona.** The guest is linked into the image
-  and started as a flow. The separate `user` command loads a minimal static
-  ELF64 into ring 3, but that is a demo ABI, not a Linux userspace. There is no
-  `execve`, interpreter or dynamic linker.
-- **The persona runs in the kernel address space.** Native flows and the Linux
-  guest share the kernel mapping. The ring-3 demo has its own single user
-  address space, but the Linux persona does not use it yet. Syscalls cannot
-  bypass capability checks, but a malicious in-kernel guest could write
-  arbitrary memory directly.
-- **No fork/clone/threads/futex.** Flow creation is explicit at the native API; the persona does not implement process duplication.
-- **No signals.** `rt_sigaction` is accepted but no signal is ever delivered.
-- **Read-only persona RAMFS.** The Linux-facing RAMFS has no write path. Disk
-  lfc1 files are writable through the native file verbs and shell, but the
-  persona does not expose them. There are no device nodes, sockets or ioctl.
-- **No TLS.** `arch_prctl` is a no-op; a libc that requires FS-relative TLS will not start.
-- **No `struct stat` binary compatibility.** The demo and tests use Finte's structures.
+- **The capability-flow persona runs in the kernel address space.** The old
+  `finte_linux_call` translator operates on Finte handles and capabilities in
+  ring 0. The ring-3 static ELF path (`linux_user.c`) is the isolated one; it
+  has a private address space but a narrower syscall surface.
+- **No general Linux loader.** Only static-pie ET_DYN and in-window ET_EXEC
+  work. There is no `execve`, interpreter, shared-library loader or dynamic
+  linker. A normal non-PIE binary at `0x400000` is rejected.
+- **No fork, only CLONE_VM threads.** `clone` without `CLONE_VM` returns
+  `ENOSYS`; there is no process tree, `wait4` or `execve`.
+- **Futex is polling.** `FUTEX_WAIT` sleeps in 1 ms steps for at most 5 s. It
+  is enough for musl's create/join handshake but not a general wait queue, and
+  it burns scheduler time.
+- **No signals.** The static path accepts `rt_sigaction`/`rt_sigprocmask` as
+  no-ops; no signal is ever delivered.
+- **No file-backed Linux syscalls.** `open/openat/read` of real files,
+  `stat/fstat`, `lseek`, sockets and most `ioctl` requests return `ENOSYS` or
+  a conservative errno. stdout/stdin are console fds.
+- **Read-only capability-persona RAMFS.** The old translator keeps its flat,
+  read-only RAMFS. Disk lfc1/ext4/FAT files are writable through native verbs
+  and the shell, but neither Linux surface exposes them yet.
+- **No `struct stat` binary compatibility.** The capability persona uses
+  Finte's structures, not the exact Linux layout.
+- **x86_64 only for the static path.** The arm64 port still runs the native
+  user ABI and the capability persona; its Linux `svc` syscall path is not
+  wired.
 
 ## Security properties
 
-The persona is not a sandbox by itself, but it does not weaken the capability model:
+The ring-3 path does not weaken the capability model, and it adds memory
+isolation:
 
-- `openat` needs a `READ` cap on the directory; the resulting file cap has `READ`.
-- `write` needs a `WRITE` cap on a console; file fds are read-only.
-- `mmap` needs a `WRITE` cap on an arena.
-- A guest cannot turn a syscall number into ambient authority; every path ends in `finte_cap_check`.
+- Linux processes enter at CPL3 with a private PML4; the kernel identity map
+  stays supervisor-only.
+- User pointers are range-checked and copied page by page with copy-in/out.
+- `arch_prctl(ARCH_SET_GS)` is rejected because the kernel owns GS.
+- The old capability persona still ends every path in `finte_cap_check`.
 
-The missing piece is memory isolation, not syscall mediation. Ring 3 plus per-flow page tables is the next step.
+The remaining gaps are filesystem permissions, signed UEFI, IOMMU/DMA
+isolation, signal delivery and the lack of a dynamic linker.
 
 ## Adding a syscall
 

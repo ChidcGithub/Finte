@@ -95,6 +95,11 @@ struct fthread {
     uint32_t quantum;
     uint64_t cycles;
     uint64_t wake_ns;
+    uint64_t linux_tid;
+    uint64_t clear_child_tid;
+    uint64_t initial_fs_base;
+    uint64_t linux_frame[20];
+    uint8_t linux_frame_valid;
     fflow_t *flow;
     fchan_t *wait_chan;
     struct fthread *next_run;

@@ -380,6 +380,18 @@ uint32_t hal_cpu_count(void)
     return g_cpu_count;
 }
 
+void hal_user_set_fs(uint64_t base)
+{
+    __asm__ volatile("msr tpidr_el0, %0" : : "r"(base) : "memory");
+}
+
+uint64_t hal_user_get_fs(void)
+{
+    uint64_t base;
+    __asm__ volatile("mrs %0, tpidr_el0" : "=r"(base));
+    return base;
+}
+
 void hal_cpu_install(fcpu_t *cpu)
 {
     __asm__ volatile("msr tpidr_el1, %0" : : "r"((uint64_t)(uintptr_t)cpu)
@@ -647,6 +659,7 @@ void hal_ctx_switch(fhal_ctx_t *from, fhal_ctx_t *to)
         hal_panic("bad context switch");
     }
     if (to->addr_space) {
+        hal_user_set_fs(to->fs_base);
         arm64_set_addr_space(to->addr_space);
     }
     uint32_t id = hal_cpu_self()->id;

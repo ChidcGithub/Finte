@@ -19,6 +19,9 @@
 #define FPROC_MMAP_LIMIT       0x13C000000ull
 #define FPROC_USER_LIMIT       0x140000000ull
 #define FPROC_ARENA_MAX_PAGES  4
+/* Linux-personality brk window, between the loaded image and the stack. */
+#define FPROC_LINUX_BRK_BASE   0x102000000ull
+#define FPROC_LINUX_BRK_LIMIT  FPROC_STACK_LIMIT
 
 #define FPROC_MAX_PAGES        512
 #define FPROC_MAX_FDS          256
@@ -176,8 +179,11 @@ struct fproc {
     uint32_t pid;
     uint32_t pgid;
     uint32_t cpu;
+    uint32_t thread_count;
+    uint32_t next_tid;
     faddr_space_t *space; /* weak: the Flow owns the reference */
     uint64_t entry;
+    uint64_t entry_sp;    /* Linux initial stack; 0 = native stack top */
     uint64_t stack_top;
     uint64_t stack_low;
     uint64_t shared_phys;
@@ -205,6 +211,10 @@ struct fproc {
     uint32_t fd_capacity;
     fmap_t maps[FPROC_MAX_MAPS];
     uint64_t mmap_next;
+    uint64_t linux_brk;
+    uint64_t linux_brk_end;
+    uint64_t clear_child_tid;
+    uint64_t robust_list;
     fsig_t sigs[FPROC_MAX_SIGNALS];
     uint32_t sig_blocked;
     void *sig_frame;
@@ -281,6 +291,18 @@ int finte_proc_waitpid(fproc_t *p, int32_t pid, uint64_t status_uva,
                        int options);
 uint64_t finte_proc_syscall(fproc_t *p, uint64_t nr, uint64_t a0, uint64_t a1,
                             uint64_t a2, void *frame);
+/* Linux-x86_64 personality entered through the syscall instruction. */
+uint64_t finte_linux_proc_syscall(fproc_t *p, uint64_t nr,
+                                  const uint64_t args[6], void *frame);
+uint64_t finte_proc_linux_clone(fproc_t *p, const uint64_t *parent_frame,
+                                uint64_t flags, uint64_t child_stack,
+                                uint64_t parent_tid, uint64_t child_tid,
+                                uint64_t tls);
+int finte_proc_fd_read(fproc_t *p, uint64_t fd, uint64_t uva, uint64_t len);
+int finte_proc_fd_write(fproc_t *p, uint64_t fd, uint64_t uva, uint64_t len);
+uint64_t finte_proc_mmap_anon(fproc_t *p, uint64_t addr, uint64_t len,
+                              uint64_t prot);
+int finte_proc_munmap(fproc_t *p, uint64_t addr, uint64_t len);
 int finte_user_copy_in(fflow_t *f, void *dst, uint64_t uva, size_t len);
 int finte_user_copy_out(fflow_t *f, uint64_t uva, const void *src, size_t len);
 void finte_user_fault(uint64_t vec, uint64_t rip, uint64_t cr2);
@@ -290,6 +312,7 @@ int finte_proc_signal_pending(const fproc_t *p);
 void finte_proc_timer_tick(void);
 void finte_proc_cpu_tick(uint64_t ns, int user);
 int finte_usermode_run(const char *name);
+int finte_usermode_linux_run(const char *name);
 int finte_proc_demo(void);
 int finte_proc_abi_test(void);
 int finte_proc_churn(uint32_t count);

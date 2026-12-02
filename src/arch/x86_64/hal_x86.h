@@ -8,5 +8,6 @@
 void hal_boot_info(const fboot_info_t *bi);
 int hal_is_uefi(void);
 void hal_user_bind_stack(void *top);
+void hal_cpu_enable_sse(void);
 
 #endif /* FINTE_HAL_X86_H */

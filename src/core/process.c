@@ -7,6 +7,7 @@
 #include "finte/finte.h"
 #include "finte/initrd.h"
 #include "finte/process.h"
+#include "finte/compat_linux.h"
 #include "finte/net.h"
 #include "finte/service.h"
 #include "finte/verb.h"
@@ -680,6 +681,129 @@ static int proc_load_elf(faddr_space_t *as, const char *name, uint64_t *entry)
         return FINTE_ERR_RANGE;
     }
     *entry = eh->entry;
+    return 0;
+}
+
+/* Load a Linux-static ELF. ET_DYN images are placed at the bottom of the
+ * private user window (position-independent static-pie binaries relocate
+ * themselves); ET_EXEC images must already be linked inside that window. */
+static int proc_load_elf_linux(faddr_space_t *as, const char *name,
+                               uint64_t *entry, uint64_t *phdr,
+                               uint16_t *phentsize, uint16_t *phnum)
+{
+    int idx = finte_initrd_find(name);
+    if (idx < 0) {
+        return FINTE_ERR_NOENT;
+    }
+    const uint8_t *image = (const uint8_t *)finte_initrd_data((uint32_t)idx);
+    uint32_t size = finte_initrd_size((uint32_t)idx);
+    if (size < sizeof(elf64_ehdr_t) || image[0] != 0x7F ||
+        image[1] != 'E' || image[2] != 'L' || image[3] != 'F' ||
+        image[4] != 2 || image[5] != 1) {
+        return FINTE_ERR_TYPE;
+    }
+    const elf64_ehdr_t *eh = (const elf64_ehdr_t *)image;
+    if (eh->machine != as->ops->elf_machine ||
+        (eh->type != 2 && eh->type != 3) ||
+        eh->phentsize < sizeof(elf64_phdr_t) || eh->phnum == 0 ||
+        eh->phnum > 128) {
+        return FINTE_ERR_TYPE;
+    }
+    uint64_t code_limit = FPROC_LINUX_BRK_BASE;
+    uint64_t bias = 0;
+    if (eh->type == 3) {
+        uint64_t min_va = UINT64_MAX;
+        for (uint16_t i = 0; i < eh->phnum; i++) {
+            uint64_t off = eh->phoff + (uint64_t)i * eh->phentsize;
+            if (off + sizeof(elf64_phdr_t) > size) {
+                return FINTE_ERR_IO;
+            }
+            const elf64_phdr_t *ph = (const elf64_phdr_t *)(image + off);
+            if (ph->type == 1 && ph->memsz && ph->vaddr < min_va) {
+                min_va = ph->vaddr;
+            }
+        }
+        if (min_va == UINT64_MAX || (min_va & 0xFFFull) != 0 ||
+            min_va >= FPROC_USER_BASE) {
+            return FINTE_ERR_RANGE;
+        }
+        bias = FPROC_USER_BASE - min_va;
+    }
+    for (uint16_t i = 0; i < eh->phnum; i++) {
+        uint64_t off = eh->phoff + (uint64_t)i * eh->phentsize;
+        if (off + sizeof(elf64_phdr_t) > size) {
+            return FINTE_ERR_IO;
+        }
+        const elf64_phdr_t *ph = (const elf64_phdr_t *)(image + off);
+        if (ph->type != 1 || ph->memsz == 0) {
+            continue;
+        }
+        if (ph->vaddr > UINT64_MAX - bias) {
+            return FINTE_ERR_RANGE;
+        }
+        uint64_t va_start = bias + ph->vaddr;
+        if (va_start < FPROC_USER_BASE || va_start >= code_limit ||
+            ph->memsz > code_limit - va_start ||
+            ph->filesz > ph->memsz ||
+            ph->offset > size || ph->filesz > size - ph->offset) {
+            return FINTE_ERR_RANGE;
+        }
+        uint32_t prot = FPROC_PROT_READ;
+        if (ph->flags & 2u) {
+            prot |= FPROC_PROT_WRITE;
+        }
+        if (ph->flags & 1u) {
+            prot |= FPROC_PROT_EXEC;
+        }
+        uint64_t done = 0;
+        while (done < ph->memsz) {
+            uint64_t va = va_start + done;
+            uint64_t page = va & ~0xFFFull;
+            uint64_t pa = finte_as_translate(as, page, 0);
+            if (pa == 0) {
+                void *fresh = finte_as_alloc_page(as);
+                if (!fresh) {
+                    return FINTE_ERR_NOMEM;
+                }
+                pa = (uint64_t)(uintptr_t)fresh;
+                if (finte_as_map(as, page, pa, prot) != 0) {
+                    finte_as_free_page(as, fresh);
+                    return FINTE_ERR_NOMEM;
+                }
+            } else {
+                uint32_t old = finte_as_prot(as, page);
+                if ((old & prot) != prot) {
+                    (void)finte_as_map(as, page, pa, old | prot);
+                }
+            }
+            uint64_t page_off = va - page;
+            uint64_t chunk = 4096u - page_off;
+            if (chunk > ph->memsz - done) {
+                chunk = ph->memsz - done;
+            }
+            uint8_t *dst = (uint8_t *)(uintptr_t)(pa + page_off);
+            for (uint64_t j = 0; j < chunk; j++) {
+                uint64_t src = done + j;
+                dst[j] = src < ph->filesz ? image[ph->offset + src] : 0;
+            }
+            done += chunk;
+        }
+    }
+    uint64_t e = bias + eh->entry;
+    if (e < FPROC_USER_BASE || e >= code_limit) {
+        return FINTE_ERR_RANGE;
+    }
+    uint64_t ph = bias + eh->phoff;
+    uint64_t ph_bytes = (uint64_t)eh->phnum * eh->phentsize;
+    if (ph < FPROC_USER_BASE || ph + ph_bytes < ph ||
+        ph + ph_bytes > code_limit ||
+        finte_as_translate(as, ph & ~0xFFFull, 0) == 0) {
+        return FINTE_ERR_RANGE;
+    }
+    *entry = e;
+    *phdr = ph;
+    *phentsize = eh->phentsize;
+    *phnum = eh->phnum;
     return 0;
 }
 
@@ -1459,6 +1583,111 @@ int finte_user_copy_out(fflow_t *f, uint64_t uva, const void *src, size_t len)
     return proc_copy_out(p, uva, src, len);
 }
 
+static int linux_stack_bytes(fproc_t *p, uint64_t *cur, const void *src,
+                             size_t len, uint64_t *va)
+{
+    if (!p || !cur || len > 4096) {
+        return -1;
+    }
+    if (*cur < p->stack_top - FPROC_STACK_BYTES + 64u) {
+        return -1;
+    }
+    uint64_t at = (*cur - len) & ~0x7ull;
+    if (at < p->stack_top - FPROC_STACK_BYTES + 64u) {
+        return -1;
+    }
+    if (proc_copy_out(p, at, src, len) != 0) {
+        return -1;
+    }
+    *cur = at;
+    if (va) {
+        *va = at;
+    }
+    return 0;
+}
+
+/* Build the x86_64 SysV/Linux initial stack: strings, then
+ * argc/argv/envp/auxv. AT_PHDR points at the mapped program headers because
+ * musl's static-pie self-relocator derives the load bias from them. */
+static int proc_setup_linux_stack(fproc_t *p, const char *name,
+                                  uint64_t entry, uint64_t phdr,
+                                  uint16_t phentsize, uint16_t phnum)
+{
+    if (!p || !name) {
+        return -1;
+    }
+    uint64_t cur = p->stack_top - 16u;
+    uint64_t argv0 = 0;
+    uint64_t execfn = 0;
+    uint64_t platform = 0;
+    uint64_t random = 0;
+    if (linux_stack_bytes(p, &cur, name, finte_strlen(name) + 1u, &argv0) != 0 ||
+        linux_stack_bytes(p, &cur, name, finte_strlen(name) + 1u, &execfn) != 0) {
+        return -1;
+    }
+    static const char machine[] = "x86_64";
+    if (linux_stack_bytes(p, &cur, machine, sizeof(machine), &platform) != 0) {
+        return -1;
+    }
+    uint8_t rnd[16];
+    for (int i = 0; i < 16; i++) {
+        finte_core.rng ^= finte_core.rng << 13;
+        finte_core.rng ^= finte_core.rng >> 17;
+        finte_core.rng ^= finte_core.rng << 5;
+        rnd[i] = (uint8_t)(finte_core.rng >> 24);
+    }
+    if (linux_stack_bytes(p, &cur, rnd, sizeof(rnd), &random) != 0) {
+        return -1;
+    }
+
+    uint64_t vals[64];
+    uint32_t n = 0;
+    vals[n++] = 1;       /* argc */
+    vals[n++] = argv0;   /* argv[0] */
+    vals[n++] = 0;       /* argv NULL */
+    vals[n++] = 0;       /* envp NULL */
+#define LX_AUX(tag, value) \
+    do {                    \
+        vals[n++] = (tag);  \
+        vals[n++] = (value);\
+    } while (0)
+    LX_AUX(3, phdr);                 /* AT_PHDR */
+    LX_AUX(4, phentsize);            /* AT_PHENT */
+    LX_AUX(5, phnum);                /* AT_PHNUM */
+    LX_AUX(6, 4096);                 /* AT_PAGESZ */
+    LX_AUX(7, 0);                    /* AT_BASE */
+    LX_AUX(8, 0);                    /* AT_FLAGS */
+    LX_AUX(9, entry);                /* AT_ENTRY */
+    LX_AUX(11, 0);                   /* AT_UID */
+    LX_AUX(12, 0);                   /* AT_EUID */
+    LX_AUX(13, 0);                   /* AT_GID */
+    LX_AUX(14, 0);                   /* AT_EGID */
+    LX_AUX(15, platform);            /* AT_PLATFORM */
+    LX_AUX(16, 0);                   /* AT_HWCAP */
+    LX_AUX(17, 100);                 /* AT_CLKTCK */
+    LX_AUX(23, 0);                   /* AT_SECURE */
+    LX_AUX(25, random);              /* AT_RANDOM */
+    LX_AUX(31, execfn);              /* AT_EXECFN */
+    LX_AUX(33, 0);                   /* AT_SYSINFO_EHDR (no vDSO) */
+#undef LX_AUX
+    vals[n++] = 0; /* AT_NULL */
+    vals[n++] = 0;
+    if (n > FINTE_ARRAY_SIZE(vals)) {
+        return -1;
+    }
+    uint64_t sp = (cur - (uint64_t)n * 8u) & ~0xFull;
+    if (sp < p->stack_top - FPROC_STACK_BYTES) {
+        return -1;
+    }
+    if (proc_copy_out(p, sp, vals, (size_t)n * 8u) != 0) {
+        return -1;
+    }
+    p->entry_sp = sp;
+    p->linux_brk = FPROC_LINUX_BRK_BASE;
+    p->linux_brk_end = FPROC_LINUX_BRK_BASE;
+    return 0;
+}
+
 static void user_process_entry(fflow_t *f)
 {
     fproc_t *p = f ? (fproc_t *)f->user : NULL;
@@ -1469,7 +1698,11 @@ static void user_process_entry(fflow_t *f)
     ctx->addr_space = finte_as_root(p->space);
     finte_as_switch(p->space);
     uint64_t kstack_top = (uint64_t)(uintptr_t)ctx->stack + ctx->stack_size;
-    fproc_arch()->enter_user(p->entry, p->stack_top - 16u, kstack_top);
+    if (f->thread->linux_frame_valid && fproc_arch()->enter_frame) {
+        fproc_arch()->enter_frame(f->thread->linux_frame, kstack_top);
+    }
+    uint64_t usp = p->entry_sp ? p->entry_sp : p->stack_top - 16u;
+    fproc_arch()->enter_user(p->entry, usp, kstack_top);
 }
 
 static const fprogram_t g_user_program = {
@@ -1579,6 +1812,8 @@ fproc_t *finte_proc_create(const char *name, const char *elf, uint32_t pid,
     }
     p->pid = pid;
     p->pgid = pid;
+    p->thread_count = 1;
+    p->next_tid = pid;
     p->shared_phys = shared_phys;
     p->ipc_cap = -1;
     p->arena_cap = -1;
@@ -1637,6 +1872,7 @@ fproc_t *finte_proc_create(const char *name, const char *elf, uint32_t pid,
     p->cpu = p->flow->thread ? p->flow->thread->cpu : 0;
     if (p->flow->thread) {
         p->flow->thread->priority = 0;
+        p->flow->thread->linux_tid = pid;
     }
     if (finte_handle_valid(chan) && chan_rights) {
         int slot = finte_cap_install(p->flow, chan, chan_rights);
@@ -1661,6 +1897,168 @@ fproc_t *finte_proc_create(const char *name, const char *elf, uint32_t pid,
     }
     proc_table_add(p);
     return p;
+}
+
+/* One ring-3 process running a Linux-static ELF with the Linux initial
+ * stack and the syscall-instruction ABI. */
+static fproc_t *finte_proc_create_linux(const char *name, const char *elf,
+                                        uint32_t pid)
+{
+    fproc_t *p = proc_alloc();
+    if (!p) {
+        return NULL;
+    }
+    if (pid == 0) {
+        pid = proc_alloc_pid();
+    }
+    if (pid == 0 || finte_proc_find(pid)) {
+        hal_pages_free(p, PROC_BYTES);
+        return NULL;
+    }
+    p->pid = pid;
+    p->pgid = pid;
+    p->thread_count = 1;
+    p->next_tid = pid;
+    p->ipc_cap = -1;
+    p->arena_cap = -1;
+    finte_strlcpy(p->name, name, sizeof(p->name));
+    p->space = finte_as_create();
+    if (!p->space) {
+        proc_free_aux(p);
+        hal_pages_free(p, PROC_BYTES);
+        return NULL;
+    }
+    proc_init_maps(p);
+    p->sig_frame = hal_pages_alloc(4096);
+    if (!p->sig_frame) {
+        finte_as_unref(p->space);
+        proc_free_aux(p);
+        hal_pages_free(p, PROC_BYTES);
+        return NULL;
+    }
+    finte_memset(p->sig_frame, 0, 4096);
+    uint64_t entry = 0;
+    uint64_t phdr = 0;
+    uint16_t phentsize = 0;
+    uint16_t phnum = 0;
+    if (proc_load_elf_linux(p->space, elf, &entry, &phdr, &phentsize,
+                            &phnum) != 0 ||
+        proc_map_stack_into(p->space, &p->stack_top) != 0) {
+        goto fail_space;
+    }
+    proc_stack_reset(p);
+    if (proc_setup_linux_stack(p, elf, entry, phdr, phentsize, phnum) != 0) {
+        goto fail_space;
+    }
+    p->entry = entry;
+    p->flow_handle = finte_flow_create(name, &g_user_program, 1u << 20,
+                                       FINTE_PERSONA_LINUX);
+    if (!finte_handle_valid(p->flow_handle)) {
+        goto fail_space;
+    }
+    p->flow = finte_flow_lookup(p->flow_handle);
+    if (!p->flow) {
+        finte_node_unref(p->flow_handle);
+        p->flow_handle = FINTE_HANDLE_NONE;
+        goto fail_space;
+    }
+    p->flow->user = p;
+    p->cpu = p->flow->thread ? p->flow->thread->cpu : 0;
+    if (p->flow->thread) {
+        p->flow->thread->priority = 0;
+        p->flow->thread->linux_tid = pid;
+        if (p->flow->thread->ctx) {
+            p->flow->thread->ctx->fs_base = 0;
+        }
+    }
+    if (proc_fds_init(p) != 0) {
+        finte_proc_destroy(p);
+        return NULL;
+    }
+    proc_table_add(p);
+    return p;
+fail_space:
+    finte_as_unref(p->space);
+    p->space = NULL;
+    proc_free_aux(p);
+    hal_pages_free(p, PROC_BYTES);
+    return NULL;
+}
+
+/* CLONE_VM thread for the Linux personality. The child starts after the
+ * parent's syscall instruction with RAX=0, the supplied user stack and the
+ * supplied TLS base, matching Linux's register-state copy. */
+uint64_t finte_proc_linux_clone(fproc_t *p, const uint64_t *parent_frame,
+                                uint64_t flags, uint64_t child_stack,
+                                uint64_t parent_tid, uint64_t child_tid,
+                                uint64_t tls)
+{
+    if (!p || !p->space || !parent_frame || !(flags & 0x100u)) {
+        return (uint64_t)-(int64_t)FINTE_ENOSYS;
+    }
+    if (child_stack < FPROC_USER_BASE || child_stack >= FPROC_USER_LIMIT) {
+        return (uint64_t)-(int64_t)FINTE_EINVAL;
+    }
+    uint32_t tid = p->next_tid + 1u;
+    if (tid == 0 || tid == p->pid) {
+        tid = p->pid + 1u;
+    }
+    fhandle_t h = finte_flow_create("linux-thread", &g_user_program, 1u << 20,
+                                    FINTE_PERSONA_LINUX);
+    if (!finte_handle_valid(h)) {
+        return (uint64_t)-(int64_t)FINTE_ENOMEM;
+    }
+    fflow_t *nf = finte_flow_lookup(h);
+    if (!nf || !nf->thread) {
+        finte_node_unref(h);
+        return (uint64_t)-(int64_t)FINTE_ENOMEM;
+    }
+    p->next_tid = tid;
+    nf->user = p;
+    nf->space = finte_as_ref(p->space);
+    nf->thread->linux_tid = tid;
+    nf->thread->clear_child_tid =
+        (flags & 0x00200000u) ? child_tid : 0;
+    nf->thread->initial_fs_base =
+        (flags & 0x00080000u) ? tls : hal_user_get_fs();
+    if (nf->thread->ctx) {
+        nf->thread->ctx->addr_space = finte_as_root(p->space);
+        nf->thread->ctx->fs_base = nf->thread->initial_fs_base;
+    }
+    for (int i = 0; i < 15; i++) {
+        nf->thread->linux_frame[i] = parent_frame[i];
+    }
+    nf->thread->linux_frame[14] = 0;              /* child RAX */
+    nf->thread->linux_frame[15] = parent_frame[15]; /* return RIP */
+    nf->thread->linux_frame[16] = 0x23;           /* user CS */
+    nf->thread->linux_frame[17] = parent_frame[16]; /* RFLAGS */
+    nf->thread->linux_frame[18] = child_stack;    /* user RSP */
+    nf->thread->linux_frame[19] = 0x1B;           /* user SS */
+    nf->thread->linux_frame_valid = 1;
+    fflow_t *f = finte_flow_current();
+    if ((flags & 0x00100000u) &&
+        finte_user_copy_out(f, parent_tid, &tid, sizeof(tid)) != 0) {
+        goto fail;
+    }
+    if ((flags & 0x01000000u) &&
+        finte_user_copy_out(f, child_tid, &tid, sizeof(tid)) != 0) {
+        goto fail;
+    }
+    p->thread_count++;
+    fret_t sr = finte_flow_start(h);
+    if (finte_failed(sr)) {
+        p->thread_count--;
+        goto fail;
+    }
+    return tid;
+fail:
+    nf->user = NULL;
+    if (nf->space) {
+        finte_as_unref(nf->space);
+        nf->space = NULL;
+    }
+    finte_node_unref(h);
+    return (uint64_t)-(int64_t)FINTE_ENOMEM;
 }
 
 int finte_proc_start(fproc_t *p)
@@ -1890,6 +2288,16 @@ static int fd_write_syscall(fproc_t *p, uint64_t fd, uint64_t uva, uint64_t len)
     return (int)total;
 }
 
+int finte_proc_fd_read(fproc_t *p, uint64_t fd, uint64_t uva, uint64_t len)
+{
+    return fd_read_syscall(p, fd, uva, len);
+}
+
+int finte_proc_fd_write(fproc_t *p, uint64_t fd, uint64_t uva, uint64_t len)
+{
+    return fd_write_syscall(p, fd, uva, len);
+}
+
 static uint64_t sys_mmap(fproc_t *p, uint64_t addr, uint64_t len, uint64_t prot)
 {
     if (!p || len == 0) {
@@ -1931,6 +2339,12 @@ static uint64_t sys_mmap(fproc_t *p, uint64_t addr, uint64_t len, uint64_t prot)
         p->mmap_next = end;
     }
     return va;
+}
+
+uint64_t finte_proc_mmap_anon(fproc_t *p, uint64_t addr, uint64_t len,
+                              uint64_t prot)
+{
+    return sys_mmap(p, addr, len, prot);
 }
 
 static uint64_t sys_mmap_file(fproc_t *p, uint64_t fd, uint64_t len,
@@ -2023,6 +2437,11 @@ static int sys_munmap(fproc_t *p, uint64_t va, uint64_t len)
         return 0;
     }
     return -1;
+}
+
+int finte_proc_munmap(fproc_t *p, uint64_t addr, uint64_t len)
+{
+    return sys_munmap(p, addr, len);
 }
 
 int finte_proc_page_fault(fproc_t *p, uint64_t va, int write)
@@ -3263,14 +3682,16 @@ static void proc_begin(void)
     fproc_arch()->prepare();
 }
 
-int finte_usermode_run(const char *name)
+static int usermode_run_common(const char *name, int linux)
 {
     if (hal_cpu_self()->id != 0) {
         return FINTE_ERR_STATE;
     }
     proc_begin();
     uint64_t pm0 = pmm_active() ? pmm_free_page_count() : 0;
-    fproc_t *p = finte_proc_create("user", name, 1, 0, 0, 0, 0, 0, 0);
+    fproc_t *p = linux
+                      ? finte_proc_create_linux("linux", name, 1)
+                      : finte_proc_create("user", name, 1, 0, 0, 0, 0, 0, 0);
     if (!p) {
         return FINTE_ERR_NOMEM;
     }
@@ -3311,6 +3732,16 @@ int finte_usermode_run(const char *name)
         status = FINTE_ERR_STATE;
     }
     return status;
+}
+
+int finte_usermode_run(const char *name)
+{
+    return usermode_run_common(name, 0);
+}
+
+int finte_usermode_linux_run(const char *name)
+{
+    return usermode_run_common(name, 1);
 }
 
 int finte_proc_demo(void)
