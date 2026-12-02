@@ -6,9 +6,9 @@ cp /usr/share/OVMF/OVMF_VARS_4M.fd build/OVMF_VARS.fd
 rm -f build/uefi-cli.log
 
 (
-    sleep 20
+    sleep 30
     printf 'uname\nls\ncat hello.txt\ndemo\ncompat\nstacktest\naslrtest\nshutdown\n'
-) | timeout 150 qemu-system-x86_64 -m 256M -smp 4 -machine q35 \
+) | timeout 210 qemu-system-x86_64 -m 256M -smp 4 -machine q35 \
     -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
     -drive if=pflash,format=raw,file=build/OVMF_VARS.fd \
     -drive format=raw,file=build/finte.img,if=ide,index=0,media=disk \

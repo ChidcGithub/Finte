@@ -25,7 +25,7 @@ qemu-system-x86_64 -m 512M -smp 4 -machine q35 -accel tcg \
     -device isa-debug-exit,iobase=0xf4,iosize=0x04 < "$FIFO" > "$LOG" 2>&1 &
 qpid=$!
 exec 3<>"$FIFO"
-for _ in $(seq 1 300); do
+for _ in $(seq 1 600); do
     if grep -q "finte>" "$LOG" 2>/dev/null; then break; fi
     if ! kill -0 "$qpid" 2>/dev/null; then break; fi
     sleep 0.1

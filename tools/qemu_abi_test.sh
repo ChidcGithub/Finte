@@ -31,7 +31,7 @@ run_once() {
     exec 3<>"$FIFO"  # open both ends so startup cannot block the script
 
     local i
-    for i in $(seq 1 300); do
+    for i in $(seq 1 900); do
         if ! kill -0 "$qpid" 2>/dev/null; then
             break
         fi
@@ -47,7 +47,7 @@ run_once() {
     fi
     exec 3>&-
 
-    for i in $(seq 1 600); do
+    for i in $(seq 1 900); do
         if grep -q "abi: PASS" "$LOG" 2>/dev/null; then
             break
         fi

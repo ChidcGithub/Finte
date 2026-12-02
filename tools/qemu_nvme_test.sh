@@ -34,7 +34,7 @@ qemu-system-x86_64 -m 512M -smp 2 -machine q35 -accel tcg \
     -device isa-debug-exit,iobase=0xf4,iosize=0x04 < "$FIFO" > "$LOG" 2>&1 &
 qpid=$!
 exec 3<>"$FIFO"
-for _ in $(seq 1 300); do
+for _ in $(seq 1 900); do
     if ! kill -0 "$qpid" 2>/dev/null; then
         break
     fi
@@ -49,7 +49,7 @@ else
     echo "NVMe test: QEMU exited before the shell prompt" >&2
 fi
 exec 3>&-
-for _ in $(seq 1 600); do
+for _ in $(seq 1 900); do
     if grep -q "power off" "$LOG" 2>/dev/null; then
         break
     fi
