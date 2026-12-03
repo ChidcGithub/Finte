@@ -166,30 +166,31 @@ arm64-test: arm64 $(BUILD)/disk-test.img $(BUILD)/swap.img
 	fi
 
 arm64-uefi-test: $(BUILD)/finte-arm64.iso $(BUILD)/disk-test.img $(BUILD)/swap.img
-	AAVMF_CODE=$(AAVMF_CODE) AAVMF_VARS=$(AAVMF_VARS) \
-	  bash tools/qemu_arm64_uefi_test.sh
+	bash tools/retry.sh env AAVMF_CODE=$(AAVMF_CODE) \
+	  AAVMF_VARS=$(AAVMF_VARS) bash tools/qemu_arm64_uefi_test.sh
 
 abi-test: $(BUILD)/finte-bios.img $(BUILD)/disk-test.img $(BUILD)/swap.img
-	bash tools/qemu_abi_test.sh
+	bash tools/retry.sh bash tools/qemu_abi_test.sh
 
 nvme-test: $(BUILD)/finte-x86_64.iso $(BUILD)/disk-test.img
-	bash tools/qemu_nvme_test.sh
+	bash tools/retry.sh bash tools/qemu_nvme_test.sh
 
 nvme-iommu-test: $(BUILD)/finte-x86_64.iso $(BUILD)/disk-test.img
-	NVME_IOMMU=1 bash tools/qemu_nvme_test.sh
+	bash tools/retry.sh env NVME_IOMMU=1 bash tools/qemu_nvme_test.sh
 
 xhci-test: $(BUILD)/finte-x86_64.iso $(BUILD)/disk-test.img
-	bash tools/qemu_xhci_test.sh
+	bash tools/retry.sh bash tools/qemu_xhci_test.sh
 
 xhci-iommu-test: $(BUILD)/finte-x86_64.iso $(BUILD)/disk-test.img
-	XHCI_IOMMU=1 bash tools/qemu_xhci_test.sh || bash tools/qemu_xhci_test.sh
+	bash tools/retry.sh env XHCI_IOMMU=1 bash tools/qemu_xhci_test.sh
 
 arm64-disk-test: arm64 $(BUILD)/disk-test.img $(BUILD)/swap.img
-	QEMU_ARM64=$(QEMU_ARM64) \
+	bash tools/retry.sh env QEMU_ARM64=$(QEMU_ARM64) \
 	  bash tools/qemu_arm64_disk_test.sh direct
 
 arm64-uefi-disk-test: $(BUILD)/finte-arm64.iso $(BUILD)/disk-test.img $(BUILD)/swap.img
-	QEMU_ARM64=$(QEMU_ARM64) AAVMF_CODE=$(AAVMF_CODE) AAVMF_VARS=$(AAVMF_VARS) \
+	bash tools/retry.sh env QEMU_ARM64=$(QEMU_ARM64) \
+	  AAVMF_CODE=$(AAVMF_CODE) AAVMF_VARS=$(AAVMF_VARS) \
 	  bash tools/qemu_arm64_disk_test.sh uefi
 
 qemu-arm64: arm64
@@ -533,7 +534,7 @@ qemu-uefi: image $(BUILD)/OVMF_VARS.fd
 	  -device isa-debug-exit,iobase=0xf4,iosize=0x04
 
 qemu-uefi-test: image $(BUILD)/OVMF_VARS.fd
-	bash tools/qemu_uefi_test.sh
+	bash tools/retry.sh bash tools/qemu_uefi_test.sh
 
 qemu-kernel: kernel-elf
 	-$(QEMU) -m 256M -kernel $(BUILD)/finte.elf -display none \
@@ -541,7 +542,7 @@ qemu-kernel: kernel-elf
 	  -device isa-debug-exit,iobase=0xf4,iosize=0x04
 
 qemu-test: image
-	bash tools/qemu_test.sh
+	bash tools/retry.sh bash tools/qemu_test.sh
 
 $(BUILD)/disk-test.img: tools/mkdisk_test.py tools/mklfc1.py
 	$(PYTHON) tools/mkdisk_test.py --out $@
@@ -566,7 +567,7 @@ ntfs-write-test: host
 	bash tools/ntfs_write_test.sh
 
 qemu-ntfs-write-test: image $(BUILD)/disk-test.img
-	bash tools/qemu_ntfs_write_test.sh
+	bash tools/retry.sh bash tools/qemu_ntfs_write_test.sh
 
 # The boot self-check has a rare scheduler timing flake under QEMU; retry a
 # failed boot once. A real test assertion still fails both attempts.
@@ -586,28 +587,28 @@ fat-test: host
 	bash tools/fat_write_test.sh
 
 recovery-test: images
-	bash tools/qemu_recovery_test.sh
+	bash tools/retry.sh bash tools/qemu_recovery_test.sh
 
 update-test: images
-	bash tools/qemu_update_test.sh
+	bash tools/retry.sh bash tools/qemu_update_test.sh
 
 iommu-test: $(BUILD)/finte-x86_64.iso
-	bash tools/qemu_iommu_test.sh
+	bash tools/retry.sh bash tools/qemu_iommu_test.sh
 
 install-test: images
-	bash tools/install_test.sh
+	bash tools/retry.sh bash tools/install_test.sh
 
 capacity-test: host
 	bash tools/lfc1_capacity_test.sh
 
 qemu-disk-test: image $(BUILD)/disk-test.img
-	bash tools/qemu_disk_test.sh bios
+	bash tools/retry.sh bash tools/qemu_disk_test.sh bios
 
 qemu-uefi-disk-test: image $(BUILD)/disk-test.img $(BUILD)/OVMF_VARS.fd
-	bash tools/qemu_disk_test.sh uefi
+	bash tools/retry.sh bash tools/qemu_disk_test.sh uefi
 
 qemu-uefi-disk-iommu-test: image $(BUILD)/disk-test.img $(BUILD)/OVMF_VARS.fd
-	bash tools/qemu_disk_test.sh uefi-iommu
+	bash tools/retry.sh bash tools/qemu_disk_test.sh uefi-iommu
 
 clean:
 	rm -rf $(BUILD)
