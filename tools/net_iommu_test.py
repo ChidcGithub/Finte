@@ -42,7 +42,7 @@ else:
     sys.exit(1)
 
 args = [
-    QEMU, "-m", "256M", "-smp", "2", "-machine", "q35",
+    QEMU, "-m", "256M", "-smp", "1", "-machine", "q35",
     "-device", "intel-iommu,caching-mode=on", "-device", "edu",
     "-netdev", "user,id=n0", "-device", "pcnet,netdev=n0",
     "-drive", f"if=pflash,format=raw,readonly=on,file={OVMF_CODE}",

@@ -45,7 +45,7 @@ python3 tools/mklfc1.py --source "$SRC" --out "$IMG" --label ACCOUNT \
     --size 4194304 >/dev/null || exit 1
 
 mkfifo "$FIFO" || exit 1
-timeout 90 qemu-system-x86_64 -m 256M -smp 2 \
+timeout 90 qemu-system-x86_64 -m 256M -smp 1 \
     -drive format=raw,file=build/finte.img,if=ide,index=0,media=disk \
     -drive format=raw,file="$IMG",if=ide,index=1,media=disk \
     -boot c -display none -serial stdio -monitor none -no-reboot \
