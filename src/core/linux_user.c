@@ -866,7 +866,7 @@ static int64_t lx_wait4(fflow_t *f, fproc_t *p, const uint64_t args[6])
     if (lxopts & 8u) {
         opts |= FPROC_WCONTINUED;
     }
-    int rc = finte_proc_waitpid(p, (int32_t)args[0], args[1], (int)opts);
+    int rc = finte_proc_waitpid(p, (int32_t)args[0], args[1], (int)opts, 1);
     if (rc < 0) {
         return lx_err(LX_ECHILD);
     }

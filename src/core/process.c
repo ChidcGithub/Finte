@@ -4010,7 +4010,7 @@ uint64_t finte_proc_syscall(fproc_t *p, uint64_t nr, uint64_t a0,
         return (uint64_t)sys_setitimer(p, a0, a1, a2);
     }
     if (nr == FPROC_SYS_WAITPID) {
-        return (uint64_t)finte_proc_waitpid(p, (int32_t)a0, a1, (int)a2);
+        return (uint64_t)finte_proc_waitpid(p, (int32_t)a0, a1, (int)a2, 0);
     }
     if (nr == FPROC_SYS_SETPGID) {
         return (uint64_t)sys_setpgid(p, a0, a1);
@@ -4325,7 +4325,7 @@ static fproc_t *proc_wait_scan(fproc_t *p, int32_t pid, int options,
 }
 
 int finte_proc_waitpid(fproc_t *p, int32_t pid, uint64_t status_uva,
-                       int options)
+                       int options, int linux_status)
 {
     const int allowed = FPROC_WNOHANG | FPROC_WUNTRACED | FPROC_WCONTINUED;
     if (!p || !p->space || !p->flow || (options & ~allowed)) {
@@ -4357,7 +4357,7 @@ int finte_proc_waitpid(fproc_t *p, int32_t pid, uint64_t status_uva,
     }
     int status = 0;
     if (event == FPROC_WAIT_EXIT) {
-        if (child->term_sig) {
+        if (linux_status && child->term_sig) {
             status = (int)(child->term_sig & 0x7Fu);
         } else {
             status = child->faulted ? -1

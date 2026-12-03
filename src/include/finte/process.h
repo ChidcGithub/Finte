@@ -307,7 +307,7 @@ int finte_proc_start(fproc_t *p);
 void finte_proc_destroy(fproc_t *p);
 fproc_t *finte_proc_find(uint32_t pid);
 int finte_proc_waitpid(fproc_t *p, int32_t pid, uint64_t status_uva,
-                       int options);
+                       int options, int linux_status);
 uint64_t finte_proc_syscall(fproc_t *p, uint64_t nr, uint64_t a0,
                             uint64_t a1, uint64_t a2, uint64_t a3,
                             uint64_t a4, uint64_t a5, void *frame);
