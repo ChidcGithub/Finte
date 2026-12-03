@@ -2,6 +2,22 @@
 
 Short notes only. GitHub releases carry the per-commit changes.
 
+## 2026-12-03 — TCP listeners, accept and loopback
+- Added passive TCP opens: `bind` reserves a port, `listen` enters the
+  listener state, and `accept`/`accept4` return a connected child socket with
+  its peer `sockaddr_in`. The Linux ABI now dispatches `listen` (50),
+  `accept` (43) and `accept4` (288).
+- Datagrams and segments addressed to the guest's own IPv4 address or
+  `127.0.0.1` are delivered directly to the protocol receive path, so a
+  loopback connection completes without a NIC round trip.
+- Fixed TCP sequence accounting for synchronous loopback ACKs and added
+  SYN-ACK handling for passive children.
+- Added `musl_tcp.elf` to `make linux-test`: it binds `127.0.0.1`, listens,
+  accepts one connection with `accept4` and one with `accept`, exchanges
+  request/reply data on both, and prints `tcp server: OK`.
+- Pinned Linux fork children to the parent CPU, removing an SMP startup
+  watchdog race exposed by the low-address non-PIE fork fixture.
+
 ## 2026-12-03 — Non-PIE ET_EXEC and configured library paths
 - x86_64 process address spaces now include a private low user window at
   `0x400000`, so standard non-PIE ET_EXEC binaries run. The supervisor-only

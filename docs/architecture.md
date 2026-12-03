@@ -572,15 +572,18 @@ The disk manager is a thin layer over block devices and filesystems:
   it updates the bitmaps, group descriptors and checksums directly. FAT32 is
   writable with 8.3 short names.
 - **Network**: a PCI scan finds the AMD PCnet-PCI NIC; a polled driver feeds
-  Ethernet/ARP/IPv4/ICMP, UDP, DHCP, a DNS resolver and a TCP client. The `net`
-  shell command can request a lease, set a static address or resolver, resolve
-  names, ping and run a TCP exchange. Socket descriptors live in the process
-  open-file table; native `socket`, `bind`, `connect`, `sendto`, `recvfrom`,
-  `recvmsg` and `poll` syscalls expose TCP and UDP, and `netuser`/`netudp` run
-  ring-3 clients. The Linux personality maps `socket`/`bind`/`connect`/
-  `sendto`/`recvfrom`/`recvmsg`/`poll`/`ppoll` onto the same layer, which is
-  enough for musl `getaddrinfo`. `make net-test` checks DHCP plus TCP/UDP
-  userland exchanges; `make linux-test` checks musl DNS resolution and UDP.
+  Ethernet/ARP/IPv4/ICMP, UDP, DHCP, a DNS resolver and TCP clients and
+  listeners. The `net` shell command can request a lease, set a static address
+  or resolver, resolve names, ping and run a TCP exchange. Socket descriptors
+  live in the process open-file table; native `socket`, `bind`, `connect`,
+  `sendto`, `recvfrom`, `recvmsg` and `poll` syscalls expose TCP and UDP, and
+  `netuser`/`netudp` run ring-3 clients. The Linux personality maps
+  `socket`/`bind`/`listen`/`accept`/`accept4`/`connect`/`sendto`/`recvfrom`/
+  `recvmsg`/`poll`/`ppoll` onto the same layer. Packets destined for the
+  guest's own address or `127.0.0.1` bypass the NIC and call the protocol
+  receive path directly, so loopback connections complete synchronously.
+  `make net-test` checks DHCP plus TCP/UDP userland exchanges; `make
+  linux-test` checks musl DNS, UDP and a TCP loopback server.
 - **lfc1 writes**: mount loads the whole tree into RAM (8192 nodes, 256 MiB
   data, 256 KiB directory blobs) and builds a free-space list. Mutations
   update RAM only. `sync` allocates new extents only for dirty files and the
@@ -701,9 +704,12 @@ The native user ABI is `int 0x80` with `rax` as the call number:
 | `connect` | 241 | connect a socket to a 16-byte `sockaddr_in` |
 | `send` | 242 | socket send; `read`/`write` also work on socket fds |
 | `recv` | 243 | socket receive; `close`/`dup` use the normal descriptor table |
-| `bind` | 244 | bind a UDP socket to a local port |
+| `bind` | 244 | bind a TCP or UDP socket to a local port |
 | `sendto` | 245 | send a UDP datagram to a `sockaddr_in` |
 | `recvfrom` | 246 | receive a UDP datagram and its source address |
+
+The Linux personality additionally exposes `listen` (50), `accept` (43) and
+`accept4` (288); the native ABI has no listener syscall yet.
 
 `procs` exercises this ABI with four processes: message passing, shared memory,
 private-data isolation, a 50 ms sleep, two CPU-bound tasks with a heartbeat, and

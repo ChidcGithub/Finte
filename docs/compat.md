@@ -76,6 +76,13 @@ The shell runs it with `linux <file>`:
   space. The child starts after the parent's `syscall` with `RAX=0` and the
   supplied stack/TLS. `futex` waits are a bounded cooperative poll (1 ms
   sleeps, 5 s cap), not a kernel wait queue.
+- **Sockets**: AF_INET `SOCK_STREAM` supports `connect`,
+  `bind`/`listen`/`accept`/`accept4`, and `read`/`write` data exchange;
+  `SOCK_DGRAM` supports `sendto`/`recvfrom`/`recvmsg`. Connections to the
+  guest's own IPv4 address or `127.0.0.1` are delivered directly through the
+  local TCP/IP handlers instead of the NIC. Accept reports the peer
+  `sockaddr_in`. The TCP table holds four sockets and has a single-segment
+  send path, no SACK/window scaling, and no IPv6 or `select`.
 - **Exit**: a thread decrements the process thread count, clears
   `clear_child_tid` and releases one address-space reference. The last
   thread clears the process space.
@@ -95,16 +102,19 @@ hello source linked dynamically against the bundled `libc.so` (also used as
 `tools/musl_foo.c` as `libfoo.so` to exercise the interpreter's own shared
 library loader. `dyn_exec.elf` is linked `-no-pie` at `0x400000`, needs
 `libbar.so`, relies on `/etc/ld-musl-x86_64.path` to find it in
-`/opt/finte/lib`, and forks/waits to cover low-address COW. The permission
-fixture drops to uid 1000 and checks a root-owned write, a user-owned write
-and mtime update. The stack fixture is
-run twice and must print two distinct `stack=...` addresses with `pie=1`.
+`/opt/finte/lib`, and forks/waits to cover low-address COW. `musl_tcp.elf`
+binds `127.0.0.1`, listens, accepts one loopback connection with `accept4`
+and a second with `accept`, and exchanges request/reply data on both. The
+permission fixture drops to uid 1000 and checks a root-owned write, a
+user-owned write and mtime update. The stack fixture is run twice and must
+print two distinct `stack=...` addresses with `pie=1`.
 `make linux-fixtures` regenerates the static/dynamic test programs with a
 baseline `-march=x86-64 -mno-avx` toolchain. Expected evidence:
 `hello from musl ...`, `arg0=exec-child arg1=extra`, `arg0=dyn_hello`,
 `shared=42`, `perm ... root_denied=1 user_write=1 user_mtime=...`,
 `stack=... pie=1` twice with distinct addresses, `pthread value=42 ret=42`,
-and eight `linux: OK` lines.
+`tcp accept4 peer=127.0.0.1:...`, `tcp server: OK`, and the expected
+`linux: OK` lines.
 
 ## Enabling the persona
 
@@ -237,9 +247,9 @@ The core's `fret_t` status/value split is preserved underneath; the persona flat
   it burns scheduler time.
 - **Limited writable files.** Initrd files are read-only; mounted disk files
   can be opened with `O_CREAT`/`O_TRUNC`/write flags. There is no Linux
-  `mkdir`, `unlink` or `rename` syscall. UDP sockets and a minimal
-  `poll`/`ppoll` are supported for musl `getaddrinfo`; TCP sockets, TCP
-  server calls, IPv6 and most `ioctl` requests still return `ENOSYS`.
+  `mkdir`, `unlink` or `rename` syscall. UDP and TCP client/server sockets
+  and a minimal `poll`/`ppoll` are supported; IPv6, `select`, external
+  listener testing and most `ioctl` requests still return `ENOSYS`.
 - **Limited multi-user security.** Mode/uid/gid/mtime, read/write checks,
   setuid/setgid execution, `chown`/`chmod` on lfc1/ext4, and a named
   login/session model exist. ACLs, user namespaces and a PAM-style
@@ -264,7 +274,7 @@ isolation:
 - `arch_prctl(ARCH_SET_GS)` is rejected because the kernel owns GS.
 - The old capability persona still ends every path in `finte_cap_check`.
 
-The remaining gaps are TCP server sockets, IPv6, signals above 31,
+The remaining gaps are IPv6, external-listener coverage, signals above 31,
 sender-specific siginfo fields, `sigqueue` and a real futex wait queue.
 
 ## Adding a syscall

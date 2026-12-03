@@ -428,6 +428,18 @@ static int64_t lx_bind(fproc_t *p, const uint64_t args[6])
                                              args[2]));
 }
 
+static int64_t lx_listen(fproc_t *p, const uint64_t args[6])
+{
+    return lx_net_err(finte_proc_socket_listen(p, (int)args[0],
+                                               (int)args[1]));
+}
+
+static int64_t lx_accept4(fproc_t *p, const uint64_t args[6], int flags)
+{
+    return lx_net_err(finte_proc_socket_accept(p, (int)args[0], args[1],
+                                               args[2], flags));
+}
+
 static int64_t lx_sendto(fproc_t *p, const uint64_t args[6])
 {
     return lx_net_err(finte_proc_socket_sendto(
@@ -1083,8 +1095,14 @@ uint64_t finte_linux_proc_syscall(fproc_t *p, uint64_t nr,
         return (uint64_t)lx_socket(p, args);
     case FINTE_NR_connect:
         return (uint64_t)lx_connect(p, args);
+    case FINTE_NR_accept:
+        return (uint64_t)lx_accept4(p, args, 0);
     case FINTE_NR_bind:
         return (uint64_t)lx_bind(p, args);
+    case FINTE_NR_listen:
+        return (uint64_t)lx_listen(p, args);
+    case FINTE_NR_accept4:
+        return (uint64_t)lx_accept4(p, args, (int)args[3]);
     case FINTE_NR_sendto:
         return (uint64_t)lx_sendto(p, args);
     case FINTE_NR_recvfrom:

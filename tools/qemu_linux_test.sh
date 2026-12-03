@@ -40,6 +40,8 @@ trap 'kill "$UDP_SERVER" 2>/dev/null || true' EXIT
     sleep 6
     echo 'linux musl_net.elf'
     sleep 12
+    echo 'linux musl_tcp.elf'
+    sleep 6
     echo 'shutdown'
 ) | timeout 180 qemu-system-x86_64 -m 256M -smp 4 \
     -drive format=raw,file=build/finte-linux.img,if=ide,index=0,media=disk \
@@ -67,6 +69,9 @@ if grep -q "file=31 size=103 read0=H map0=H argc=1 arg0=musl_hello.elf" "$LOG" &
    grep -q "getaddrinfo example.com " "$LOG" &&
    grep -q "udp from 10.0.2.2:45679 udp-from-host" "$LOG" &&
    grep -q "linux net: OK" "$LOG" &&
+   grep -q "tcp accept4 peer=127.0.0.1:" "$LOG" &&
+   grep -q "tcp exchanges=2" "$LOG" &&
+   grep -q "tcp server: OK" "$LOG" &&
    grep -q "data=b'finte-udp'" "$UDP_LOG" &&
    [ "$(grep -c 'linux: OK' "$LOG")" -ge 8 ]; then
     echo "Linux musl test: OK"

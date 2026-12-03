@@ -1897,7 +1897,8 @@ int finte_proc_socket(fproc_t *p, int domain, int type, int protocol)
         ofd_unref(o);
         return FINTE_ERR_LIMIT;
     }
-    if (fd_bind(p, fd, o, 0) != 0) {
+    if (fd_bind(p, fd, o,
+                (type & 0x80000) ? FPROC_FD_CLOEXEC : 0) != 0) {
         ofd_unref(o);
         return FINTE_ERR_LIMIT;
     }
@@ -1947,8 +1948,7 @@ int finte_proc_socket_bind(fproc_t *p, int fd, uint64_t addr_uva,
                            uint64_t addrlen)
 {
     ffd_t *e = fd_at(p, fd);
-    if (!e || e->ofd->kind != FPROC_FD_SOCKET ||
-        e->ofd->sock_type != 2 || e->ofd->sock <= 0) {
+    if (!e || e->ofd->kind != FPROC_FD_SOCKET) {
         return FINTE_ERR_INVAL;
     }
     uint32_t ip = 0;
@@ -1956,8 +1956,99 @@ int finte_proc_socket_bind(fproc_t *p, int fd, uint64_t addr_uva,
     if (proc_sockaddr_in(p, addr_uva, addrlen, &ip, &port) != 0) {
         return FINTE_ERR_INVAL;
     }
-    (void)ip;
-    return finte_net_udp_bind(e->ofd->sock, port);
+    if (e->ofd->sock_type == 2) {
+        if (e->ofd->sock <= 0) {
+            return FINTE_ERR_INVAL;
+        }
+        return finte_net_udp_bind(e->ofd->sock, port);
+    }
+    if (e->ofd->sock_type != 1) {
+        return FINTE_ERR_INVAL;
+    }
+    if (e->ofd->sock <= 0) {
+        int s = finte_net_tcp_open();
+        if (s <= 0) {
+            return s < 0 ? s : FINTE_ERR_LIMIT;
+        }
+        e->ofd->sock = s;
+    }
+    return finte_net_tcp_bind(e->ofd->sock, ip, port);
+}
+
+int finte_proc_socket_listen(fproc_t *p, int fd, int backlog)
+{
+    ffd_t *e = fd_at(p, fd);
+    if (!e || e->ofd->kind != FPROC_FD_SOCKET ||
+        e->ofd->sock_type != 1) {
+        return FINTE_ERR_INVAL;
+    }
+    if (e->ofd->sock <= 0) {
+        int s = finte_net_tcp_open();
+        if (s <= 0) {
+            return s < 0 ? s : FINTE_ERR_LIMIT;
+        }
+        e->ofd->sock = s;
+    }
+    return finte_net_tcp_listen(e->ofd->sock, backlog);
+}
+
+int finte_proc_socket_accept(fproc_t *p, int fd, uint64_t addr_uva,
+                             uint64_t addrlen_uva, int flags)
+{
+    ffd_t *e = fd_at(p, fd);
+    if (!e || e->ofd->kind != FPROC_FD_SOCKET ||
+        e->ofd->sock_type != 1 || e->ofd->sock <= 0 ||
+        (flags & ~(0x800 | 0x80000)) != 0) {
+        return FINTE_ERR_INVAL;
+    }
+    if (addr_uva && !addrlen_uva) {
+        return FINTE_ERR_INVAL;
+    }
+    uint32_t ip = 0;
+    uint16_t port = 0;
+    int s = finte_net_tcp_accept(e->ofd->sock, &ip, &port,
+                                 e->ofd->sock_nonblock ? 0 : 5000);
+    if (s <= 0) {
+        return s < 0 ? s : FINTE_ERR_LIMIT;
+    }
+    if (addr_uva) {
+        uint8_t sa[16];
+        finte_memset(sa, 0, sizeof(sa));
+        sa[0] = 2; /* AF_INET */
+        sa[1] = 0;
+        sa[2] = (uint8_t)(port >> 8);
+        sa[3] = (uint8_t)port;
+        sa[4] = (uint8_t)(ip >> 24);
+        sa[5] = (uint8_t)(ip >> 16);
+        sa[6] = (uint8_t)(ip >> 8);
+        sa[7] = (uint8_t)ip;
+        uint32_t alen = sizeof(sa);
+        if (proc_copy_out(p, addr_uva, sa, sizeof(sa)) != 0 ||
+            proc_copy_out(p, addrlen_uva, &alen, sizeof(alen)) != 0) {
+            finte_net_tcp_close(s);
+            return FINTE_ERR_INVAL;
+        }
+    }
+    ffile_desc_t *o = ofd_alloc(FPROC_FD_SOCKET);
+    if (!o) {
+        finte_net_tcp_close(s);
+        return FINTE_ERR_LIMIT;
+    }
+    o->flags = 2;
+    o->sock_type = 1;
+    o->sock = s;
+    o->sock_nonblock = (flags & 0x800) ? 1 : 0;
+    int nfd = fd_alloc(p, 3);
+    if (nfd < 0) {
+        ofd_unref(o);
+        return FINTE_ERR_LIMIT;
+    }
+    if (fd_bind(p, nfd, o,
+                (flags & 0x80000) ? FPROC_FD_CLOEXEC : 0) != 0) {
+        ofd_unref(o);
+        return FINTE_ERR_LIMIT;
+    }
+    return nfd;
 }
 
 int finte_proc_socket_sendto(fproc_t *p, int fd, uint64_t buf_uva,
@@ -2143,6 +2234,9 @@ int finte_proc_socket_readable(fproc_t *p, int fd)
     }
     if (e->ofd->sock_type == 2 && e->ofd->sock > 0) {
         return finte_net_udp_readable(e->ofd->sock);
+    }
+    if (e->ofd->sock_type == 1 && e->ofd->sock > 0) {
+        return finte_net_tcp_readable(e->ofd->sock);
     }
     return 1;
 }
@@ -2839,6 +2933,8 @@ uint64_t finte_proc_linux_fork(fproc_t *parent, const uint64_t *parent_frame)
     }
     child->flow->user = child;
     child->flow->thread->linux_tid = child->pid;
+    child->flow->thread->priority = 0;
+    child->flow->thread->cpu = parent->cpu;
     child->flow->thread->initial_fs_base = hal_user_get_fs();
     if (child->flow->thread->ctx) {
         child->flow->thread->ctx->addr_space = finte_as_root(child->space);

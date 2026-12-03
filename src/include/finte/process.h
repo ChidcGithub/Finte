@@ -345,6 +345,9 @@ int finte_proc_socket_connect(fproc_t *p, int fd, uint64_t addr_uva,
                               uint64_t addrlen);
 int finte_proc_socket_bind(fproc_t *p, int fd, uint64_t addr_uva,
                            uint64_t addrlen);
+int finte_proc_socket_listen(fproc_t *p, int fd, int backlog);
+int finte_proc_socket_accept(fproc_t *p, int fd, uint64_t addr_uva,
+                             uint64_t addrlen_uva, int flags);
 int finte_proc_socket_sendto(fproc_t *p, int fd, uint64_t buf_uva,
                              uint64_t len, uint64_t flags,
                              uint64_t addr_uva, uint64_t addrlen);

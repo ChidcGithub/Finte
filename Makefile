@@ -374,6 +374,7 @@ $(BUILD)/linux-root.img: $(LINUX_FIXTURES)/dyn_hello.elf \
                          $(LINUX_FIXTURES)/musl_perm.elf \
                          $(LINUX_FIXTURES)/musl_fork.elf \
                          $(LINUX_FIXTURES)/musl_siginfo.elf \
+                         $(LINUX_FIXTURES)/musl_tcp.elf \
                          $(LINUX_FIXTURES)/musl_suid.elf \
                          $(LINUX_FIXTURES)/.lfc1-meta.json \
                          tools/mklfc1.py
@@ -399,6 +400,7 @@ $(BUILD)/linux-root.img: $(LINUX_FIXTURES)/dyn_hello.elf \
 	cp $(LINUX_FIXTURES)/musl_perm.elf $(BUILD)/linux-root-src/
 	cp $(LINUX_FIXTURES)/musl_fork.elf $(BUILD)/linux-root-src/
 	cp $(LINUX_FIXTURES)/musl_siginfo.elf $(BUILD)/linux-root-src/
+	cp $(LINUX_FIXTURES)/musl_tcp.elf $(BUILD)/linux-root-src/
 	cp $(LINUX_FIXTURES)/musl_suid.elf \
 	  $(BUILD)/linux-root-src/suid-root.elf
 	cp $(LINUX_FIXTURES)/.lfc1-meta.json $(BUILD)/linux-root-src/
@@ -418,6 +420,8 @@ linux-fixtures:
 	  $(LINUX_FIXTURES)/musl_stack.elf tools/musl_stack.c
 	$(MUSL_CC) $(MUSL_ARCH_FLAGS) -static-pie -Os -s -o \
 	  $(LINUX_FIXTURES)/musl_net.elf tools/musl_net.c
+	$(MUSL_CC) $(MUSL_ARCH_FLAGS) -static-pie -Os -s -o \
+	  $(LINUX_FIXTURES)/musl_tcp.elf tools/musl_tcp_server.c
 	$(MUSL_CC) $(MUSL_ARCH_FLAGS) -static-pie -Os -s -o \
 	  $(LINUX_FIXTURES)/musl_fork.elf tools/musl_fork_signal.c
 	$(MUSL_CC) $(MUSL_ARCH_FLAGS) -static-pie -Os -s -o \

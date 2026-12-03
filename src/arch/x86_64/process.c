@@ -253,15 +253,17 @@ static int x86_space_clone(faddr_space_t *dst, faddr_space_t *src)
         if (!da->low_pd) {
             return -1;
         }
-        finte_memset(da->low_pd, 0, 4096);
+        /* The low page directory covers the kernel's 1 GiB identity map.
+         * Only the 4-16 MiB ET_EXEC window contains user pages; share every
+         * supervisor table outside it instead of duplicating hundreds of
+         * kernel page tables on each fork. */
+        finte_memcpy(da->low_pd, sa->low_pd, 4096);
         da->pdpt[0] = ptr_phys(da->low_pd) | PTE_P | PTE_RW | PTE_US;
-        for (uint32_t pdi = 0; pdi < 512; pdi++) {
+        uint32_t first = (uint32_t)(FPROC_LOW_USER_BASE >> 21);
+        uint32_t last = (uint32_t)((FPROC_LOW_USER_LIMIT - 1u) >> 21);
+        for (uint32_t pdi = first; pdi <= last; pdi++) {
             uint64_t pde = sa->low_pd[pdi];
-            if ((pde & PTE_P) == 0) {
-                continue;
-            }
-            if (pde & PTE_PS) {
-                da->low_pd[pdi] = pde; /* supervisor kernel identity map */
+            if ((pde & PTE_P) == 0 || (pde & PTE_PS)) {
                 continue;
             }
             uint64_t *pt = (uint64_t *)(uintptr_t)(pde & PTE_ADDR);

@@ -21,6 +21,7 @@
 #define ARP_ENTRIES 8u
 #define TCP_SOCKS 4u
 #define TCP_RX_MAX 4096u
+#define NET_LOOPBACK 0x7F000001u
 
 #define DHCP_CLIENT_PORT 68u
 #define DHCP_SERVER_PORT 67u
@@ -47,7 +48,11 @@ typedef struct tcp_sock {
     int state;
     int reset;
     int fin;
+    int listening;
+    int backlog;
+    uint32_t parent; /* listener handle while a passive child is pending */
     uint32_t rip;
+    uint32_t laddr;
     uint16_t lport;
     uint16_t rport;
     uint32_t snd_nxt;
@@ -93,7 +98,9 @@ typedef struct udp_sock {
 
 enum {
     TCP_CLOSED = 0,
+    TCP_LISTEN,
     TCP_SYN_SENT,
+    TCP_SYN_RCVD,
     TCP_ESTABLISHED,
     TCP_FIN_WAIT,
     TCP_CLOSE_WAIT,
@@ -354,7 +361,7 @@ static void icmp_rx(uint32_t src, const uint8_t *p, size_t len)
     }
 }
 
-static void tcp_rx(uint32_t src, const uint8_t *p, size_t len);
+static void tcp_rx(uint32_t src, uint32_t dst, const uint8_t *p, size_t len);
 static void udp_rx(uint32_t src, uint32_t dst, const uint8_t *p, size_t len);
 
 static void ip_rx(const uint8_t *p, size_t len)
@@ -380,7 +387,7 @@ static void ip_rx(const uint8_t *p, size_t len)
     if (p[9] == IP_ICMP) {
         icmp_rx(src, payload, plen);
     } else if (p[9] == IP_TCP) {
-        tcp_rx(src, payload, plen);
+        tcp_rx(src, dst, payload, plen);
     } else if (p[9] == IP_UDP) {
         udp_rx(src, dst, payload, plen);
     }
@@ -416,6 +423,16 @@ void finte_net_poll(void)
 static int ip_send_src(uint32_t src, uint32_t dst, uint8_t proto,
                        const void *data, size_t len)
 {
+    if (dst == g_info.ip || dst == NET_LOOPBACK) {
+        if (proto == IP_ICMP) {
+            icmp_rx(src, data, len);
+        } else if (proto == IP_TCP) {
+            tcp_rx(src, dst, data, len);
+        } else if (proto == IP_UDP) {
+            udp_rx(src, dst, data, len);
+        }
+        return 0;
+    }
     uint8_t mac[6];
     if (dst == 0xFFFFFFFFu) {
         finte_memset(mac, 0xFF, sizeof(mac));
@@ -1156,12 +1173,74 @@ static tcp_sock_t *tcp_find(uint16_t lport, uint32_t rip, uint16_t rport)
 {
     for (uint32_t i = 0; i < TCP_SOCKS; i++) {
         tcp_sock_t *t = &g_tcp[i];
-        if (t->used && t->lport == lport && t->rip == rip &&
-            t->rport == rport) {
+        if (t->used && !t->listening && t->lport == lport &&
+            t->rip == rip && t->rport == rport) {
             return t;
         }
     }
     return NULL;
+}
+
+static tcp_sock_t *tcp_find_listener(uint16_t lport, uint32_t dst)
+{
+    for (uint32_t i = 0; i < TCP_SOCKS; i++) {
+        tcp_sock_t *t = &g_tcp[i];
+        if (t->used && t->listening && t->lport == lport &&
+            (t->laddr == 0 || t->laddr == dst)) {
+            return t;
+        }
+    }
+    return NULL;
+}
+
+static tcp_sock_t *tcp_alloc(void)
+{
+    for (uint32_t i = 0; i < TCP_SOCKS; i++) {
+        if (!g_tcp[i].used) {
+            finte_memset(&g_tcp[i], 0, sizeof(g_tcp[i]));
+            g_tcp[i].used = 1;
+            return &g_tcp[i];
+        }
+    }
+    return NULL;
+}
+
+static int tcp_port_used(uint16_t port)
+{
+    for (uint32_t i = 0; i < TCP_SOCKS; i++) {
+        if (g_tcp[i].used && g_tcp[i].lport == port) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static uint16_t tcp_alloc_port(uint16_t requested)
+{
+    if (requested) {
+        return tcp_port_used(requested) ? 0 : requested;
+    }
+    for (uint32_t tries = 0; tries < 16384u; tries++) {
+        uint16_t port = g_next_port++;
+        if (g_next_port < 49152) {
+            g_next_port = 49152;
+        }
+        if (!tcp_port_used(port)) {
+            return port;
+        }
+    }
+    return 0;
+}
+
+static int tcp_pending_count(int listener)
+{
+    int n = 0;
+    for (uint32_t i = 0; i < TCP_SOCKS; i++) {
+        if (g_tcp[i].used && g_tcp[i].parent == (uint32_t)listener) {
+            n++;
+        }
+    }
+    return n;
 }
 
 static uint16_t tcp_csum(uint32_t src, uint32_t dst, const uint8_t *seg,
@@ -1197,8 +1276,8 @@ static int tcp_emit(tcp_sock_t *t, uint8_t flags, uint32_t seq,
     if (len) {
         finte_memcpy(seg + 20, data, len);
     }
-    put16(seg + 16, tcp_csum(g_info.ip, t->rip, seg, 20 + len));
-    return net_ip_send(t->rip, IP_TCP, seg, 20 + len);
+    put16(seg + 16, tcp_csum(t->laddr, t->rip, seg, 20 + len));
+    return ip_send_src(t->laddr, t->rip, IP_TCP, seg, 20 + len);
 }
 
 static void tcp_ack(tcp_sock_t *t)
@@ -1220,6 +1299,12 @@ static void tcp_handle(tcp_sock_t *t, const uint8_t *p, size_t len)
         t->state = TCP_CLOSED;
         return;
     }
+    if ((flags & TCP_SYN) && !(flags & TCP_ACK) &&
+        t->state == TCP_SYN_RCVD) {
+        t->rcv_nxt = seq + 1;
+        (void)tcp_emit(t, TCP_SYN | TCP_ACK, t->snd_una, NULL, 0);
+        return;
+    }
     if ((flags & TCP_SYN) && (flags & TCP_ACK) &&
         t->state == TCP_SYN_SENT) {
         t->snd_una = ack;
@@ -1231,6 +1316,9 @@ static void tcp_handle(tcp_sock_t *t, const uint8_t *p, size_t len)
     if (flags & TCP_ACK) {
         if (ack > t->snd_una && ack <= t->snd_nxt) {
             t->snd_una = ack;
+        }
+        if (t->state == TCP_SYN_RCVD && ack == t->snd_nxt) {
+            t->state = TCP_ESTABLISHED;
         }
     }
     size_t dlen = len - off;
@@ -1260,55 +1348,177 @@ static void tcp_handle(tcp_sock_t *t, const uint8_t *p, size_t len)
     }
 }
 
-static void tcp_rx(uint32_t src, const uint8_t *p, size_t len)
+static void tcp_rx(uint32_t src, uint32_t dst, const uint8_t *p, size_t len)
 {
-    if (len < 20) {
+    if (len < 20 || tcp_csum(src, dst, p, len) != 0) {
         return;
     }
     uint16_t sport = be16(p);
     uint16_t dport = be16(p + 2);
+    uint8_t flags = p[13];
     tcp_sock_t *t = tcp_find(dport, src, sport);
-    if (!t) {
+    if (t) {
+        tcp_handle(t, p, len);
         return;
     }
-    if (tcp_csum(src, g_info.ip, p, len) != 0) {
+    if ((flags & TCP_SYN) == 0 || (flags & TCP_ACK)) {
         return;
     }
-    tcp_handle(t, p, len);
+    tcp_sock_t *l = tcp_find_listener(dport, dst);
+    if (!l) {
+        return;
+    }
+    int listener = (int)(l - g_tcp) + 1;
+    int backlog = l->backlog > 0 ? l->backlog : 1;
+    if (tcp_pending_count(listener) >= backlog) {
+        return;
+    }
+    tcp_sock_t *c = tcp_alloc();
+    if (!c) {
+        return;
+    }
+    c->state = TCP_SYN_RCVD;
+    c->parent = (uint32_t)listener;
+    c->rip = src;
+    c->rport = sport;
+    c->lport = l->lport;
+    c->laddr = l->laddr ? l->laddr : dst;
+    c->snd_nxt = g_iss;
+    c->snd_una = g_iss;
+    g_iss += 0x10000;
+    c->rcv_nxt = be32(p + 4) + 1;
+    uint32_t syn_seq = c->snd_nxt++;
+    if (tcp_emit(c, TCP_SYN | TCP_ACK, syn_seq, NULL, 0) != 0) {
+        c->used = 0;
+    }
 }
 
-int finte_net_tcp_connect(uint32_t ip, uint16_t port, uint32_t timeout_ms)
+int finte_net_tcp_open(void)
 {
     if (!g_up) {
         return FINTE_ERR_NOENT;
     }
-    tcp_sock_t *t = NULL;
-    for (uint32_t i = 0; i < TCP_SOCKS; i++) {
-        if (!g_tcp[i].used) {
-            t = &g_tcp[i];
-            break;
-        }
-    }
+    tcp_sock_t *t = tcp_alloc();
     if (!t) {
         return FINTE_ERR_LIMIT;
     }
-    finte_memset(t, 0, sizeof(*t));
-    t->used = 1;
+    t->state = TCP_CLOSED;
+    return (int)(t - g_tcp) + 1;
+}
+
+int finte_net_tcp_bind(int fd, uint32_t ip, uint16_t port)
+{
+    if (fd <= 0 || fd > (int)TCP_SOCKS) {
+        return FINTE_ERR_INVAL;
+    }
+    tcp_sock_t *t = &g_tcp[fd - 1];
+    if (!t->used || t->listening || t->lport != 0 ||
+        (ip != 0 && ip != NET_LOOPBACK && ip != g_info.ip)) {
+        return FINTE_ERR_INVAL;
+    }
+    uint16_t p = tcp_alloc_port(port);
+    if (p == 0) {
+        return port ? FINTE_ERR_BUSY : FINTE_ERR_LIMIT;
+    }
+    t->lport = p;
+    t->laddr = ip;
+    return 0;
+}
+
+int finte_net_tcp_listen(int fd, int backlog)
+{
+    if (fd <= 0 || fd > (int)TCP_SOCKS) {
+        return FINTE_ERR_INVAL;
+    }
+    tcp_sock_t *t = &g_tcp[fd - 1];
+    if (!t->used || t->state != TCP_CLOSED) {
+        return FINTE_ERR_INVAL;
+    }
+    if (t->lport == 0) {
+        uint16_t p = tcp_alloc_port(0);
+        if (p == 0) {
+            return FINTE_ERR_LIMIT;
+        }
+        t->lport = p;
+    }
+    t->listening = 1;
+    t->state = TCP_LISTEN;
+    t->backlog = backlog > 0 ? backlog : 1;
+    if (t->backlog > (int)TCP_SOCKS - 1) {
+        t->backlog = (int)TCP_SOCKS - 1;
+    }
+    return 0;
+}
+
+int finte_net_tcp_accept(int fd, uint32_t *ip, uint16_t *port,
+                         uint32_t timeout_ms)
+{
+    if (fd <= 0 || fd > (int)TCP_SOCKS) {
+        return FINTE_ERR_INVAL;
+    }
+    tcp_sock_t *l = &g_tcp[fd - 1];
+    if (!l->used || !l->listening) {
+        return FINTE_ERR_INVAL;
+    }
+    uint64_t deadline = hal_cycles() + ms_cycles(timeout_ms);
+    for (;;) {
+        for (uint32_t i = 0; i < TCP_SOCKS; i++) {
+            tcp_sock_t *c = &g_tcp[i];
+            if (!c->used || c->parent != (uint32_t)fd) {
+                continue;
+            }
+            if (c->state == TCP_CLOSED) {
+                c->used = 0;
+                continue;
+            }
+            if (c->state != TCP_ESTABLISHED &&
+                c->state != TCP_CLOSE_WAIT) {
+                continue;
+            }
+            c->parent = 0;
+            if (ip) {
+                *ip = c->rip;
+            }
+            if (port) {
+                *port = c->rport;
+            }
+            return (int)i + 1;
+        }
+        if (timeout_ms == 0 || hal_cycles() >= deadline) {
+            return FINTE_ERR_AGAIN;
+        }
+        finte_net_poll();
+        hal_yield();
+    }
+}
+
+int finte_net_tcp_connect(uint32_t ip, uint16_t port, uint32_t timeout_ms)
+{
+    if (!g_up || port == 0) {
+        return FINTE_ERR_NOENT;
+    }
+    tcp_sock_t *t = tcp_alloc();
+    if (!t) {
+        return FINTE_ERR_LIMIT;
+    }
+    uint16_t lport = tcp_alloc_port(0);
+    if (lport == 0) {
+        t->used = 0;
+        return FINTE_ERR_LIMIT;
+    }
     t->state = TCP_SYN_SENT;
     t->rip = ip;
+    t->laddr = ip == NET_LOOPBACK ? NET_LOOPBACK : g_info.ip;
     t->rport = port;
-    t->lport = g_next_port++;
-    if (g_next_port < 49152) {
-        g_next_port = 49152;
-    }
+    t->lport = lport;
     t->snd_nxt = g_iss;
     t->snd_una = g_iss;
     g_iss += 0x10000;
-    if (tcp_emit(t, TCP_SYN, t->snd_nxt, NULL, 0) != 0) {
+    uint32_t syn_seq = t->snd_nxt++;
+    if (tcp_emit(t, TCP_SYN, syn_seq, NULL, 0) != 0) {
         t->used = 0;
         return FINTE_ERR_IO;
     }
-    t->snd_nxt++;
     uint64_t deadline = hal_cycles() + ms_cycles(timeout_ms);
     uint64_t retry = hal_cycles() + ms_cycles(500);
     while (hal_cycles() < deadline) {
@@ -1348,10 +1558,11 @@ int finte_net_tcp_send(int fd, const void *buf, size_t len,
             chunk = 1400;
         }
         uint32_t seq = t->snd_nxt;
+        t->snd_nxt += (uint32_t)chunk;
         if (tcp_emit(t, TCP_ACK | TCP_PSH, seq, p + sent, chunk) != 0) {
+            t->snd_nxt = seq;
             return FINTE_ERR_IO;
         }
-        t->snd_nxt += (uint32_t)chunk;
         uint64_t deadline = hal_cycles() + ms_cycles(timeout_ms);
         int acked = 0;
         int retried = 0;
@@ -1385,7 +1596,7 @@ int finte_net_tcp_recv(int fd, void *buf, size_t len, uint32_t timeout_ms)
         return FINTE_ERR_INVAL;
     }
     tcp_sock_t *t = &g_tcp[fd - 1];
-    if (!t->used) {
+    if (!t->used || t->listening) {
         return FINTE_ERR_INVAL;
     }
     uint64_t deadline = hal_cycles() + ms_cycles(timeout_ms);
@@ -1426,9 +1637,19 @@ void finte_net_tcp_close(int fd)
     if (!t->used) {
         return;
     }
-    if (t->state == TCP_ESTABLISHED || t->state == TCP_CLOSE_WAIT) {
-        (void)tcp_emit(t, TCP_FIN | TCP_ACK, t->snd_nxt, NULL, 0);
-        t->snd_nxt++;
+    if (t->listening) {
+        for (uint32_t i = 0; i < TCP_SOCKS; i++) {
+            tcp_sock_t *c = &g_tcp[i];
+            if (c->used && c->parent == (uint32_t)fd) {
+                c->used = 0;
+                c->state = TCP_CLOSED;
+                c->parent = 0;
+            }
+        }
+    } else if (t->state == TCP_ESTABLISHED ||
+               t->state == TCP_CLOSE_WAIT) {
+        uint32_t seq = t->snd_nxt++;
+        (void)tcp_emit(t, TCP_FIN | TCP_ACK, seq, NULL, 0);
         /* A client may close as soon as its FIN is on the wire; the peer
          * acknowledges it independently. Do not block a syscall on it. */
         for (int i = 0; i < 4; i++) {
@@ -1437,6 +1658,22 @@ void finte_net_tcp_close(int fd)
     }
     t->used = 0;
     t->state = TCP_CLOSED;
+    t->listening = 0;
+}
+
+int finte_net_tcp_readable(int fd)
+{
+    if (fd <= 0 || fd > (int)TCP_SOCKS) {
+        return 0;
+    }
+    tcp_sock_t *t = &g_tcp[fd - 1];
+    if (!t->used) {
+        return 0;
+    }
+    if (t->listening) {
+        return tcp_pending_count(fd) > 0;
+    }
+    return t->rxoff < t->rxlen || t->fin || t->reset;
 }
 
 static int parse_ip(const char *s, uint32_t *out)

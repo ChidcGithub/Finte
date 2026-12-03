@@ -1,4 +1,4 @@
-/* IPv4 networking: Ethernet, ARP, ICMP, UDP and a small TCP client. */
+/* IPv4 networking: Ethernet, ARP, ICMP, UDP and small TCP client/server. */
 #ifndef FINTE_NET_H
 #define FINTE_NET_H
 
@@ -78,11 +78,17 @@ int fnet_dns_build_query(const char *name, uint16_t id, uint8_t *buf,
                          size_t cap);
 int fnet_dns_parse(const uint8_t *p, size_t len, uint16_t id, uint32_t *ip);
 
-/* TCP client sockets. A handle is positive; 0 is invalid. */
+/* TCP client and server sockets. A handle is positive; 0 is invalid. */
+int finte_net_tcp_open(void);
+int finte_net_tcp_bind(int fd, uint32_t ip, uint16_t port);
+int finte_net_tcp_listen(int fd, int backlog);
+int finte_net_tcp_accept(int fd, uint32_t *ip, uint16_t *port,
+                         uint32_t timeout_ms);
 int finte_net_tcp_connect(uint32_t ip, uint16_t port, uint32_t timeout_ms);
 int finte_net_tcp_send(int fd, const void *buf, size_t len,
                        uint32_t timeout_ms);
 int finte_net_tcp_recv(int fd, void *buf, size_t len, uint32_t timeout_ms);
+int finte_net_tcp_readable(int fd);
 void finte_net_tcp_close(int fd);
 
 /* Shell command: net [info|config|arp|ping|test] ... */
