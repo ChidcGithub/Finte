@@ -431,15 +431,19 @@ helpers in `src/core/process.c`.
   model; a binary that actually uses AVX runs when the host/QEMU exposes it.
 - `clone(CLONE_VM)` creates another Flow in the same `fproc`/address space,
   copies the parent's syscall register frame with `RAX=0`, restores the
-  supplied TLS base, and writes the child TID for `pthread_join`. `futex` is
-  currently a bounded cooperative poll; the real wait-queue object is still
-  on the roadmap.
+  supplied TLS base, and writes the child TID for `pthread_join`. `FUTEX_WAIT`
+  publishes a waiter keyed by `(fproc, user address)`, blocks it through the
+  scheduler, and `FUTEX_WAKE` removes up to the requested number of matching
+  waiters and wakes them. Timeouts use the scheduler sleeper list; waiters
+  clean their slot on wake, timeout or abort.
 - `make linux-test` runs static-pie hello/exec/perm/stack/pthread fixtures, a
   dynamically linked `dyn_hello.elf` against the bundled musl `libc.so` on a
   mounted lfc1 disk, and a `dyn_shared.elf` that makes musl load
   `/lib/libfoo.so`. The permission fixture drops to uid 1000 and checks the
   mode/uid/gid/mtime path; the stack fixture is run twice and must show
-  distinct addresses. `make linux-fixtures` regenerates the test programs.
+  distinct addresses; the futex fixture wakes two waiters one at a time
+  without changing the futex word. `make linux-fixtures` regenerates the test
+  programs.
 
 ## 9. Boot path
 

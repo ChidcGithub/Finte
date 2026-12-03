@@ -2,6 +2,19 @@
 
 Short notes only. GitHub releases carry the per-commit changes.
 
+## 2026-12-03 — Scheduler-backed futex wait/wake
+- Replaced the 5-second polling loop with a kernel waiter pool keyed by
+  `(process, user address)`. `FUTEX_WAIT` rechecks the word, publishes the
+  waiter, blocks through the scheduler and returns on wake, timeout or abort.
+- `FUTEX_WAKE` now removes up to the requested number of matching waiters,
+  marks them woken and returns the actual count instead of always returning 1.
+  `FUTEX_WAIT_BITSET` timeouts use the monotonic clock; bitsets are ignored.
+- Added `musl_futex.elf` to `make linux-test`: it checks value mismatch,
+  timeout, an empty wake, and two waiters woken one at a time without changing
+  the futex word.
+- Documented that futexes are process-local and that shared/priority futexes
+  and `FUTEX_REQUEUE` remain unimplemented.
+
 ## 2026-12-03 — TCP listeners, accept and loopback
 - Added passive TCP opens: `bind` reserves a port, `listen` enters the
   listener state, and `accept`/`accept4` return a connected child socket with

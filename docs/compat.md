@@ -74,8 +74,12 @@ The shell runs it with `linux <file>`:
 - **Threads**: `clone(CLONE_VM|CLONE_SETTLS|CLONE_PARENT_SETTID|
   CLONE_CHILD_CLEARTID)` creates a Flow sharing the `fproc` and address
   space. The child starts after the parent's `syscall` with `RAX=0` and the
-  supplied stack/TLS. `futex` waits are a bounded cooperative poll (1 ms
-  sleeps, 5 s cap), not a kernel wait queue.
+  supplied stack/TLS. `FUTEX_WAIT` queues the thread under
+  `(process, user address)` and blocks it in the scheduler; `FUTEX_WAKE`
+  removes up to the requested number of matching waiters and wakes them.
+  The queue is process-local: shared futexes across address spaces are not
+  implemented. `FUTEX_WAIT_BITSET` timeouts are interpreted against the
+  monotonic clock, and the bitset value is currently ignored.
 - **Sockets**: AF_INET `SOCK_STREAM` supports `connect`,
   `bind`/`listen`/`accept`/`accept4`, and `read`/`write` data exchange;
   `SOCK_DGRAM` supports `sendto`/`recvfrom`/`recvmsg`. Connections to the
@@ -104,17 +108,19 @@ library loader. `dyn_exec.elf` is linked `-no-pie` at `0x400000`, needs
 `libbar.so`, relies on `/etc/ld-musl-x86_64.path` to find it in
 `/opt/finte/lib`, and forks/waits to cover low-address COW. `musl_tcp.elf`
 binds `127.0.0.1`, listens, accepts one loopback connection with `accept4`
-and a second with `accept`, and exchanges request/reply data on both. The
-permission fixture drops to uid 1000 and checks a root-owned write, a
-user-owned write and mtime update. The stack fixture is run twice and must
-print two distinct `stack=...` addresses with `pie=1`.
+and a second with `accept`, and exchanges request/reply data on both.
+`musl_futex.elf` checks value mismatch, timeout, an empty wake, and two
+waiters woken one at a time without changing the futex word. The permission
+fixture drops to uid 1000 and checks a root-owned write, a user-owned write
+and mtime update. The stack fixture is run twice and must print two distinct
+`stack=...` addresses with `pie=1`.
 `make linux-fixtures` regenerates the static/dynamic test programs with a
 baseline `-march=x86-64 -mno-avx` toolchain. Expected evidence:
 `hello from musl ...`, `arg0=exec-child arg1=extra`, `arg0=dyn_hello`,
 `shared=42`, `perm ... root_denied=1 user_write=1 user_mtime=...`,
 `stack=... pie=1` twice with distinct addresses, `pthread value=42 ret=42`,
-`tcp accept4 peer=127.0.0.1:...`, `tcp server: OK`, and the expected
-`linux: OK` lines.
+`tcp accept4 peer=127.0.0.1:...`, `tcp server: OK`,
+`futex waiters=2 value=0`, and the expected `linux: OK` lines.
 
 ## Enabling the persona
 
@@ -242,9 +248,11 @@ The core's `fret_t` status/value split is preserved underneath; the persona flat
   including `sigaltstack` with `SA_ONSTACK` and `sa_mask` save/restore.
   Sender-specific siginfo fields, signals above 31, `sigqueue` and nested
   altstack edge cases are not implemented.
-- **Futex is polling.** `FUTEX_WAIT` sleeps in 1 ms steps for at most 5 s. It
-  is enough for musl's create/join handshake but not a general wait queue, and
-  it burns scheduler time.
+- **Futex scope.** Wait/wake is process-local and keyed by virtual address;
+  shared futexes across address spaces, priority inheritance/robust lists and
+  `FUTEX_REQUEUE`/`CMP_REQUEUE` are not implemented. The bitset argument is
+  accepted but ignored, so a wake covers all waiters at the address up to the
+  requested count.
 - **Limited writable files.** Initrd files are read-only; mounted disk files
   can be opened with `O_CREAT`/`O_TRUNC`/write flags. There is no Linux
   `mkdir`, `unlink` or `rename` syscall. UDP and TCP client/server sockets
@@ -275,7 +283,8 @@ isolation:
 - The old capability persona still ends every path in `finte_cap_check`.
 
 The remaining gaps are IPv6, external-listener coverage, signals above 31,
-sender-specific siginfo fields, `sigqueue` and a real futex wait queue.
+sender-specific siginfo fields, `sigqueue`, shared/priority futexes and
+`FUTEX_REQUEUE`.
 
 ## Adding a syscall
 

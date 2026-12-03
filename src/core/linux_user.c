@@ -18,6 +18,7 @@
 #define LX_ENOMEM   12
 #define LX_EBADF     9
 #define LX_EPERM     1
+#define LX_EINTR     4
 #define LX_ESRCH     3
 #define LX_ERANGE   34
 #define LX_ENOSYS   38
@@ -67,8 +68,11 @@
 #define LX_TCSETS      0x5402u
 #define LX_TIOCGWINSZ  0x5413u
 
-#define LX_FUTEX_WAIT  0
-#define LX_FUTEX_WAKE  1
+#define LX_FUTEX_WAIT          0
+#define LX_FUTEX_WAKE          1
+#define LX_FUTEX_WAIT_BITSET   9
+#define LX_FUTEX_WAKE_BITSET   10
+#define LX_FUTEX_WAITERS       64
 
 #define LX_ARCH_SET_GS 0x1001u
 #define LX_ARCH_SET_FS 0x1002u
@@ -757,34 +761,251 @@ static int64_t lx_arch_prctl(fflow_t *f, fproc_t *p, const uint64_t args[6])
     return lx_err(LX_EINVAL);
 }
 
-static int64_t lx_futex(fflow_t *f, const uint64_t args[6])
+typedef struct lx_futex_waiter {
+    int used;
+    int woken;
+    fproc_t *proc;
+    fthread_t *thread;
+    uint64_t uaddr;
+    struct lx_futex_waiter *next;
+} lx_futex_waiter_t;
+
+static lx_futex_waiter_t g_lx_futex_waiters[LX_FUTEX_WAITERS];
+static lx_futex_waiter_t *g_lx_futex_head;
+
+/* All waiter-list operations run under the global core lock. A FUTEX_WAKE
+ * removes matching entries and marks them woken; the waiting thread owns
+ * and releases its own pool slot after it resumes. */
+static void lx_futex_remove_locked(lx_futex_waiter_t *w)
 {
-    uint64_t uaddr = args[0];
-    uint64_t op = args[1] & 0x7Fu;
+    lx_futex_waiter_t **pp = &g_lx_futex_head;
+    while (*pp) {
+        if (*pp == w) {
+            *pp = w->next;
+            w->next = NULL;
+            return;
+        }
+        pp = &(*pp)->next;
+    }
+}
+
+static void lx_futex_free_locked(lx_futex_waiter_t *w)
+{
+    w->used = 0;
+    w->woken = 0;
+    w->proc = NULL;
+    w->thread = NULL;
+    w->uaddr = 0;
+    w->next = NULL;
+}
+
+static lx_futex_waiter_t *lx_futex_alloc_locked(fproc_t *p,
+                                                uint64_t uaddr,
+                                                fthread_t *t)
+{
+    for (uint32_t i = 0; i < LX_FUTEX_WAITERS; i++) {
+        lx_futex_waiter_t *w = &g_lx_futex_waiters[i];
+        if (w->used) {
+            continue;
+        }
+        w->used = 1;
+        w->woken = 0;
+        w->proc = p;
+        w->thread = t;
+        w->uaddr = uaddr;
+        w->next = g_lx_futex_head;
+        g_lx_futex_head = w;
+        return w;
+    }
+    return NULL;
+}
+
+static void lx_futex_discard(lx_futex_waiter_t *w)
+{
+    finte_core_lock();
+    lx_futex_remove_locked(w);
+    lx_futex_free_locked(w);
+    finte_core_unlock();
+}
+
+static int lx_futex_timeout(fflow_t *f, uint64_t op, uint64_t uva,
+                            uint64_t *out_ns)
+{
+    *out_ns = 0;
+    if (uva == 0) {
+        return 0;
+    }
+    lx_timespec_t ts;
+    if (lx_copy_in(f, &ts, uva, sizeof(ts)) != 0) {
+        return -LX_EFAULT;
+    }
+    if (ts.sec < 0 || ts.nsec < 0 || ts.nsec >= 1000000000) {
+        return -LX_EINVAL;
+    }
+    if ((uint64_t)ts.sec > UINT64_MAX / 1000000000ull) {
+        return -LX_EINVAL;
+    }
+    uint64_t ns = (uint64_t)ts.sec * 1000000000ull + (uint64_t)ts.nsec;
+    if (op == LX_FUTEX_WAIT_BITSET) {
+        uint64_t now = hal_now_ns();
+        ns = ns > now ? ns - now : 0;
+    }
+    if (ns == 0) {
+        ns = 1; /* a zero/expired timeout returns ETIMEDOUT promptly */
+    }
+    *out_ns = ns;
+    return 0;
+}
+
+static int64_t lx_futex_wait(fflow_t *f, fproc_t *p, uint64_t uaddr,
+                             uint32_t expected, uint64_t op,
+                             uint64_t timeout_uva)
+{
     uint32_t value = 0;
     if (lx_copy_in(f, &value, uaddr, sizeof(value)) != 0) {
         return lx_err(LX_EFAULT);
     }
-    if (op == LX_FUTEX_WAIT || op == 9 /* WAIT_BITSET */) {
-        if (value != (uint32_t)args[2]) {
-            return lx_err(LX_EAGAIN);
-        }
-        /* Cooperative polling: yield and retry until another thread changes
-         * the word. This is enough for pthread_join/create handshakes while
-         * a real wait queue is added. */
-        for (int i = 0; i < 5000; i++) {
-            finte_flow_sleep(f, 1000000);
-            if (lx_copy_in(f, &value, uaddr, sizeof(value)) != 0) {
-                return lx_err(LX_EFAULT);
-            }
-            if (value != (uint32_t)args[2]) {
-                return 0;
-            }
-        }
-        return lx_err(LX_ETIMEDOUT);
+    if (value != expected) {
+        return lx_err(LX_EAGAIN);
     }
-    if (op == LX_FUTEX_WAKE || op == 10 /* WAKE_BITSET */) {
-        return 1;
+    uint64_t timeout_ns = 0;
+    int trc = lx_futex_timeout(f, op, timeout_uva, &timeout_ns);
+    if (trc != 0) {
+        return trc;
+    }
+    fthread_t *t = f ? f->thread : NULL;
+    if (!p || !t || !t->ctx || !hal_cpu_self()->sched_ctx) {
+        return lx_err(LX_EINVAL);
+    }
+
+    finte_core_lock();
+    lx_futex_waiter_t *w = lx_futex_alloc_locked(p, uaddr, t);
+    finte_core_unlock();
+    if (!w) {
+        return lx_err(LX_ENOMEM);
+    }
+
+    /* Recheck after publishing the waiter: a waker that ran between the
+     * first check and registration either sees this waiter or has already
+     * changed the value. */
+    if (lx_copy_in(f, &value, uaddr, sizeof(value)) != 0) {
+        lx_futex_discard(w);
+        return lx_err(LX_EFAULT);
+    }
+    if (value != expected) {
+        lx_futex_discard(w);
+        return 0;
+    }
+
+    finte_core_lock();
+    if (w->woken) {
+        finte_core_unlock();
+        lx_futex_discard(w);
+        return 0;
+    }
+    finte_core_unlock();
+
+    uint64_t deadline = 0;
+    if (timeout_ns) {
+        deadline = hal_now_ns() + timeout_ns;
+        if (deadline < timeout_ns) {
+            deadline = UINT64_MAX;
+        }
+    }
+    int64_t result = 0;
+    for (;;) {
+        finte_core_lock();
+        if (w->woken) {
+            finte_core_unlock();
+            result = 0;
+            break;
+        }
+        if (deadline && hal_now_ns() >= deadline) {
+            lx_futex_remove_locked(w);
+            finte_core_unlock();
+            result = lx_err(LX_ETIMEDOUT);
+            break;
+        }
+        t->blocking = 1;
+        if (deadline) {
+            finte_sched_sleep_thread(t, deadline);
+        }
+        uint32_t depth = finte_core_lock_suspend();
+        hal_ctx_switch(t->ctx, hal_cpu_self()->sched_ctx);
+        finte_core_lock_resume(depth);
+        t->blocking = 0;
+        t->wake_pending = 0;
+        f->state = FINTE_FLOW_RUNNING;
+        t->state = FINTE_THREAD_RUNNING;
+
+        if (w->woken) {
+            finte_core_unlock();
+            result = 0;
+            break;
+        }
+        if (f->abort || (p && p->killed)) {
+            lx_futex_remove_locked(w);
+            finte_core_unlock();
+            result = lx_err(LX_EINTR);
+            break;
+        }
+        if (deadline && hal_now_ns() >= deadline) {
+            lx_futex_remove_locked(w);
+            finte_core_unlock();
+            result = lx_err(LX_ETIMEDOUT);
+            break;
+        }
+        finte_core_unlock();
+
+        /* Spurious wake: the word may have changed without FUTEX_WAKE. */
+        if (lx_copy_in(f, &value, uaddr, sizeof(value)) != 0) {
+            lx_futex_discard(w);
+            return lx_err(LX_EFAULT);
+        }
+        if (value != expected) {
+            lx_futex_discard(w);
+            return 0;
+        }
+    }
+    finte_core_lock();
+    lx_futex_remove_locked(w);
+    lx_futex_free_locked(w);
+    finte_core_unlock();
+    return result;
+}
+
+static int64_t lx_futex(fflow_t *f, fproc_t *p, const uint64_t args[6])
+{
+    uint64_t uaddr = args[0];
+    uint64_t op = args[1] & 0x7Fu;
+    if (!uaddr || (uaddr & 3u) != 0) {
+        return lx_err(LX_EINVAL);
+    }
+    if (op == LX_FUTEX_WAIT || op == LX_FUTEX_WAIT_BITSET) {
+        return lx_futex_wait(f, p, uaddr, (uint32_t)args[2], op, args[3]);
+    }
+    if (op == LX_FUTEX_WAKE || op == LX_FUTEX_WAKE_BITSET) {
+        int count = (int)(uint32_t)args[2];
+        if (count <= 0) {
+            return 0;
+        }
+        int woken = 0;
+        finte_core_lock();
+        lx_futex_waiter_t **pp = &g_lx_futex_head;
+        while (*pp && woken < count) {
+            lx_futex_waiter_t *w = *pp;
+            if (w->proc == p && w->uaddr == uaddr) {
+                *pp = w->next;
+                w->next = NULL;
+                w->woken = 1;
+                finte_sched_wake_thread(w->thread);
+                woken++;
+            } else {
+                pp = &w->next;
+            }
+        }
+        finte_core_unlock();
+        return woken;
     }
     return 0;
 }
@@ -1220,7 +1441,7 @@ uint64_t finte_linux_proc_syscall(fproc_t *p, uint64_t nr,
     case FINTE_NR_prlimit64:
         return (uint64_t)lx_prlimit(f, args);
     case FINTE_NR_futex:
-        return (uint64_t)lx_futex(f, args);
+        return (uint64_t)lx_futex(f, p, args);
     case FINTE_NR_clone:
         return (uint64_t)lx_clone(f, p, args, frame);
     case FINTE_NR_fork:
