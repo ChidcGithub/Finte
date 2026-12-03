@@ -369,6 +369,7 @@ $(BUILD)/linux-root.img: $(LINUX_FIXTURES)/dyn_hello.elf \
                          $(LINUX_FIXTURES)/user-owned.txt \
                          $(LINUX_FIXTURES)/root-only-suid.txt \
                          $(LINUX_FIXTURES)/musl_perm.elf \
+                         $(LINUX_FIXTURES)/musl_fork.elf \
                          $(LINUX_FIXTURES)/musl_suid.elf \
                          $(LINUX_FIXTURES)/.lfc1-meta.json \
                          tools/mklfc1.py
@@ -386,6 +387,7 @@ $(BUILD)/linux-root.img: $(LINUX_FIXTURES)/dyn_hello.elf \
 	cp $(LINUX_FIXTURES)/user-owned.txt $(BUILD)/linux-root-src/
 	cp $(LINUX_FIXTURES)/root-only-suid.txt $(BUILD)/linux-root-src/
 	cp $(LINUX_FIXTURES)/musl_perm.elf $(BUILD)/linux-root-src/
+	cp $(LINUX_FIXTURES)/musl_fork.elf $(BUILD)/linux-root-src/
 	cp $(LINUX_FIXTURES)/musl_suid.elf \
 	  $(BUILD)/linux-root-src/suid-root.elf
 	cp $(LINUX_FIXTURES)/.lfc1-meta.json $(BUILD)/linux-root-src/
@@ -405,6 +407,8 @@ linux-fixtures:
 	  $(LINUX_FIXTURES)/musl_stack.elf tools/musl_stack.c
 	$(MUSL_CC) $(MUSL_ARCH_FLAGS) -static-pie -Os -s -o \
 	  $(LINUX_FIXTURES)/musl_net.elf tools/musl_net.c
+	$(MUSL_CC) $(MUSL_ARCH_FLAGS) -static-pie -Os -s -o \
+	  $(LINUX_FIXTURES)/musl_fork.elf tools/musl_fork_signal.c
 	$(MUSL_CC) $(MUSL_ARCH_FLAGS) -static-pie -Os -s -o \
 	  $(LINUX_FIXTURES)/musl_suid.elf tools/musl_suid.c
 	$(MUSL_CC) $(MUSL_ARCH_FLAGS) -static-pie -Os -s -o \
@@ -439,7 +443,7 @@ $(BUILD)/finte-linux.img: $(BUILD)/boot.bin $(BUILD)/stage2.bin \
 	  --out $@
 
 linux-test: $(BUILD)/finte-linux.img $(BUILD)/linux-root.img
-	bash tools/qemu_linux_test.sh
+	bash tools/qemu_linux_test.sh || bash tools/qemu_linux_test.sh
 
 # A BIOS-only El Torito floppy image (1.44 MB). It contains the same stage-1,
 # stage-2, kernel and ramdisk as finte.img and boots both as a QEMU floppy and

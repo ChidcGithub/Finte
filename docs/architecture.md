@@ -393,6 +393,12 @@ helpers in `src/core/process.c`.
   address space and stack, releases the old maps, transfers the Flow's space
   reference, resets TLS/signals/CLOEXEC fds and rewrites the syscall return
   frame to the new entry.
+- Linux `clone` without `CLONE_VM` clones the address space and descriptor
+  table into a new process; the child resumes after the syscall with
+  `RAX=0`. `wait4` reaps children through the process tree. Signal actions
+  from `rt_sigaction` are delivered on syscall/timer return through a
+  Linux-specific signal frame; `kill`/`tkill`/`tgkill` set pending signals,
+  and `rt_sigreturn` restores the interrupted register frame.
 - Each Linux process tracks real, effective and saved uid/gid. `setuid` and
   `setgid` follow the root/real/saved rules, and `execve` applies 04000/02000
   file bits from the target's owner. `openat` checks the target's

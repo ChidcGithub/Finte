@@ -209,6 +209,7 @@ struct fproc {
     int faulted;
     int killed;
     uint32_t exit_code;
+    uint32_t term_sig;
     uint8_t expected_fault;
     uint8_t fork_child;
     uint8_t stopped;
@@ -265,6 +266,9 @@ struct fproc_arch_ops {
     void (*fork_frame)(void *dst, const void *src);
     int (*signal_setup)(faddr_space_t *as, void *frame, uint64_t handler,
                         uint64_t restorer, uint32_t sig);
+    int (*signal_setup_linux)(faddr_space_t *as, void *frame,
+                              uint64_t handler, uint64_t restorer,
+                              uint32_t sig);
     uint64_t (*signal_restore)(void *frame, const void *saved);
 };
 
@@ -314,6 +318,9 @@ uint64_t finte_proc_linux_clone(fproc_t *p, const uint64_t *parent_frame,
                                 uint64_t flags, uint64_t child_stack,
                                 uint64_t parent_tid, uint64_t child_tid,
                                 uint64_t tls);
+uint64_t finte_proc_linux_fork(fproc_t *p, const uint64_t *parent_frame);
+int finte_proc_kill(fproc_t *p, int32_t pid, uint32_t sig);
+int finte_proc_tkill(fproc_t *p, uint32_t tid, uint32_t sig);
 uint64_t finte_proc_linux_exec(fproc_t *p, uint64_t path_uva,
                                uint64_t argv_uva, uint64_t envp_uva,
                                void *frame);

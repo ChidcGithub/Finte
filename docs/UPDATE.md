@@ -2,6 +2,16 @@
 
 Short notes only. GitHub releases carry the per-commit changes.
 
+## 2026-12-03 — Linux fork, wait4 and signals
+- `clone` without `CLONE_VM` now creates a COW child process; the child
+  returns 0 and the parent receives its PID. `wait4`/`waitpid`, `getppid`,
+  `kill`, `tkill` and `tgkill` are wired to the process table.
+- `rt_sigaction`, `rt_sigprocmask` and `rt_sigreturn` use a Linux-specific
+  signal frame (RIP/RFLAGS/RSP layout), so simple musl handlers and `raise`
+  work. `SA_SIGINFO` siginfo/ucontext details remain unsupported.
+- Added `musl_fork.elf` to `make linux-test`: it forks, sends `SIGUSR1` to
+  the parent, waits for exit code 7 and then raises `SIGUSR1` itself.
+
 ## 2026-12-03 — lfc1 capacity and online compaction
 - Raised the in-memory lfc1 ceilings from 4096 nodes/64 MiB/64 KiB to
   **8192 nodes/256 MiB/256 KiB**; the builder and `lfc1ck.py` use the same

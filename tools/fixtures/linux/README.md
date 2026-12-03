@@ -17,6 +17,8 @@ musl-gcc -march=x86-64 -mtune=generic -mno-avx -mno-avx2 \
 musl-gcc -march=x86-64 -mtune=generic -mno-avx -mno-avx2 \
   -static-pie -Os -s -o musl_net.elf ../../../tools/musl_net.c
 musl-gcc -march=x86-64 -mtune=generic -mno-avx -mno-avx2 \
+  -static-pie -Os -s -o musl_fork.elf ../../../tools/musl_fork_signal.c
+musl-gcc -march=x86-64 -mtune=generic -mno-avx -mno-avx2 \
   -O2 -s -o dyn_hello.elf ../../../tools/musl_hello.c
 musl-gcc -march=x86-64 -mtune=generic -mno-avx -mno-avx2 \
   -shared -fPIC -Wl,-soname,libfoo.so -o libfoo.so ../../../tools/musl_foo.c
@@ -46,6 +48,10 @@ check the 16 MiB initial-stack randomization window.
 through `/etc/resolv.conf`/QEMU's DNS using musl's UDP resolver, then performs
 a raw UDP `sendto`/`recvfrom` exchange with a host echo server. QEMU must be
 started with `-netdev user` and a PCnet device for this test.
+
+`musl_fork.elf` installs a `SIGUSR1` handler, forks, has the child signal the
+parent and exit 7, checks `waitpid` and the handler, then calls `raise`. It
+is stored on the mounted Linux root disk rather than the ramdisk.
 
 The sources are unmodified ordinary C using musl's stdio, pthreads, TLS,
 `malloc`, `open`/`read`/`fstat`/`mmap`, `execve`, `clock_gettime` and

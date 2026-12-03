@@ -29,6 +29,7 @@
 #define LX_ENOTDIR   20
 #define LX_ENODEV   19
 #define LX_EIO       5
+#define LX_ECHILD   10
 #define LX_EMFILE   24
 #define LX_ENOTCONN 107
 #define LX_EAFNOSUPPORT 97
@@ -780,9 +781,127 @@ static int64_t lx_clone(fflow_t *f, fproc_t *p, const uint64_t args[6],
                         void *frame)
 {
     (void)f;
+    if ((args[0] & 0x100u) == 0) {
+        return (int64_t)finte_proc_linux_fork(
+            p, (const uint64_t *)frame);
+    }
     uint64_t tid = finte_proc_linux_clone(p, (const uint64_t *)frame, args[0],
                                           args[1], args[2], args[3], args[4]);
     return (int64_t)tid;
+}
+
+typedef struct lx_ksigaction {
+    uint64_t handler;
+    uint64_t flags;
+    uint64_t restorer;
+    uint64_t mask;
+} lx_ksigaction_t;
+
+static int64_t lx_sigaction(fflow_t *f, fproc_t *p, const uint64_t args[6])
+{
+    uint32_t sig = (uint32_t)args[0];
+    if (!p || sig == 0 || sig >= 65 || args[3] != 8) {
+        return lx_err(LX_EINVAL);
+    }
+    lx_ksigaction_t old;
+    if (args[2]) {
+        old.handler = p->sigs[sig].handler;
+        old.flags = 0;
+        old.restorer = p->sigs[sig].restorer;
+        old.mask = 0;
+        if (lx_copy_out(f, args[2], &old, sizeof(old)) != 0) {
+            return lx_err(LX_EFAULT);
+        }
+    }
+    if (args[1]) {
+        lx_ksigaction_t act;
+        if (lx_copy_in(f, &act, args[1], sizeof(act)) != 0) {
+            return lx_err(LX_EFAULT);
+        }
+        if (act.handler > 1 && act.handler >= FPROC_USER_LIMIT) {
+            return lx_err(LX_EFAULT);
+        }
+        p->sigs[sig].handler = act.handler;
+        p->sigs[sig].restorer = act.restorer;
+        p->sigs[sig].pending = 0;
+    }
+    return 0;
+}
+
+static int64_t lx_sigprocmask(fflow_t *f, fproc_t *p,
+                              const uint64_t args[6])
+{
+    if (!p || args[3] != 8) {
+        return lx_err(LX_EINVAL);
+    }
+    uint64_t mask = 0;
+    if (args[1] && lx_copy_in(f, &mask, args[1], sizeof(mask)) != 0) {
+        return lx_err(LX_EFAULT);
+    }
+    uint64_t old = p->sig_blocked;
+    if (args[2] && lx_copy_out(f, args[2], &old, sizeof(old)) != 0) {
+        return lx_err(LX_EFAULT);
+    }
+    uint32_t bits = (uint32_t)mask;
+    uint32_t how = (uint32_t)args[0];
+    if (how == 0) { /* SIG_BLOCK */
+        p->sig_blocked |= bits;
+    } else if (how == 1) { /* SIG_UNBLOCK */
+        p->sig_blocked &= ~bits;
+    } else if (how == 2) { /* SIG_SETMASK */
+        p->sig_blocked = bits;
+    } else if (args[1]) {
+        return lx_err(LX_EINVAL);
+    }
+    return 0;
+}
+
+static int64_t lx_wait4(fflow_t *f, fproc_t *p, const uint64_t args[6])
+{
+    if (!p) {
+        return lx_err(LX_EINVAL);
+    }
+    uint32_t lxopts = (uint32_t)args[2];
+    uint32_t opts = lxopts & 3u;
+    if (lxopts & 8u) {
+        opts |= FPROC_WCONTINUED;
+    }
+    int rc = finte_proc_waitpid(p, (int32_t)args[0], args[1], (int)opts);
+    if (rc < 0) {
+        return lx_err(LX_ECHILD);
+    }
+    if (rc > 0 && args[3]) {
+        uint8_t rusage[144];
+        finte_memset(rusage, 0, sizeof(rusage));
+        if (lx_copy_out(f, args[3], rusage, sizeof(rusage)) != 0) {
+            return lx_err(LX_EFAULT);
+        }
+    }
+    return rc;
+}
+
+static int64_t lx_kill(fproc_t *p, const uint64_t args[6])
+{
+    return finte_proc_kill(p, (int32_t)args[0], (uint32_t)args[1]) == 0
+               ? 0
+               : lx_err(LX_ESRCH);
+}
+
+static int64_t lx_tkill(fproc_t *p, const uint64_t args[6])
+{
+    return finte_proc_tkill(p, (uint32_t)args[0], (uint32_t)args[1]) == 0
+               ? 0
+               : lx_err(LX_ESRCH);
+}
+
+static int64_t lx_tgkill(fproc_t *p, const uint64_t args[6])
+{
+    if (!p || (uint32_t)args[0] != p->pid) {
+        return lx_err(LX_ESRCH);
+    }
+    return finte_proc_tkill(p, (uint32_t)args[1], (uint32_t)args[2]) == 0
+               ? 0
+               : lx_err(LX_ESRCH);
 }
 
 static int64_t lx_prlimit(fflow_t *f, const uint64_t args[6])
@@ -949,7 +1068,7 @@ uint64_t finte_linux_proc_syscall(fproc_t *p, uint64_t nr,
         return (f->thread && f->thread->linux_tid) ? f->thread->linux_tid
                                                    : p->pid;
     case FINTE_NR_getppid:
-        return 0;
+        return p->parent ? p->parent->pid : 0;
     case FINTE_NR_getuid:
         return p->uid;
     case FINTE_NR_geteuid:
@@ -1018,10 +1137,27 @@ uint64_t finte_linux_proc_syscall(fproc_t *p, uint64_t nr,
         return (uint64_t)lx_futex(f, args);
     case FINTE_NR_clone:
         return (uint64_t)lx_clone(f, p, args, frame);
+    case FINTE_NR_fork:
+        return finte_proc_linux_fork(p, (const uint64_t *)frame);
     case FINTE_NR_execve:
         return finte_proc_linux_exec(p, args[0], args[1], args[2], frame);
+    case FINTE_NR_wait4:
+        return (uint64_t)lx_wait4(f, p, args);
+    case FINTE_NR_kill:
+        return (uint64_t)lx_kill(p, args);
+    case FINTE_NR_tkill:
+        return (uint64_t)lx_tkill(p, args);
+    case FINTE_NR_tgkill:
+        return (uint64_t)lx_tgkill(p, args);
     case FINTE_NR_rt_sigaction:
+        return (uint64_t)lx_sigaction(f, p, args);
     case FINTE_NR_rt_sigprocmask:
+        return (uint64_t)lx_sigprocmask(f, p, args);
+    case FINTE_NR_rt_sigreturn:
+        if (!p || !p->sig_frame) {
+            return (uint64_t)lx_err(LX_EINVAL);
+        }
+        return fproc_arch()->signal_restore(frame, p->sig_frame);
     case FINTE_NR_sigaltstack:
     case FINTE_NR_setitimer:
     case FINTE_NR_fcntl:

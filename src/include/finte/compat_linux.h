@@ -30,6 +30,7 @@ enum {
     FINTE_NR_brk = 12,
     FINTE_NR_rt_sigaction = 13,
     FINTE_NR_rt_sigprocmask = 14,
+    FINTE_NR_rt_sigreturn = 15,
     FINTE_NR_ioctl = 16,
     FINTE_NR_pread64 = 17,
     FINTE_NR_pwrite64 = 18,
@@ -51,6 +52,9 @@ enum {
     FINTE_NR_recvmsg = 47,
     FINTE_NR_bind = 49,
     FINTE_NR_clone = 56,
+    FINTE_NR_fork = 57,
+    FINTE_NR_wait4 = 61,
+    FINTE_NR_kill = 62,
     FINTE_NR_execve = 59,
     FINTE_NR_exit = 60,
     FINTE_NR_uname = 63,
@@ -79,6 +83,8 @@ enum {
     FINTE_NR_set_robust_list = 273,
     FINTE_NR_prlimit64 = 302,
     FINTE_NR_getrandom = 318,
+    FINTE_NR_tkill = 200,
+    FINTE_NR_tgkill = 234,
     FINTE_NR_ppoll = 271
 };
 

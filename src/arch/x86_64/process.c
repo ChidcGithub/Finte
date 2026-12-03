@@ -340,6 +340,29 @@ static int x86_signal_setup(faddr_space_t *as, void *frame, uint64_t handler,
     return 0;
 }
 
+static int x86_signal_setup_linux(faddr_space_t *as, void *frame,
+                                  uint64_t handler, uint64_t restorer,
+                                  uint32_t sig)
+{
+    uint64_t *regs = (uint64_t *)frame;
+    regs[9] = sig;       /* RDI */
+    regs[15] = handler;  /* sysret RCX -> RIP */
+    uint64_t sp = regs[17] - 8u; /* syscall frame RSP */
+    uint64_t pa = finte_as_translate(as, sp, 1);
+    if (!pa) {
+        if (finte_as_cow_fault(as, sp, 1) != 0) {
+            return -1;
+        }
+        pa = finte_as_translate(as, sp, 1);
+    }
+    if (!pa) {
+        return -1;
+    }
+    *(uint64_t *)(uintptr_t)pa = restorer;
+    regs[17] = sp;
+    return 0;
+}
+
 static uint64_t x86_signal_restore(void *frame, const void *saved)
 {
     uint64_t ret = ((const uint64_t *)saved)[14];
@@ -368,6 +391,7 @@ static const fproc_arch_ops_t g_x86_ops = {
     .frame_size = x86_frame_size,
     .fork_frame = x86_fork_frame,
     .signal_setup = x86_signal_setup,
+    .signal_setup_linux = x86_signal_setup_linux,
     .signal_restore = x86_signal_restore,
 };
 

@@ -212,13 +212,17 @@ The core's `fret_t` status/value split is preserved underneath; the persona flat
   QEMU test mounts an lfc1 disk carrying `/lib/ld-musl-x86_64.so.1`). A normal
   non-PIE binary at `0x400000` is rejected, and there is no general library
   search path beyond the interpreter's own loader.
-- **No fork.** `clone` without `CLONE_VM` returns `ENOSYS`; there is no
-  process tree or `wait4`. `execve` replaces a single-threaded process image.
+- **Fork and wait4.** `clone` without `CLONE_VM` creates a COW process with a
+  copied address space and descriptor table; the child returns 0 and the
+  parent gets the PID. `wait4`/`waitpid` report normal exits, signals and
+  `WNOHANG`. `fork()` and `waitpid()` are covered by `musl_fork.elf`.
+- **Signals.** `rt_sigaction`, `rt_sigprocmask`, `kill`, `tkill` and
+  `tgkill` drive the kernel pending-signal path; `rt_sigreturn` restores the
+  interrupted frame. Simple handlers (including `raise`) work. `SA_SIGINFO`
+  siginfo/ucontext details and full signal masks are not implemented.
 - **Futex is polling.** `FUTEX_WAIT` sleeps in 1 ms steps for at most 5 s. It
   is enough for musl's create/join handshake but not a general wait queue, and
   it burns scheduler time.
-- **No signals.** The static path accepts `rt_sigaction`/`rt_sigprocmask` as
-  no-ops; no signal is ever delivered.
 - **Limited writable files.** Initrd files are read-only; mounted disk files
   can be opened with `O_CREAT`/`O_TRUNC`/write flags. There is no Linux
   `mkdir`, `unlink` or `rename` syscall. UDP sockets and a minimal

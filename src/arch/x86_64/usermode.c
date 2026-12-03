@@ -156,4 +156,7 @@ void usermode_linux_syscall(uint64_t *regs)
     args[4] = regs[7];  /* r8 */
     args[5] = regs[6];  /* r9 */
     regs[14] = finte_linux_proc_syscall(p, regs[14], args, regs);
+    if (p) {
+        finte_process_signal_check(p, regs);
+    }
 }
