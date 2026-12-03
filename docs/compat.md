@@ -23,17 +23,23 @@ There is a second Linux surface for real binaries, implemented in
 The shell runs it with `linux <file>`:
 
 - **Image types**: ET_DYN static-pie (musl `rcrt1.o` self-relocates), ET_EXEC
-  linked inside Finte's 4 GiB user window, or a dynamic ET_DYN with
-  `PT_INTERP`. The main image is read from the initrd first, then from a
-  mounted disk path. A normal non-PIE binary linked at `0x400000` cannot be
-  loaded because that address is the kernel's low identity map.
+  linked inside Finte's 4 GiB user window, standard non-PIE ET_EXEC at
+  `0x400000`, or a dynamic image with `PT_INTERP`. The main image is read
+  from the initrd first, then from a mounted disk path. On x86_64 a private
+  low page-table window beginning at `0x400000` keeps the rest of the
+  supervisor-only kernel identity map intact; arm64 still loads user images
+  at `0x100000000`.
 - **PT_INTERP**: the interpreter ELF is loaded at `FPROC_INTERP_BASE`
   (`0x106000000`), `AT_BASE` points at it, `AT_PHDR`/`AT_ENTRY` describe the
   main image, and execution starts at the interpreter entry. The QEMU test
   mounts an lfc1 disk with `/lib/ld-musl-x86_64.so.1` (musl libc) and runs a
   dynamically linked musl program. A second fixture links `libfoo.so`; musl's
   loader finds it in `/lib`, opens it, and maps its segments through the
-  file-backed syscalls with `MAP_FIXED`.
+  file-backed syscalls with `MAP_FIXED`. A third fixture is a non-PIE ET_EXEC
+  at `0x400000` whose `libbar.so` lives in `/opt/finte/lib`; musl reads
+  `/etc/ld-musl-x86_64.path` and loads it from the configured directory. It
+  also forks and waitpids the child, which exercises COW cloning of a
+  low-address image.
 - **Initial stack**: the top is randomized within a 16 MiB window per process.
   The stack contains `argc`, `argv`, `envp`, and `auxv` with `AT_PHDR`,
   `AT_PHENT`, `AT_PHNUM`, `AT_PAGESZ`, `AT_ENTRY`, `AT_BASE`, `AT_RANDOM`,
@@ -87,8 +93,11 @@ command. The static fixtures are built from `tools/musl_hello.c`,
 hello source linked dynamically against the bundled `libc.so` (also used as
 `/lib/ld-musl-x86_64.so.1` on the disk). `dyn_shared.elf` links
 `tools/musl_foo.c` as `libfoo.so` to exercise the interpreter's own shared
-library loader. The permission fixture drops to uid 1000 and checks a
-root-owned write, a user-owned write and mtime update. The stack fixture is
+library loader. `dyn_exec.elf` is linked `-no-pie` at `0x400000`, needs
+`libbar.so`, relies on `/etc/ld-musl-x86_64.path` to find it in
+`/opt/finte/lib`, and forks/waits to cover low-address COW. The permission
+fixture drops to uid 1000 and checks a root-owned write, a user-owned write
+and mtime update. The stack fixture is
 run twice and must print two distinct `stack=...` addresses with `pie=1`.
 `make linux-fixtures` regenerates the static/dynamic test programs with a
 baseline `-march=x86-64 -mno-avx` toolchain. Expected evidence:
@@ -206,12 +215,13 @@ The core's `fret_t` status/value split is preserved underneath; the persona flat
   `finte_linux_call` translator operates on Finte handles and capabilities in
   ring 0. The ring-3 static ELF path (`linux_user.c`) is the isolated one; it
   has a private address space but a narrower syscall surface.
-- **Limited loader inputs.** Static-pie ET_DYN, in-window ET_EXEC and musl
-  `PT_INTERP` binaries work. The main image can come from the initrd or a
-  mounted disk; the interpreter path is read from the same namespace (the
-  QEMU test mounts an lfc1 disk carrying `/lib/ld-musl-x86_64.so.1`). A normal
-  non-PIE binary at `0x400000` is rejected, and there is no general library
-  search path beyond the interpreter's own loader.
+- **Limited loader inputs.** Static-pie ET_DYN, in-window and standard
+  non-PIE ET_EXEC, and musl `PT_INTERP` binaries work. The main image can
+  come from the initrd or a mounted disk; the interpreter path is read from
+  the same namespace (the QEMU test mounts an lfc1 disk carrying
+  `/lib/ld-musl-x86_64.so.1`). Shared libraries are found through musl's
+  `/etc/ld-musl-x86_64.path`; `ld.so.cache`-style configuration is not part
+  of the Finte loader.
 - **Fork and wait4.** `clone` without `CLONE_VM` creates a COW process with a
   copied address space and descriptor table; the child returns 0 and the
   parent gets the PID. `wait4`/`waitpid` report normal exits, signals and
@@ -254,8 +264,8 @@ isolation:
 - `arch_prctl(ARCH_SET_GS)` is rejected because the kernel owns GS.
 - The old capability persona still ends every path in `finte_cap_check`.
 
-The remaining gaps are TCP server sockets, IPv6, signal delivery, a general
-futex wait queue and a configurable shared-library search path.
+The remaining gaps are TCP server sockets, IPv6, signals above 31,
+sender-specific siginfo fields, `sigqueue` and a real futex wait queue.
 
 ## Adding a syscall
 

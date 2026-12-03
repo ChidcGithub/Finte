@@ -18,6 +18,7 @@ typedef struct x86_as {
     uint64_t *pml4;
     uint64_t *pdpt;
     uint64_t *user_pd;
+    uint64_t *low_pd;
 } x86_as_t;
 
 static uint64_t g_kernel_pd[4][512] __attribute__((aligned(4096)));
@@ -85,11 +86,59 @@ static void kernel_pd_init(void)
 
 static uint64_t *proc_pte(faddr_space_t *as, uint64_t va, int create)
 {
-    if (!as || !as->arch || va < FPROC_USER_BASE || va >= FPROC_USER_LIMIT) {
+    if (!as || !as->arch || va >= FPROC_USER_LIMIT) {
         return NULL;
     }
     x86_as_t *a = (x86_as_t *)as->arch;
     uint32_t pdi = (uint32_t)((va >> 21) & 0x1FFu);
+    if (va < FPROC_USER_BASE) {
+        if (va < FPROC_LOW_USER_BASE || va >= FPROC_LOW_USER_LIMIT) {
+            return NULL;
+        }
+        if (!a->low_pd) {
+            if (!create) {
+                return NULL;
+            }
+            a->low_pd = (uint64_t *)finte_as_alloc_page(as);
+            if (!a->low_pd) {
+                return NULL;
+            }
+            finte_memcpy(a->low_pd, g_kernel_pd[0], 4096);
+            a->pdpt[0] = ptr_phys(a->low_pd) | PTE_P | PTE_RW | PTE_US;
+        }
+        uint64_t pde = a->low_pd[pdi];
+        if (pde & PTE_PS) {
+            if (!create) {
+                return NULL;
+            }
+            uint64_t *pt = (uint64_t *)finte_as_alloc_page(as);
+            if (!pt) {
+                return NULL;
+            }
+            uint64_t base = pde & PTE_ADDR;
+            uint64_t flags = pde & (PTE_P | PTE_RW | PTE_PWT | PTE_PCD |
+                                   PTE_NX);
+            for (uint32_t i = 0; i < 512; i++) {
+                pt[i] = (base + (uint64_t)i * 4096u) | flags;
+            }
+            a->low_pd[pdi] = ptr_phys(pt) | PTE_P | PTE_RW | PTE_US;
+            pde = a->low_pd[pdi];
+        }
+        if ((pde & PTE_P) == 0) {
+            if (!create) {
+                return NULL;
+            }
+            uint64_t *pt = (uint64_t *)finte_as_alloc_page(as);
+            if (!pt) {
+                return NULL;
+            }
+            finte_memset(pt, 0, 4096);
+            a->low_pd[pdi] = ptr_phys(pt) | PTE_P | PTE_RW | PTE_US;
+            pde = a->low_pd[pdi];
+        }
+        uint64_t *pt = (uint64_t *)(uintptr_t)(pde & PTE_ADDR);
+        return &pt[(va >> 12) & 0x1FFu];
+    }
     uint64_t pde = a->user_pd[pdi];
     if ((pde & PTE_P) == 0) {
         if (!create) {
@@ -195,6 +244,65 @@ static int x86_space_clone(faddr_space_t *dst, faddr_space_t *src)
             if (finte_as_map(src, va, pa, map_prot) != 0 ||
                 finte_as_map(dst, va, pa, map_prot) != 0) {
                 return -1;
+            }
+        }
+    }
+    if (sa->low_pd) {
+        x86_as_t *da = (x86_as_t *)dst->arch;
+        da->low_pd = (uint64_t *)finte_as_alloc_page(dst);
+        if (!da->low_pd) {
+            return -1;
+        }
+        finte_memset(da->low_pd, 0, 4096);
+        da->pdpt[0] = ptr_phys(da->low_pd) | PTE_P | PTE_RW | PTE_US;
+        for (uint32_t pdi = 0; pdi < 512; pdi++) {
+            uint64_t pde = sa->low_pd[pdi];
+            if ((pde & PTE_P) == 0) {
+                continue;
+            }
+            if (pde & PTE_PS) {
+                da->low_pd[pdi] = pde; /* supervisor kernel identity map */
+                continue;
+            }
+            uint64_t *pt = (uint64_t *)(uintptr_t)(pde & PTE_ADDR);
+            uint64_t *dpt = (uint64_t *)finte_as_alloc_page(dst);
+            if (!dpt) {
+                return -1;
+            }
+            finte_memset(dpt, 0, 4096);
+            da->low_pd[pdi] = ptr_phys(dpt) | PTE_P | PTE_RW | PTE_US;
+            for (uint32_t i = 0; i < 512; i++) {
+                uint64_t pte = pt[i];
+                if ((pte & PTE_P) == 0) {
+                    continue;
+                }
+                if ((pte & PTE_US) == 0) {
+                    dpt[i] = pte;
+                    continue;
+                }
+                uint64_t va = (uint64_t)pdi * 0x200000ull +
+                              (uint64_t)i * 4096ull;
+                uint64_t pa = pte & PTE_ADDR;
+                uint32_t pte_prot = prot_from_pte(pte);
+                if (!finte_as_has_page(src, pa)) {
+                    if (finte_as_map(dst, va, pa, pte_prot) != 0) {
+                        return -1;
+                    }
+                    continue;
+                }
+                uint32_t prot = finte_cow_prot(pa);
+                if (!prot) {
+                    prot = pte_prot;
+                }
+                uint32_t map_prot = prot & ~FPROC_PROT_WRITE;
+                if (finte_cow_share(pa, prot) != 0 ||
+                    finte_as_share_page(dst, pa) != 0) {
+                    return -1;
+                }
+                if (finte_as_map(src, va, pa, map_prot) != 0 ||
+                    finte_as_map(dst, va, pa, map_prot) != 0) {
+                    return -1;
+                }
             }
         }
     }

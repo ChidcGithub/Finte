@@ -26,7 +26,7 @@ Finte is a from-scratch x86_64/arm64 system core and a small CLI OS. It has its 
 - **Startup POST** checks boot protocol, boot info, CPU mode, GDT/IDT, kernel mapping, TSC and heap, then runs **147 core checks** before the shell starts.
 - **Disk manager** with MBR/GPT partitions, ATA PIO (BIOS), AHCI (UEFI; firmware Block I/O only if `fw_services`), writable **lfc1 v5** with mode/uid/gid/mtime metadata, a data redo record and incremental sync, writable **ext4** for extent volumes with a clean journal, writable **FAT32**, and writable **NTFS** files (resident and allocated non-resident data). An 8-entry read cache, superblock-last sync, host `lfc1ck.py` validation/compaction, and capability-backed file handles.
 - **Networking**: PCI configuration space discovery of the AMD PCnet-PCI NIC, a polled Ethernet driver, ARP, IPv4, ICMP echo, a DHCP client, DNS A-record resolution and TCP/UDP sockets. The shell's `net` command prints the MAC/address, runs DHCP or configures a static IPv4 address, sets the resolver, resolves host names, resolves ARP, pings, and runs a TCP exchange. Native `socket`/`bind`/`connect`/`sendto`/`recvfrom`/`recvmsg`/`poll` syscalls expose TCP and UDP to user programs; `netuser` and `netudp` run ring-3 clients (`user net.elf`, `user udp.c`). `make net-test` obtains a QEMU DHCP lease, then runs both clients against host loopback peers; `make net-iommu-test` runs the same exchange with the NIC behind a VT-d second-level domain.
-- **Static and dynamic Linux userspace**: the `linux` shell command runs real static-pie musl binaries and dynamically linked musl binaries in a private ring-3 address space with a Linux initial stack/auxv, `syscall` entry, FS-based TLS, `clone(CLONE_VM)` threads and a polling `futex`. `openat`/`read`/`fstat` and file-backed `mmap` work against initrd and disk files; `execve` replaces the image, and `PT_INTERP` loads `/lib/ld-musl-x86_64.so.1` from the mounted disk, the musl loader opens/maps `/lib/libfoo.so` through the file-backed syscalls, and the initial stack top is randomized over a 16 MiB window. `make linux-test` validates a musl hello (TLS/malloc/clock/getrandom/file mmap), an `execve` transition, dynamic and shared-library musl programs, a `pthread_create`/`pthread_join`, a `fork`/`wait4`/`SIGUSR1` exchange, and a musl `getaddrinfo`/UDP exchange. This is separate from the older capability-flow `compat` persona.
+- **Static and dynamic Linux userspace**: the `linux` shell command runs real static-pie musl binaries and dynamically linked musl binaries in a private ring-3 address space with a Linux initial stack/auxv, `syscall` entry, FS-based TLS, `clone(CLONE_VM)` threads and a polling `futex`. `openat`/`read`/`fstat` and file-backed `mmap` work against initrd and disk files; `execve` replaces the image, standard non-PIE ET_EXEC images load at `0x400000`, and `PT_INTERP` loads `/lib/ld-musl-x86_64.so.1` from the mounted disk, the musl loader opens/maps `/lib/libfoo.so` through the file-backed syscalls and finds `/opt/finte/lib/libbar.so` through `/etc/ld-musl-x86_64.path`, and the initial stack top is randomized over a 16 MiB window. `make linux-test` validates a musl hello (TLS/malloc/clock/getrandom/file mmap), an `execve` transition, dynamic, shared-library and non-PIE+configured-path musl programs, a `pthread_create`/`pthread_join`, a `fork`/`wait4`/`SIGUSR1` exchange, `SA_SIGINFO`/`sigaltstack`, and a musl `getaddrinfo`/UDP exchange. This is separate from the older capability-flow `compat` persona.
 - **Shell** with `cd`/`pwd`, `write`, `mkdir`, `rm`, `touch`, `cp`, `mv`, `head`, `tail`, `hexdump`, `tree`, `df`, `sync`, history, arrows, home/end/delete and tab completion, in addition to the diagnostic commands.
 - **Accounts and sessions**: `/etc/passwd` and `/etc/shadow` (SHA-256 passwords), `login`/`logout`/`id`/`whoami`, per-session uid/gid, home-directory selection, and owner/group/other checks on shell file operations. New files and directories inherit the session owner on lfc1/ext4; FAT/NTFS do not store POSIX ownership. `make account-test` boots a two-user lfc1 image and proves that neither user can read, list or write the other's home.
 - **Timer preemption**: PIT at 100 Hz on the x86 BSP, calibrated LAPIC timers on x86 APs, and the AArch64 generic timer through GICv2 PPI 30. Flows run with interrupts enabled; the scheduler and verb dispatcher run with them off. The `preempt` command proves two non-yielding flows make progress.
@@ -461,8 +461,9 @@ The `linux64` persona translates Linux syscall numbers into Finte verbs, then va
 
 There is also a **ring-3 static Linux ELF path**, separate from the
 capability-flow translator. `linux <file>` loads an ET_DYN static-pie binary
-(or an ET_EXEC binary linked inside Finte's 4 GiB user window), builds the
-Linux initial stack and `auxv`, and enters through the `syscall` instruction
+(or an ET_EXEC binary, including standard non-PIE images linked at
+`0x400000`), builds the Linux initial stack and `auxv`, and enters through the
+`syscall` instruction
 with an FS-based TLS base. The current surface covers `read`/`write`/`writev`,
 `open`/`openat`/`close`/`lseek`, `fstat`/`stat`/`newfstatat`, `access`,
 anonymous and file-backed `mmap`/`mprotect`/`munmap`, `brk`,
@@ -473,8 +474,9 @@ and `exit_group`.
 
 `make linux-test` runs bundled static-pie and dynamic musl fixtures in QEMU.
 They are built from `tools/musl_hello.c`, `tools/musl_exec.c`,
-`tools/musl_shared.c`, `tools/musl_foo.c`, `tools/musl_perm.c`,
-`tools/musl_suid.c`, `tools/musl_suid_driver.c`, `tools/musl_stack.c` and
+`tools/musl_shared.c`, `tools/musl_exec_config.c`, `tools/musl_foo.c`,
+`tools/musl_bar.c`, `tools/musl_perm.c`, `tools/musl_suid.c`,
+`tools/musl_suid_driver.c`, `tools/musl_stack.c` and
 `tools/musl_pthread.c` with stock `musl-gcc`;
 `make linux-fixtures` regenerates them when a baseline musl toolchain is
 installed. The hello
@@ -482,7 +484,10 @@ exercises TLS, `malloc`/`brk`, the monotonic clock, `getrandom` and
 file-backed `open`/`read`/`fstat`/`mmap`; the exec fixture replaces itself
 with the hello via `execve` and custom argv; the dynamic fixture runs against
 `/lib/ld-musl-x86_64.so.1` on a mounted lfc1 disk; the shared fixture makes
-musl load `/lib/libfoo.so` through the file-backed syscalls; the permission
+musl load `/lib/libfoo.so` through the file-backed syscalls; the non-PIE
+fixture is a standard ET_EXEC at `0x400000` that loads `libbar.so` from
+`/opt/finte/lib` using the search path in `/etc/ld-musl-x86_64.path`, then
+forks and waits for the child; the permission
 fixture drops to uid 1000 and proves a root-owned write is denied while a
 user-owned write and mtime update succeed; the setuid driver also drops to
 uid 1000, execs a root-owned 06755 file, verifies euid/egid 0 and root file
@@ -492,8 +497,7 @@ must report two distinct randomized stack addresses with `pie=1`; the pthread
 fixture creates and joins a thread, proving `clone`/FS base restoration. The older `finte compat`
 capability-flow guest still runs on bare metal.
 
-Signals and configurable library search paths are still missing, and `futex`
-polling is a cooperative placeholder rather than a wait queue. The
+`futex` polling is a cooperative placeholder rather than a wait queue. The
 capability-flow persona continues to run as a kernel flow with a
 read-only RAMFS, while the ELF path uses a private ring-3 address space. See
 [docs/compat.md](docs/compat.md) for the exact table and limits.
@@ -677,15 +681,17 @@ The performance argument is structural: handles are direct indexes, capability c
   under VMware Workstation UEFI; see
   [hardware-validation.md](docs/hardware-validation.md). Physical arm64 still
   needs DTB/ACPI platform discovery.
-- **Full Linux ABI.** Static-pie binaries, in-window ET_EXEC binaries and
-  musl `PT_INTERP` dynamic binaries and `/lib` shared libraries run.
-  `clone(CLONE_VM)` threads, COW `fork`/`wait4`, simple signal handlers,
+- **Full Linux ABI.** Static-pie binaries, in-window and standard non-PIE
+  ET_EXEC binaries, musl `PT_INTERP` dynamic binaries and shared libraries
+  from `/lib` or a configured `/etc/ld-musl-x86_64.path` run.
+  `clone(CLONE_VM)` threads, COW `fork`/`wait4`, signal handlers,
   FS-based TLS, initrd/disk `openat`/`read`/`fstat`, file-backed `mmap`,
   static `execve` and disk interpreters work. `futex` is a 5-second
   cooperative poll, not a kernel wait queue. `SA_SIGINFO`, `sigaltstack` and
   handler-mask save/restore work; signals above 31, sender-specific siginfo
-  fields, `sigqueue`, a configurable shared-library search path, and non-PIE
-  binaries linked at the usual 0x400000 address are not supported.
+  fields and `sigqueue` are not supported. On x86_64 the low user window
+  starts at `0x400000`; arm64 still places user processes at
+  `0x100000000`.
 - **Arena slice lifetime.** A reserved page slice lasts until the arena is
   destroyed; dropping a scoped cap does not unreserve it.
 - **User page permissions.** Code is mapped RX and data/stack/mmap pages RW-NX;
@@ -703,9 +709,9 @@ The performance argument is structural: handles are direct indexes, capability c
   owner/group/other checks; `make account-test` proves cross-user isolation.
   ACLs, user namespaces and a full PAM-style login stack are still absent.
 
-Roadmap order: shared-library search paths and a real futex wait queue →
-TCP server sockets and IPv6 → ext4 journal replay → ACLs and a PAM-style
-login stack → per-core scheduler shards → arm64 ACPI/DTB + GICv3.
+Roadmap order: a real futex wait queue → TCP server sockets and IPv6 →
+ext4 journal replay → ACLs and a PAM-style login stack → per-core scheduler
+shards → arm64 ACPI/DTB + GICv3.
 
 ## Repository map
 

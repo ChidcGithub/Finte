@@ -2,6 +2,19 @@
 
 Short notes only. GitHub releases carry the per-commit changes.
 
+## 2026-12-03 — Non-PIE ET_EXEC and configured library paths
+- x86_64 process address spaces now include a private low user window at
+  `0x400000`, so standard non-PIE ET_EXEC binaries run. The supervisor-only
+  kernel identity map is preserved and user-only pages are mapped beside it.
+  The shared ELF loader computes `AT_PHDR` from the image's link address for
+  ET_EXEC instead of assuming the 4 GiB window.
+- The Linux fixture disk now carries `/etc/ld-musl-x86_64.path` with
+  `/opt/finte/lib:/lib`; musl finds `libbar.so` there for the new non-PIE
+  `dyn_exec` fixture.
+- Added `tools/musl_exec_config.c` and `tools/musl_bar.c`; `make linux-test`
+  checks `configured=77 fork=1` from a `-no-pie` executable linked at
+  `0x400000`, including a COW fork of the low-address image.
+
 ## 2026-12-03 — SA_SIGINFO, sigaltstack and signal masks
 - Linux signal delivery now supports `SA_SIGINFO` handlers with siginfo and
   ucontext pointers, `SA_ONSTACK`/`sigaltstack`, and per-action `sa_mask`

@@ -22,6 +22,8 @@ trap 'kill "$UDP_SERVER" 2>/dev/null || true' EXIT
     sleep 3
     echo 'linux dyn_shared'
     sleep 3
+    echo 'linux dyn_exec'
+    sleep 3
     echo 'linux musl_perm.elf'
     sleep 3
     echo 'linux musl_suid_driver.elf'
@@ -51,6 +53,7 @@ if grep -q "file=31 size=103 read0=H map0=H argc=1 arg0=musl_hello.elf" "$LOG" &
    grep -q "argc=2 arg0=exec-child arg1=extra" "$LOG" &&
    grep -q "arg0=dyn_hello" "$LOG" &&
    grep -q "shared=42" "$LOG" &&
+   grep -q "configured=77 fork=1" "$LOG" &&
    grep -q "root_denied=1 user_write=1 user_mtime=1700000" "$LOG" &&
    grep -q "suid real_uid=1000 euid=0 real_gid=1000 egid=0 root_open=1" "$LOG" &&
    grep -q "setgid=0 setuid=0 denied=1 reesc=-1" "$LOG" &&

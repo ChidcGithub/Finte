@@ -329,9 +329,10 @@ address space and two entry paths in `src/arch/x86_64/usermode.c`: the native
 demo ABI through `int 0x80`, and the Linux static-ELF ABI through the `syscall`
 instruction (`LSTAR`/`STAR`/`SFMASK`, XMM state in the context switch, FS base
 restored per thread). User pointers are copied in/out page by page after a
-range check rather than dereferenced directly. The Linux path currently
-expects a static-pie ET_DYN image or an ET_EXEC image linked inside the 4 GiB
-user window.
+range check rather than dereferenced directly. The Linux path accepts
+static-pie ET_DYN images and ET_EXEC images, including standard non-PIE
+binaries linked at `0x400000`; x86_64 gives each process a private low
+page-table window there, while arm64 user images start at `0x100000000`.
 
 ## 8. Linux persona
 
@@ -371,18 +372,22 @@ fds; it uses the process fd table, private address space and copy-in/copy-out
 helpers in `src/core/process.c`.
 
 - `proc_load_elf_linux` maps ET_DYN segments at the bottom of the 4 GiB user
-  window (or accepts ET_EXEC already linked there), zeroes BSS and points
-  `AT_PHDR` at the in-image program headers. musl's `rcrt1` self-relocator
-  therefore sees the load bias correctly. Images come from the initrd first,
-  then a mounted disk path; the latter is copied into page-backed memory for
-  the loader.
+  window and maps ET_EXEC at its link address, including the standard
+  `0x400000` base through the x86_64 low user window. It zeroes BSS and
+  points `AT_PHDR` at the in-image program headers, so musl's `rcrt1`
+  self-relocator sees the load bias correctly and the dynamic linker can
+  relocate a non-PIE main image. Images come from the initrd first, then a
+  mounted disk path; the latter is copied into page-backed memory for the
+  loader.
 - For `PT_INTERP`, the wrapper loads the interpreter at
   `FPROC_INTERP_BASE` (`0x106000000`), sets `AT_BASE` to that base, keeps
   `AT_PHDR`/`AT_ENTRY` on the main image, and starts at the interpreter
   entry. musl's `ld-musl`/`libc.so` self-relocates and runs the main image;
   the QEMU test mounts the disk carrying `/lib/ld-musl-x86_64.so.1`. A second
   fixture links `/lib/libfoo.so`, which musl opens and maps through
-  `MAP_FIXED` file mappings handled by `proc_unmap_range`.
+  `MAP_FIXED` file mappings handled by `proc_unmap_range`. A third fixture
+  is a non-PIE `0x400000` executable whose `libbar.so` is stored in
+  `/opt/finte/lib` and found through `/etc/ld-musl-x86_64.path`.
 - `proc_setup_linux_stack` builds `argc/argv/envp/auxv`, including
   `AT_PAGESZ`, `AT_ENTRY`, `AT_RANDOM`, `AT_EXECFN` and `AT_PLATFORM`. The
   initial stack top is chosen from a 16 MiB ASLR window and each process gets
@@ -651,6 +656,10 @@ page-table backends:
 - The low 4 GiB identity map is shared as **supervisor-only** 2 MiB pages, so
   the kernel retains direct physical access while user code cannot read VGA,
   page tables, firmware memory or the kernel image at 64 MiB.
+- x86_64 Linux ET_EXEC images may additionally use a private 4-16 MiB window.
+  Those PD entries are split and only the image pages are made user-accessible;
+  the window ends at the PMM base, and the kernel itself lives at 64 MiB, so
+  user pages cannot alias kernel or allocator memory.
 - Each process gets private 4 KiB mappings at 4 GiB: ELF `PT_LOAD` segments are
   copied into freshly zeroed pages, a 16 KiB stack is mapped just below
   4 GiB + 64 MiB, an optional shared page is mapped at 4 GiB + 128 MiB, and a

@@ -11,7 +11,10 @@
 #include "finte/disk.h"
 
 /* User virtual layout. 4-5 GiB is the private process window; the kernel's
- * low identity map stays supervisor-only in every process root. */
+ * low identity map stays supervisor-only in every process root. x86_64 also
+ * maps a private low window starting at 4 MiB for standard ET_EXEC images. */
+#define FPROC_LOW_USER_BASE    0x00400000ull
+#define FPROC_LOW_USER_LIMIT   0x01000000ull
 #define FPROC_USER_BASE        0x100000000ull
 #define FPROC_STACK_TOP        0x104000000ull
 #define FPROC_INTERP_BASE      0x106000000ull

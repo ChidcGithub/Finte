@@ -25,8 +25,13 @@ musl-gcc -march=x86-64 -mtune=generic -mno-avx -mno-avx2 \
 musl-gcc -march=x86-64 -mtune=generic -mno-avx -mno-avx2 \
   -shared -fPIC -Wl,-soname,libfoo.so -o libfoo.so ../../../tools/musl_foo.c
 musl-gcc -march=x86-64 -mtune=generic -mno-avx -mno-avx2 \
+  -shared -fPIC -Wl,-soname,libbar.so -o libbar.so ../../../tools/musl_bar.c
+musl-gcc -march=x86-64 -mtune=generic -mno-avx -mno-avx2 \
   -O2 -s -Wl,--dynamic-linker=/lib/ld-musl-x86_64.so.1 \
   -L. -o dyn_shared.elf ../../../tools/musl_shared.c -lfoo
+musl-gcc -march=x86-64 -mtune=generic -mno-avx -mno-avx2 \
+  -O2 -s -no-pie -Wl,--dynamic-linker=/lib/ld-musl-x86_64.so.1 \
+  -L. -o dyn_exec.elf ../../../tools/musl_exec_config.c -lbar
 ```
 
 `dyn_hello.elf` and `dyn_shared.elf` are linked dynamically with interpreter
@@ -35,6 +40,14 @@ musl-gcc -march=x86-64 -mtune=generic -mno-avx -mno-avx2 \
 (`.../x86_64-linux-musl/libc.so`); `build/linux-root.img` puts it at
 `lib/ld-musl-x86_64.so.1`, `libfoo.so` at `lib/libfoo.so`, and the dynamic
 programs at `/dyn_hello` and `/dyn_shared`.
+
+`dyn_exec.elf` is a normal ET_EXEC linked at `0x400000` (not PIE) and needs
+`libbar.so`. The disk places `libbar.so` in `/opt/finte/lib` and writes
+`/etc/ld-musl-x86_64.path` containing `/opt/finte/lib:/lib`, so the musl
+interpreter resolves the library from a configured search path rather than
+from the same directory or hard-coded `/lib` only. The fixture then forks,
+waits for exit code 7 and prints `configured=77 fork=1`, which also checks
+COW cloning of the low-address image.
 
 `musl_perm.elf` is the static permission fixture. The same lfc1 image carries
 `root-owned.txt` (uid 0, mode 0644, mtime 1700000000) and `user-owned.txt`

@@ -364,7 +364,9 @@ $(BUILD)/musl_suid_driver.elf: $(LINUX_FIXTURES)/musl_suid_driver.elf
 # volume carries the permission-test files with explicit owner metadata.
 $(BUILD)/linux-root.img: $(LINUX_FIXTURES)/dyn_hello.elf \
                          $(LINUX_FIXTURES)/dyn_shared.elf \
+                         $(LINUX_FIXTURES)/dyn_exec.elf \
                          $(LINUX_FIXTURES)/libfoo.so \
+                         $(LINUX_FIXTURES)/libbar.so \
                          $(LINUX_FIXTURES)/libc.so \
                          $(LINUX_FIXTURES)/root-owned.txt \
                          $(LINUX_FIXTURES)/user-owned.txt \
@@ -376,15 +378,21 @@ $(BUILD)/linux-root.img: $(LINUX_FIXTURES)/dyn_hello.elf \
                          $(LINUX_FIXTURES)/.lfc1-meta.json \
                          tools/mklfc1.py
 	rm -rf $(BUILD)/linux-root-src
-	mkdir -p $(BUILD)/linux-root-src/lib $(BUILD)/linux-root-src/etc
+	mkdir -p $(BUILD)/linux-root-src/lib $(BUILD)/linux-root-src/etc \
+	  $(BUILD)/linux-root-src/opt/finte/lib
 	printf 'nameserver 10.0.2.3\n' \
 	  > $(BUILD)/linux-root-src/etc/resolv.conf
 	printf '127.0.0.1 localhost\n' > $(BUILD)/linux-root-src/etc/hosts
+	printf '/opt/finte/lib:/lib\n' \
+	  > $(BUILD)/linux-root-src/etc/ld-musl-x86_64.path
 	cp $(LINUX_FIXTURES)/dyn_hello.elf $(BUILD)/linux-root-src/dyn_hello
 	cp $(LINUX_FIXTURES)/dyn_shared.elf $(BUILD)/linux-root-src/dyn_shared
+	cp $(LINUX_FIXTURES)/dyn_exec.elf $(BUILD)/linux-root-src/dyn_exec
 	cp $(LINUX_FIXTURES)/libc.so \
 	  $(BUILD)/linux-root-src/lib/ld-musl-x86_64.so.1
 	cp $(LINUX_FIXTURES)/libfoo.so $(BUILD)/linux-root-src/lib/libfoo.so
+	cp $(LINUX_FIXTURES)/libbar.so \
+	  $(BUILD)/linux-root-src/opt/finte/lib/libbar.so
 	cp $(LINUX_FIXTURES)/root-owned.txt $(BUILD)/linux-root-src/
 	cp $(LINUX_FIXTURES)/user-owned.txt $(BUILD)/linux-root-src/
 	cp $(LINUX_FIXTURES)/root-only-suid.txt $(BUILD)/linux-root-src/
@@ -420,10 +428,16 @@ linux-fixtures:
 	  $(LINUX_FIXTURES)/musl_suid_driver.elf tools/musl_suid_driver.c
 	$(MUSL_CC) $(MUSL_ARCH_FLAGS) -shared -fPIC -Wl,-soname,libfoo.so \
 	  -o $(LINUX_FIXTURES)/libfoo.so tools/musl_foo.c
+	$(MUSL_CC) $(MUSL_ARCH_FLAGS) -shared -fPIC -Wl,-soname,libbar.so \
+	  -o $(LINUX_FIXTURES)/libbar.so tools/musl_bar.c
 	$(MUSL_CC) $(MUSL_ARCH_FLAGS) -O2 -s \
 	  -Wl,--dynamic-linker=/lib/ld-musl-x86_64.so.1 \
 	  -L$(LINUX_FIXTURES) -o $(LINUX_FIXTURES)/dyn_shared.elf \
 	  tools/musl_shared.c -lfoo
+	$(MUSL_CC) $(MUSL_ARCH_FLAGS) -O2 -s -no-pie \
+	  -Wl,--dynamic-linker=/lib/ld-musl-x86_64.so.1 \
+	  -L$(LINUX_FIXTURES) -o $(LINUX_FIXTURES)/dyn_exec.elf \
+	  tools/musl_exec_config.c -lbar
 	$(MUSL_CC) $(MUSL_ARCH_FLAGS) -O2 -s -o \
 	  $(LINUX_FIXTURES)/dyn_hello.elf tools/musl_hello.c
 

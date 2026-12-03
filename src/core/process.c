@@ -714,6 +714,7 @@ static int proc_load_elf_bytes(faddr_space_t *as, const uint8_t *image,
     }
     uint64_t bias = 0;
     uint64_t load_base = 0;
+    uint64_t image_min = 0;
     if (eh->type == 3) {
         uint64_t min_va = UINT64_MAX;
         for (uint16_t i = 0; i < eh->phnum; i++) {
@@ -732,7 +733,30 @@ static int proc_load_elf_bytes(faddr_space_t *as, const uint8_t *image,
         }
         bias = base_hint - min_va;
         load_base = base_hint;
+        image_min = min_va;
+    } else {
+        uint64_t min_va = UINT64_MAX;
+        for (uint16_t i = 0; i < eh->phnum; i++) {
+            uint64_t off = eh->phoff + (uint64_t)i * eh->phentsize;
+            if (off + sizeof(elf64_phdr_t) > size) {
+                return FINTE_ERR_IO;
+            }
+            const elf64_phdr_t *ph = (const elf64_phdr_t *)(image + off);
+            if (ph->type == 1 && ph->memsz && ph->vaddr < min_va) {
+                min_va = ph->vaddr;
+            }
+        }
+        if (min_va == UINT64_MAX || (min_va & 0xFFFull) != 0 ||
+            min_va < FPROC_LOW_USER_BASE || min_va >= code_limit) {
+            return FINTE_ERR_RANGE;
+        }
+        image_min = min_va;
     }
+    /* ET_EXEC lives either in the private high window or the capped low
+     * window. Keeping the low window below the PMM base prevents user pages
+     * from aliasing the kernel's low identity map. */
+    int low_exec = eh->type == 2 && image_min < FPROC_USER_BASE;
+    uint64_t seg_limit = low_exec ? FPROC_LOW_USER_LIMIT : code_limit;
     for (uint16_t i = 0; i < eh->phnum; i++) {
         uint64_t off = eh->phoff + (uint64_t)i * eh->phentsize;
         if (off + sizeof(elf64_phdr_t) > size) {
@@ -746,8 +770,9 @@ static int proc_load_elf_bytes(faddr_space_t *as, const uint8_t *image,
             return FINTE_ERR_RANGE;
         }
         uint64_t va_start = bias + ph->vaddr;
-        if (va_start < FPROC_USER_BASE || va_start >= code_limit ||
-            ph->memsz > code_limit - va_start ||
+        uint64_t va_floor = low_exec ? FPROC_LOW_USER_BASE : FPROC_USER_BASE;
+        if (va_start < va_floor || va_start >= seg_limit ||
+            ph->memsz > seg_limit - va_start ||
             ph->filesz > ph->memsz ||
             ph->offset > size || ph->filesz > size - ph->offset) {
             return FINTE_ERR_RANGE;
@@ -794,13 +819,14 @@ static int proc_load_elf_bytes(faddr_space_t *as, const uint8_t *image,
         }
     }
     uint64_t e = bias + eh->entry;
-    if (e < FPROC_USER_BASE || e >= code_limit) {
+    uint64_t floor = low_exec ? FPROC_LOW_USER_BASE : FPROC_USER_BASE;
+    if (e < floor || e >= seg_limit) {
         return FINTE_ERR_RANGE;
     }
-    uint64_t ph = bias + eh->phoff;
+    uint64_t ph = (eh->type == 2 ? image_min : bias) + eh->phoff;
     uint64_t ph_bytes = (uint64_t)eh->phnum * eh->phentsize;
-    if (ph < FPROC_USER_BASE || ph + ph_bytes < ph ||
-        ph + ph_bytes > code_limit ||
+    if (ph < floor || ph + ph_bytes < ph ||
+        ph + ph_bytes > seg_limit ||
         finte_as_translate(as, ph & ~0xFFFull, 0) == 0) {
         return FINTE_ERR_RANGE;
     }
@@ -1747,7 +1773,7 @@ static int proc_user_range(fproc_t *p, uint64_t uva, size_t len, int write)
     if (!p || !p->space || len == 0) {
         return p && p->space ? 0 : -1;
     }
-    if (uva + len < uva || uva < FPROC_USER_BASE ||
+    if (uva + len < uva || uva < FPROC_LOW_USER_BASE ||
         uva + len > FPROC_USER_LIMIT) {
         return -1;
     }
