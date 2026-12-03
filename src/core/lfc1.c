@@ -1541,6 +1541,42 @@ static int lfc1_truncate(void *ctx, const char *rel, uint64_t size)
     return 0;
 }
 
+static int lfc1_chmod(void *ctx, const char *rel, uint32_t perm)
+{
+    lfc1_ctx_t *c = (lfc1_ctx_t *)ctx;
+    if (!c->writable) {
+        return FINTE_ERR_PERM;
+    }
+    lfc1_node_t *n = NULL;
+    int rc = resolve(c, rel, &n);
+    if (rc != 0) {
+        return rc;
+    }
+    n->mode = (uint16_t)(perm & 07777u);
+    n->mtime = lfc1_now();
+    n->dirty = 1;
+    c->dirty = 1;
+    return 0;
+}
+
+static int lfc1_chown(void *ctx, const char *rel, uint32_t uid, uint32_t gid)
+{
+    lfc1_ctx_t *c = (lfc1_ctx_t *)ctx;
+    if (!c->writable) {
+        return FINTE_ERR_PERM;
+    }
+    lfc1_node_t *n = NULL;
+    int rc = resolve(c, rel, &n);
+    if (rc != 0) {
+        return rc;
+    }
+    n->uid = uid;
+    n->gid = gid;
+    n->dirty = 1;
+    c->dirty = 1;
+    return 0;
+}
+
 const fdfs_ops_t fdfs_lfc1 = {
     "lfc1",
     lfc1_mount,
@@ -1554,5 +1590,7 @@ const fdfs_ops_t fdfs_lfc1 = {
     lfc1_rename,
     lfc1_write,
     lfc1_truncate,
+    lfc1_chmod,
+    lfc1_chown,
     lfc1_sync,
 };

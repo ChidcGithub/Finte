@@ -28,6 +28,7 @@ Finte is a from-scratch x86_64/arm64 system core and a small CLI OS. It has its 
 - **Networking**: PCI configuration space discovery of the AMD PCnet-PCI NIC, a polled Ethernet driver, ARP, IPv4, ICMP echo, a DHCP client, DNS A-record resolution and TCP/UDP sockets. The shell's `net` command prints the MAC/address, runs DHCP or configures a static IPv4 address, sets the resolver, resolves host names, resolves ARP, pings, and runs a TCP exchange. Native `socket`/`bind`/`connect`/`sendto`/`recvfrom`/`recvmsg`/`poll` syscalls expose TCP and UDP to user programs; `netuser` and `netudp` run ring-3 clients (`user net.elf`, `user udp.c`). `make net-test` obtains a QEMU DHCP lease, then runs both clients against host loopback peers; `make net-iommu-test` runs the same exchange with the NIC behind a VT-d second-level domain.
 - **Static and dynamic Linux userspace**: the `linux` shell command runs real static-pie musl binaries and dynamically linked musl binaries in a private ring-3 address space with a Linux initial stack/auxv, `syscall` entry, FS-based TLS, `clone(CLONE_VM)` threads and a polling `futex`. `openat`/`read`/`fstat` and file-backed `mmap` work against initrd and disk files; `execve` replaces the image, and `PT_INTERP` loads `/lib/ld-musl-x86_64.so.1` from the mounted disk, the musl loader opens/maps `/lib/libfoo.so` through the file-backed syscalls, and the initial stack top is randomized over a 16 MiB window. `make linux-test` validates a musl hello (TLS/malloc/clock/getrandom/file mmap), an `execve` transition, dynamic and shared-library musl programs, a `pthread_create`/`pthread_join`, and a musl `getaddrinfo`/UDP exchange. This is separate from the older capability-flow `compat` persona.
 - **Shell** with `cd`/`pwd`, `write`, `mkdir`, `rm`, `touch`, `cp`, `mv`, `head`, `tail`, `hexdump`, `tree`, `df`, `sync`, history, arrows, home/end/delete and tab completion, in addition to the diagnostic commands.
+- **Accounts and sessions**: `/etc/passwd` and `/etc/shadow` (SHA-256 passwords), `login`/`logout`/`id`/`whoami`, per-session uid/gid, home-directory selection, and owner/group/other checks on shell file operations. New files and directories inherit the session owner on lfc1/ext4; FAT/NTFS do not store POSIX ownership. `make account-test` boots a two-user lfc1 image and proves that neither user can read, list or write the other's home.
 - **Timer preemption**: PIT at 100 Hz on the x86 BSP, calibrated LAPIC timers on x86 APs, and the AArch64 generic timer through GICv2 PPI 30. Flows run with interrupts enabled; the scheduler and verb dispatcher run with them off. The `preempt` command proves two non-yielding flows make progress.
 - **Flow/Thread split**: each Flow now owns an internal `fthread_t` with its own context, stack, CPU affinity, scheduling state and runtime accounting; Fuel, capabilities and task state stay on the Flow. User-visible Thread creation and Parallel Flows are future work.
 - **SMP / multi-core scheduling**: a SIPI trampoline starts up to 8 CPUs, each with per-CPU thread run queues and locks, local APIC timers, idle IPIs and a per-CPU GDT/TSS. `finte_sched_migrate()` moves flows between CPUs; work-stealing code exists but is currently disabled (`smp` reports `steals=0`). Per-CPU page/stack caches reduce allocator contention. A global core object lock still serializes verbs while flows compute in parallel. `smp` shows per-CPU ticks, IPIs, switches, steals and migrations.
@@ -90,6 +91,7 @@ make qemu-ntfs-write-test # the same NTFS operations through the booted shell
 make fat-test       # FAT32 create/append/rename/truncate/unlink + fsck.fat
 make net-test       # DHCP lease, then userland TCP and UDP over a PCI NIC
 make net-iommu-test # same TCP exchange with the PCnet rings behind VT-d
+make account-test   # two-user login and cross-user file isolation
 make recovery-test  # UEFI loader falls back to KERNEL.BAK
 make update-test   # signed A/B slots; corrupt A rolls back to B
 make iommu-test     # VT-d second-level mapping; blocked DMA to kernel memory
@@ -693,13 +695,15 @@ The performance argument is structural: handles are direct indexes, capability c
   owner/group/other read/write bits. The Linux persona tracks real,
   effective and saved uid/gid, and `execve` applies 04000/02000 file bits;
   `musl_suid_driver.elf` proves a uid-1000 process gains euid/egid 0 through a
-  06755 root file, then loses access after dropping. The native shell is
-  still single-user, with no ACLs.
+  06755 root file, then loses access after dropping. The shell now has
+  named sessions from `/etc/passwd`/`/etc/shadow`, per-user homes and
+  owner/group/other checks; `make account-test` proves cross-user isolation.
+  ACLs, user namespaces and a full PAM-style login stack are still absent.
 
 Roadmap order: shared-library search paths and a real futex wait queue →
-NTFS index-block growth, directory rename/unlink, and ext4 journaling →
-installer/update and signed
-UEFI → per-core scheduler shards → arm64 ACPI/DTB + GICv3.
+TCP server sockets and IPv6 → lfc1 compaction/capacity and ext4 journal
+replay → ACLs and a PAM-style login stack → per-core scheduler shards →
+arm64 ACPI/DTB + GICv3.
 
 ## Repository map
 

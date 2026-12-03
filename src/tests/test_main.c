@@ -943,6 +943,8 @@ static void test_format(void)
     CHECK(finte_strcmp(
               buf,
               "ok A -12 42 beef BEEF 0000beef -1234567890123 0x1234 %") == 0);
+    CHECK(finte_format(buf, sizeof(buf), "%04o", 0644u) == 4);
+    CHECK(finte_strcmp(buf, "0644") == 0);
 }
 
 static void t_put16(uint8_t *p, uint16_t v)

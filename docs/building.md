@@ -72,6 +72,7 @@ make qemu-ntfs-write-test # booted-shell NTFS writes followed by ntfsfix -n
 make fat-test       # FAT32 writes followed by fsck.fat -n
 make net-test       # DHCP lease plus userland TCP/UDP over a PCI NIC
 make net-iommu-test # same TCP exchange with the PCnet rings behind VT-d
+make account-test   # named users, login, home dirs and isolation checks
 make recovery-test  # UEFI loader falls back to KERNEL.BAK under OVMF
 make update-test    # RSA-signed A/B slots; corrupt A rolls back to B
 make iommu-test     # VT-d second-level mapping; blocked DMA to kernel memory

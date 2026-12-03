@@ -57,7 +57,10 @@ The shell runs it with `linux <file>`:
   escalate through a setuid/setgid binary and drop back afterwards. `openat`
   checks the effective IDs against owner/group/other read/write bits; root
   bypasses the bits. lfc1 v5 and ext4 stat expose mode/uid/gid/mtime, and
-  writes refresh mtime. The native shell is still single-user, with no ACLs.
+  writes refresh mtime. The shell uses the same check for named sessions
+  loaded from `/etc/passwd`/`/etc/shadow`; `login` switches uid/gid/home and
+  processes launched by the shell inherit that identity. There are no ACLs,
+  user namespaces or PAM stack.
 - **execve**: replaces the current ELF image (static or `PT_INTERP`) in
   place, transfers the address-space reference, resets TLS/signals/CLOEXEC
   fds and returns through the syscall frame at the new entry with a new
@@ -221,9 +224,10 @@ The core's `fret_t` status/value split is preserved underneath; the persona flat
   `mkdir`, `unlink` or `rename` syscall. UDP sockets and a minimal
   `poll`/`ppoll` are supported for musl `getaddrinfo`; TCP sockets, TCP
   server calls, IPv6 and most `ioctl` requests still return `ENOSYS`.
-- **No full multi-user security.** Mode/uid/gid/mtime, read/write checks and
-  setuid/setgid execution exist, but there are no ACLs, `chown`/`chmod`, user
-  namespaces or a login/session model.
+- **Limited multi-user security.** Mode/uid/gid/mtime, read/write checks,
+  setuid/setgid execution, `chown`/`chmod` on lfc1/ext4, and a named
+  login/session model exist. ACLs, user namespaces and a PAM-style
+  authentication stack do not; FAT/NTFS have no POSIX ownership.
 - **Read-only capability-persona RAMFS.** The old translator keeps its flat,
   read-only RAMFS. Disk lfc1/ext4/FAT files are writable through native verbs
   and the shell, and read-only through the new Linux file calls.
@@ -244,8 +248,8 @@ isolation:
 - `arch_prctl(ARCH_SET_GS)` is rejected because the kernel owns GS.
 - The old capability persona still ends every path in `finte_cap_check`.
 
-The remaining gaps are filesystem permissions, signed UEFI, IOMMU/DMA
-isolation, signal delivery and the lack of a dynamic linker.
+The remaining gaps are TCP server sockets, IPv6, signal delivery, a general
+futex wait queue and a configurable shared-library search path.
 
 ## Adding a syscall
 

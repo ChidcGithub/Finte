@@ -21,6 +21,8 @@ typedef struct fdfs_ops {
     int64_t (*write)(void *ctx, const char *rel, uint64_t off,
                      const void *buf, size_t len);
     int (*truncate)(void *ctx, const char *rel, uint64_t size);
+    int (*chmod)(void *ctx, const char *rel, uint32_t perm);
+    int (*chown)(void *ctx, const char *rel, uint32_t uid, uint32_t gid);
     int (*sync)(void *ctx);
 } fdfs_ops_t;
 

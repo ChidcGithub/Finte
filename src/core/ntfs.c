@@ -2652,5 +2652,7 @@ const fdfs_ops_t fdfs_ntfs = {
     ntfs_rename_file,
     ntfs_write_file,
     ntfs_truncate_file,
+    NULL,
+    NULL,
     ntfs_sync_fs,
 };

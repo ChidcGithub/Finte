@@ -989,6 +989,34 @@ int finte_disk_truncate(const char *path, uint64_t size)
     return fs->ops->truncate(fs->ctx, rel, size);
 }
 
+int finte_disk_chmod(const char *path, uint32_t perm)
+{
+    if (!path || path[0] != '/') {
+        return FINTE_ERR_INVAL;
+    }
+    fdfs_t *fs = NULL;
+    const char *rel = NULL;
+    int rc = find_mount(path, &fs, &rel);
+    if (rc != 0 || !fs->ops->chmod) {
+        return rc != 0 ? rc : FINTE_ERR_PERM;
+    }
+    return fs->ops->chmod(fs->ctx, rel, perm);
+}
+
+int finte_disk_chown(const char *path, uint32_t uid, uint32_t gid)
+{
+    if (!path || path[0] != '/') {
+        return FINTE_ERR_INVAL;
+    }
+    fdfs_t *fs = NULL;
+    const char *rel = NULL;
+    int rc = find_mount(path, &fs, &rel);
+    if (rc != 0 || !fs->ops->chown) {
+        return rc != 0 ? rc : FINTE_ERR_PERM;
+    }
+    return fs->ops->chown(fs->ctx, rel, uid, gid);
+}
+
 int finte_disk_sync(void)
 {
     int rc = 0;

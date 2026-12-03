@@ -2188,6 +2188,39 @@ static int ext4_truncate(void *ctx, const char *rel, uint64_t size)
     return rc;
 }
 
+static int ext4_chmod(void *ctx, const char *rel, uint32_t perm)
+{
+    ext4_ctx_t *c = (ext4_ctx_t *)ctx;
+    ext4_inode_t ino;
+    int rc = ext4_resolve(c, rel, &ino);
+    if (rc != 0) {
+        return rc;
+    }
+    int mrc = ext4_mark_dirty(c);
+    if (mrc != 0) {
+        return mrc;
+    }
+    ino.mode = (uint16_t)((ino.mode & 0xF000u) | (perm & 07777u));
+    return ext4_inode_sync(c, &ino);
+}
+
+static int ext4_chown(void *ctx, const char *rel, uint32_t uid, uint32_t gid)
+{
+    ext4_ctx_t *c = (ext4_ctx_t *)ctx;
+    ext4_inode_t ino;
+    int rc = ext4_resolve(c, rel, &ino);
+    if (rc != 0) {
+        return rc;
+    }
+    int mrc = ext4_mark_dirty(c);
+    if (mrc != 0) {
+        return mrc;
+    }
+    ino.uid = (uint16_t)uid;
+    ino.gid = (uint16_t)gid;
+    return ext4_inode_sync(c, &ino);
+}
+
 static int ext4_sync(void *ctx)
 {
     ext4_ctx_t *c = (ext4_ctx_t *)ctx;
@@ -2215,5 +2248,7 @@ const fdfs_ops_t fdfs_ext4 = {
     ext4_rename,
     ext4_write,
     ext4_truncate,
+    ext4_chmod,
+    ext4_chown,
     ext4_sync,
 };

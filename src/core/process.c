@@ -8,6 +8,7 @@
 #include "finte/initrd.h"
 #include "finte/process.h"
 #include "finte/compat_linux.h"
+#include "finte/account.h"
 #include "finte/net.h"
 #include "finte/service.h"
 #include "finte/verb.h"
@@ -1435,10 +1436,27 @@ static int fd_open(fproc_t *p, const char *path, uint32_t flags)
     if (flags & FPROC_OPEN_TRUNC) {
         oflags |= FINTE_OPEN_TRUNC;
     }
+    fdfs_stat_t before;
+    int existed = finte_disk_stat(path, &before) == 0;
+    uint32_t access = (flags & FPROC_OPEN_WRITE) ? 2u : 4u;
+    int prc = existed
+                  ? finte_account_check_path_as(p->euid, p->egid, path,
+                                                access)
+                  : ((flags & FPROC_OPEN_CREATE)
+                         ? finte_account_check_create_as(p->euid, p->egid,
+                                                         path, 0)
+                         : FINTE_ERR_NOENT);
+    if (prc != 0) {
+        return -1;
+    }
     fhandle_t h = FINTE_HANDLE_NONE;
     int rc = finte_disk_file_open(path, oflags, &h);
     if (rc != 0) {
         return -1;
+    }
+    if ((flags & FPROC_OPEN_CREATE) && !existed) {
+        (void)finte_disk_chown(path, p->euid, p->egid);
+        (void)finte_disk_chmod(path, 0644);
     }
     uint32_t rights = (flags & FPROC_OPEN_WRITE) ? FINTE_R_WRITE : FINTE_R_READ;
     if (flags & FPROC_OPEN_WRITE) {
@@ -4525,7 +4543,8 @@ static void proc_begin(void)
     fproc_arch()->prepare();
 }
 
-static int usermode_run_common(const char *name, int linux)
+static int usermode_run_common(const char *name, int linux, uint32_t uid,
+                               uint32_t gid)
 {
     if (hal_cpu_self()->id != 0) {
         return FINTE_ERR_STATE;
@@ -4538,6 +4557,8 @@ static int usermode_run_common(const char *name, int linux)
     if (!p) {
         return FINTE_ERR_NOMEM;
     }
+    p->uid = p->euid = p->suid = uid;
+    p->gid = p->egid = p->sgid = gid;
     if (p->flow && p->flow->thread) {
         p->flow->thread->cpu = 0;
         p->cpu = 0;
@@ -4579,12 +4600,23 @@ static int usermode_run_common(const char *name, int linux)
 
 int finte_usermode_run(const char *name)
 {
-    return usermode_run_common(name, 0);
+    return usermode_run_common(name, 0, 0, 0);
 }
 
 int finte_usermode_linux_run(const char *name)
 {
-    return usermode_run_common(name, 1);
+    return usermode_run_common(name, 1, 0, 0);
+}
+
+int finte_usermode_run_as(const char *name, uint32_t uid, uint32_t gid)
+{
+    return usermode_run_common(name, 0, uid, gid);
+}
+
+int finte_usermode_linux_run_as(const char *name, uint32_t uid,
+                                uint32_t gid)
+{
+    return usermode_run_common(name, 1, uid, gid);
 }
 
 int finte_proc_demo(void)

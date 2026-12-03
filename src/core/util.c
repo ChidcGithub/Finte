@@ -211,6 +211,14 @@ static void fmt_u(fmt_ctx_t *ctx)
     out_uint(ctx->out, v, 10, 0, ctx->width, ctx->zero);
 }
 
+static void fmt_o(fmt_ctx_t *ctx)
+{
+    unsigned long long v = ctx->lng
+        ? va_arg(*ctx->ap, unsigned long long)
+        : va_arg(*ctx->ap, unsigned int);
+    out_uint(ctx->out, v, 8, 0, ctx->width, ctx->zero);
+}
+
 static void fmt_x(fmt_ctx_t *ctx)
 {
     unsigned long long v = ctx->lng
@@ -243,6 +251,7 @@ static const fmt_handler_t fmt_handlers[128] = {
     ['c'] = fmt_c,
     ['d'] = fmt_d,
     ['u'] = fmt_u,
+    ['o'] = fmt_o,
     ['x'] = fmt_x,
     ['X'] = fmt_x_upper,
     ['p'] = fmt_p,

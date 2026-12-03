@@ -6,6 +6,7 @@
 #include "finte/initrd.h"
 #include "finte/selftest.h"
 #include "finte/net.h"
+#include "finte/account.h"
 #include "shell.h"
 #include "input.h"
 #include "iommu.h"
@@ -331,6 +332,10 @@ static void cmd_mount(const sh_ctx_t *ctx)
     const char *source = sh_arg(ctx, 1);
     const char *target = sh_arg(ctx, 2);
     const char *fstype = sh_arg(ctx, 3);
+    if (!finte_account_is_root()) {
+        sh_puts("mount: permission denied\n");
+        return;
+    }
     if (!source && !target) {
         fmount_info_t m[FMOUNT_MAX];
         int n = finte_disk_mount_list(m, FMOUNT_MAX);
@@ -365,6 +370,10 @@ static void cmd_mount(const sh_ctx_t *ctx)
 static void cmd_umount(const sh_ctx_t *ctx)
 {
     const char *target = sh_arg(ctx, 1);
+    if (!finte_account_is_root()) {
+        sh_puts("umount: permission denied\n");
+        return;
+    }
     if (!target) {
         sh_puts("usage: umount <dir>\n");
         return;
@@ -513,6 +522,16 @@ static int sh_file_open(const char *path, uint32_t flags, fhandle_t *h,
     return 0;
 }
 
+/* New files inherit the logged-in identity; lfc1 and ext4 store it, FAT and
+ * NTFS reject the metadata update. */
+static void sh_own_new(const char *path, uint32_t perm)
+{
+    uint32_t uid = finte_account_is_root() ? 0 : finte_account_uid();
+    uint32_t gid = finte_account_is_root() ? 0 : finte_account_gid();
+    (void)finte_disk_chown(path, uid, gid);
+    (void)finte_disk_chmod(path, perm);
+}
+
 static void sh_file_close(fhandle_t h, uint16_t cap)
 {
     finte_cap_drop_index(g_sh_flow, cap);
@@ -576,6 +595,16 @@ static void cmd_ls(const sh_ctx_t *ctx)
             return;
         }
     }
+    fdfs_stat_t lst;
+    uint32_t need = 5;
+    if (finte_disk_stat(path, &lst) == 0 && lst.mode == FDISK_MODE_FILE) {
+        need = 4;
+    }
+    int prc = finte_account_check_path(path, need);
+    if (prc != 0) {
+        sh_printf("ls: %s\n", finte_disk_error(prc));
+        return;
+    }
     int rc = finte_disk_ls(path, shell_dirent, NULL);
     if (rc != 0) {
         sh_printf("ls: %s\n", finte_disk_error(rc));
@@ -596,6 +625,11 @@ static void cmd_cat(const sh_ctx_t *ctx)
     char path[FDISK_PATH_MAX];
     if (disk_arg(name, path) != 0) {
         sh_puts("cat: path too long\n");
+        return;
+    }
+    int prc = finte_account_check_path(path, 4);
+    if (prc != 0) {
+        sh_printf("cat: %s\n", finte_disk_error(prc));
         return;
     }
     fhandle_t h;
@@ -650,14 +684,19 @@ static void cmd_stat(const sh_ctx_t *ctx)
         return;
     }
     fdfs_stat_t st;
-    int rc = finte_disk_stat(path, &st);
+    int rc = finte_account_check_path(path, 0);
+    if (rc == 0) {
+        rc = finte_disk_stat(path, &st);
+    }
     if (rc != 0) {
         sh_printf("stat: %s\n", finte_disk_error(rc));
         return;
     }
-    sh_printf("name=%s type=%s size=%llu\n", path,
+    sh_printf("name=%s type=%s size=%llu perm=%04o uid=%u gid=%u "
+              "mtime=%llu\n", path,
               st.mode == FDISK_MODE_DIR ? "dir" : "file",
-              (unsigned long long)st.size);
+              (unsigned long long)st.size, st.perm, st.uid, st.gid,
+              (unsigned long long)st.mtime);
 }
 
 static void cmd_write(const sh_ctx_t *ctx)
@@ -674,6 +713,14 @@ static void cmd_write(const sh_ctx_t *ctx)
         sh_puts("write: path too long\n");
         return;
     }
+    fdfs_stat_t st;
+    int existed = finte_disk_stat(path, &st) == 0;
+    int prc = existed ? finte_account_check_path(path, 2)
+                      : finte_account_check_create(path, 0);
+    if (prc != 0) {
+        sh_printf("write: %s\n", finte_disk_error(prc));
+        return;
+    }
     fhandle_t h;
     uint16_t cap;
     int rc = sh_file_open(path, FINTE_OPEN_WRITE | FINTE_OPEN_CREATE |
@@ -681,6 +728,9 @@ static void cmd_write(const sh_ctx_t *ctx)
     if (rc != 0) {
         sh_printf("write: %s\n", finte_disk_error(rc));
         return;
+    }
+    if (!existed) {
+        sh_own_new(path, 0644);
     }
     uint64_t off = 0;
     for (int i = 2; i < argc; i++) {
@@ -719,11 +769,17 @@ static void cmd_mkdir(const sh_ctx_t *ctx)
         sh_puts("mkdir: path too long\n");
         return;
     }
+    int prc = finte_account_check_create(path, 1);
+    if (prc != 0) {
+        sh_printf("mkdir: %s\n", finte_disk_error(prc));
+        return;
+    }
     int rc = finte_disk_create(path, 1);
     if (rc != 0) {
         sh_printf("mkdir: %s\n", finte_disk_error(rc));
         return;
     }
+    sh_own_new(path, 0755);
     sh_sync();
 }
 
@@ -737,6 +793,11 @@ static void cmd_rm(const sh_ctx_t *ctx)
     char path[FDISK_PATH_MAX];
     if (disk_arg(arg, path) != 0) {
         sh_puts("rm: path too long\n");
+        return;
+    }
+    int prc = finte_account_check_parent(path, 3);
+    if (prc != 0) {
+        sh_printf("rm: %s\n", finte_disk_error(prc));
         return;
     }
     int rc = finte_disk_unlink(path);
@@ -761,11 +822,21 @@ static void cmd_touch(const sh_ctx_t *ctx)
     }
     fdfs_stat_t st;
     int rc = finte_disk_stat(path, &st);
-    if (rc == FINTE_ERR_NOENT) {
+    int existed = rc == 0;
+    int prc = existed ? finte_account_check_path(path, 2)
+                      : finte_account_check_create(path, 0);
+    if (prc != 0) {
+        sh_printf("touch: %s\n", finte_disk_error(prc));
+        return;
+    }
+    if (!existed) {
         rc = finte_disk_create(path, 0);
         if (rc == 0) {
+            sh_own_new(path, 0644);
             sh_sync();
         }
+    } else {
+        rc = 0;
     }
     if (rc != 0) {
         sh_printf("touch: %s\n", finte_disk_error(rc));
@@ -794,6 +865,14 @@ static void cmd_mv(const sh_ctx_t *ctx)
             return;
         }
         finte_strlcpy(tpath, joined, sizeof(tpath));
+    }
+    int prc = finte_account_check_parent(fpath, 3);
+    if (prc == 0) {
+        prc = finte_account_check_parent(tpath, 3);
+    }
+    if (prc != 0) {
+        sh_printf("mv: %s\n", finte_disk_error(prc));
+        return;
     }
     int rc = finte_disk_rename(fpath, tpath);
     if (rc != 0) {
@@ -841,6 +920,11 @@ static void cmd_cp(const sh_ctx_t *ctx)
             sh_puts("cp: source and destination are the same\n");
             return;
         }
+        int prc = finte_account_check_path(src, 4);
+        if (prc != 0) {
+            sh_printf("cp: %s\n", finte_disk_error(prc));
+            return;
+        }
     } else {
         ram_idx = finte_initrd_find(from);
         if (ram_idx < 0) {
@@ -851,6 +935,14 @@ static void cmd_cp(const sh_ctx_t *ctx)
         ram_size = finte_initrd_size((uint32_t)ram_idx);
     }
 
+    fdfs_stat_t dstst2;
+    int dst_existed = finte_disk_stat(dst, &dstst2) == 0;
+    int prc = dst_existed ? finte_account_check_path(dst, 2)
+                          : finte_account_check_create(dst, 0);
+    if (prc != 0) {
+        sh_printf("cp: %s\n", finte_disk_error(prc));
+        return;
+    }
     fhandle_t dh;
     uint16_t dcap;
     int rc = sh_file_open(dst, FINTE_OPEN_WRITE | FINTE_OPEN_CREATE |
@@ -858,6 +950,9 @@ static void cmd_cp(const sh_ctx_t *ctx)
     if (rc != 0) {
         sh_printf("cp: %s\n", finte_disk_error(rc));
         return;
+    }
+    if (!dst_existed) {
+        sh_own_new(dst, 0644);
     }
     fhandle_t sh = FINTE_HANDLE_NONE;
     uint16_t scap = 0;
@@ -969,8 +1064,12 @@ static int parse_count(const char *arg, int def)
 static int read_all(const char *path, uint8_t **out, size_t *out_len,
                     size_t *out_alloc)
 {
+    int rc = finte_account_check_path(path, 4);
+    if (rc != 0) {
+        return rc;
+    }
     fdfs_stat_t st;
-    int rc = finte_disk_stat(path, &st);
+    rc = finte_disk_stat(path, &st);
     if (rc != 0) {
         return rc;
     }
@@ -1107,6 +1206,11 @@ static void cmd_hexdump(const sh_ctx_t *ctx)
         sh_puts("hexdump: path too long\n");
         return;
     }
+    int prc = finte_account_check_path(path, 4);
+    if (prc != 0) {
+        sh_printf("hexdump: %s\n", finte_disk_error(prc));
+        return;
+    }
     fhandle_t h;
     uint16_t cap;
     int rc = sh_file_open(path, FINTE_OPEN_READ, &h, &cap, FINTE_R_READ);
@@ -1189,6 +1293,11 @@ static void cmd_tree(const sh_ctx_t *ctx)
         sh_puts("usage: tree <dir>\n");
         return;
     }
+    int prc = finte_account_check_path(path, 5);
+    if (prc != 0) {
+        sh_printf("tree: %s\n", finte_disk_error(prc));
+        return;
+    }
     tree_ctx_t tree;
     tree.depth = 0;
     finte_strlcpy(tree.path, path, sizeof(tree.path));
@@ -1235,6 +1344,11 @@ static void cmd_cd(const sh_ctx_t *ctx)
         sh_puts("cd: not a directory\n");
         return;
     }
+    int prc = finte_account_check_path(path, 1);
+    if (prc != 0) {
+        sh_printf("cd: %s\n", finte_disk_error(prc));
+        return;
+    }
     finte_strlcpy(g_cwd, path, sizeof(g_cwd));
 }
 
@@ -1244,12 +1358,95 @@ static void cmd_pwd(const sh_ctx_t *ctx)
     sh_printf("%s\n", g_cwd);
 }
 
+static int sh_read_password(char *buf, size_t cap)
+{
+    size_t n = 0;
+    for (;;) {
+        int c = hal_console_trykey();
+        if (c < 0) {
+            hal_yield();
+            continue;
+        }
+        if (c == '\r' || c == '\n') {
+            sh_puts_raw("\n");
+            buf[n] = 0;
+            return (int)n;
+        }
+        if (c == 8 || c == 127) {
+            if (n) {
+                n--;
+                sh_puts_raw("\b \b");
+            }
+            continue;
+        }
+        if (c >= 32 && c < 127 && n + 1 < cap) {
+            buf[n++] = (char)c;
+            sh_puts_raw("*");
+        }
+    }
+}
+
+static void cmd_login(const sh_ctx_t *ctx)
+{
+    const char *user = sh_arg(ctx, 1);
+    if (!user || !*user) {
+        sh_puts("usage: login <user> [password]\n");
+        return;
+    }
+    char secret[64];
+    const char *pass = sh_arg(ctx, 2);
+    if (!pass) {
+        sh_puts("Password: ");
+        (void)sh_read_password(secret, sizeof(secret));
+        pass = secret;
+    }
+    int rc = finte_account_login(user, pass);
+    if (rc != 0) {
+        sh_printf("login: %s\n", finte_disk_error(rc));
+        return;
+    }
+    const char *home = finte_account_home();
+    fdfs_stat_t st;
+    if (finte_disk_stat(home, &st) == 0 && st.mode == FDISK_MODE_DIR &&
+        finte_account_check_path(home, 1) == 0) {
+        finte_strlcpy(g_cwd, home, sizeof(g_cwd));
+    } else {
+        finte_strlcpy(g_cwd, "/", sizeof(g_cwd));
+    }
+    sh_printf("login: %s uid=%u gid=%u home=%s\n",
+              finte_account_name(), finte_account_uid(),
+              finte_account_gid(), finte_account_home());
+}
+
+static void cmd_logout(const sh_ctx_t *ctx)
+{
+    (void)ctx;
+    finte_account_reset();
+    finte_strlcpy(g_cwd, "/", sizeof(g_cwd));
+    sh_puts("logout: root\n");
+}
+
+static void cmd_id(const sh_ctx_t *ctx)
+{
+    (void)ctx;
+    sh_printf("id: uid=%u gid=%u user=%s home=%s\n",
+              finte_account_uid(), finte_account_gid(),
+              finte_account_name(), finte_account_home());
+}
+
+static void cmd_whoami(const sh_ctx_t *ctx)
+{
+    (void)ctx;
+    sh_printf("%s\n", finte_account_name());
+}
+
 static void cmd_user(const sh_ctx_t *ctx)
 {
     (void)ctx;
     sh_sync();
     sh_puts("entering ring 3...\n");
-    int rc = finte_usermode_run("init.elf");
+    int rc = finte_usermode_run_as("init.elf", finte_account_uid(),
+                                   finte_account_gid());
     if (rc != 0) {
         sh_printf("user: %s\n", finte_disk_error(rc));
     }
@@ -1263,7 +1460,8 @@ static void cmd_linux(const sh_ctx_t *ctx)
         return;
     }
     sh_sync();
-    int rc = finte_usermode_linux_run(name);
+    int rc = finte_usermode_linux_run_as(name, finte_account_uid(),
+                                         finte_account_gid());
     if (rc != 0) {
         sh_printf("linux: %s\n", finte_disk_error(rc));
         return;
@@ -1518,7 +1716,8 @@ static void cmd_netuser(const sh_ctx_t *ctx)
 {
     (void)ctx;
     sh_sync();
-    int rc = finte_usermode_run("net.elf");
+    int rc = finte_usermode_run_as("net.elf", finte_account_uid(),
+                                   finte_account_gid());
     if (rc != 0) {
         sh_printf("netuser: %s\n", finte_disk_error(rc));
     }
@@ -1528,7 +1727,8 @@ static void cmd_netudp(const sh_ctx_t *ctx)
 {
     (void)ctx;
     sh_sync();
-    int rc = finte_usermode_run("udp.elf");
+    int rc = finte_usermode_run_as("udp.elf", finte_account_uid(),
+                                   finte_account_gid());
     if (rc != 0) {
         sh_printf("netudp: %s\n", finte_disk_error(rc));
     }
@@ -1538,7 +1738,8 @@ static void cmd_stacktest(const sh_ctx_t *ctx)
 {
     (void)ctx;
     sh_sync();
-    int rc = finte_usermode_run("stack.elf");
+    int rc = finte_usermode_run_as("stack.elf", finte_account_uid(),
+                                   finte_account_gid());
     if (rc != 0) {
         sh_printf("stacktest: %s\n", finte_disk_error(rc));
     }
@@ -1548,8 +1749,10 @@ static void cmd_aslrtest(const sh_ctx_t *ctx)
 {
     (void)ctx;
     sh_sync();
-    (void)finte_usermode_run("aslr.elf");
-    (void)finte_usermode_run("aslr.elf");
+    (void)finte_usermode_run_as("aslr.elf", finte_account_uid(),
+                                finte_account_gid());
+    (void)finte_usermode_run_as("aslr.elf", finte_account_uid(),
+                                finte_account_gid());
 }
 
 static void cmd_mem(const sh_ctx_t *ctx)
@@ -1718,8 +1921,11 @@ static const sh_command_t sh_command_table[] = {
     { "help", "this list; -v shows descriptions", cmd_help },
     { "hexdump", "hex and ASCII dump", cmd_hexdump },
     { "hwtest", "physical-hardware validation suite", cmd_hwtest },
+    { "id", "show the logged-in identity", cmd_id },
     { "iommu", "VT-d DMA isolation test", cmd_iommu },
     { "linux", "run a static Linux x86_64 ELF from the ramdisk", cmd_linux },
+    { "login", "login <user> [password]", cmd_login },
+    { "logout", "return to the boot session", cmd_logout },
     { "ls", "list ramdisk or mounted files", cmd_ls },
     { "mem", "heap and core counters", cmd_mem },
     { "mkdir", "create a directory", cmd_mkdir },
@@ -1744,7 +1950,7 @@ static const sh_command_t sh_command_table[] = {
     { "services", "run isolated user services (IPC/arena demo)", cmd_services },
     { "shutdown", "stop the machine", cmd_shutdown },
     { "smp", "show per-CPU scheduler state", cmd_smp },
-    { "stat", "show file size", cmd_stat },
+    { "stat", "show size, mode and owner", cmd_stat },
     { "sync", "flush writable filesystems", cmd_sync },
     { "tail", "last lines of a file", cmd_tail },
     { "touch", "create an empty file", cmd_touch },
@@ -1755,6 +1961,7 @@ static const sh_command_t sh_command_table[] = {
     { "user", "run init.elf in ring 3", cmd_user },
     { "version", "show the Finte version", cmd_version },
     { "watchdog", "show or test the 3-strike system watchdog", cmd_watchdog },
+    { "whoami", "print the logged-in user", cmd_whoami },
     { "write", "write <path> <text...>", cmd_write },
 };
 
@@ -2090,6 +2297,22 @@ static int sh_readline(const char *prompt, char *line, size_t cap)
     }
 }
 
+static int sh_privileged(const char *name)
+{
+    static const char *const names[] = {
+        "abi", "boot", "cas", "demo", "disks", "fsinfo", "halt", "hwtest",
+        "iommu", "mem", "mount", "net", "parts", "preempt", "procs",
+        "reboot", "selfcheck", "services", "shutdown", "smp", "umount",
+        "watchdog"
+    };
+    for (size_t i = 0; i < FINTE_ARRAY_SIZE(names); i++) {
+        if (finte_strcmp(name, names[i]) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static void run_line(char *line, const fboot_info_t *bi)
 {
     char *argv[ARG_MAX];
@@ -2118,6 +2341,10 @@ static void run_line(char *line, const fboot_info_t *bi)
     if (!entry) {
         sh_printf(SH_RED "unknown command: %s" SH_RESET "\n", cmd);
         sh_puts("type 'help' for commands\n");
+        return;
+    }
+    if (!finte_account_is_root() && sh_privileged(cmd)) {
+        sh_puts("permission denied\n");
         return;
     }
     sh_ctx_t ctx = { argc, argv, bi };
@@ -2161,6 +2388,7 @@ void finte_shell_run(const fboot_info_t *bi)
     shell_flow.state = FINTE_FLOW_RUNNING;
     finte_strlcpy(shell_flow.name, "shell", sizeof(shell_flow.name));
     g_sh_flow = &shell_flow;
+    finte_account_reset();
     finte_strlcpy(g_cwd, "/", sizeof(g_cwd));
 
     for (;;) {

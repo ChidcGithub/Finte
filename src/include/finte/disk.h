@@ -87,6 +87,8 @@ int finte_disk_create(const char *path, int is_dir);
 int finte_disk_unlink(const char *path);
 int finte_disk_rename(const char *from, const char *to);
 int finte_disk_truncate(const char *path, uint64_t size);
+int finte_disk_chmod(const char *path, uint32_t perm);
+int finte_disk_chown(const char *path, uint32_t uid, uint32_t gid);
 int finte_disk_sync(void);
 int finte_disk_info(const char *path, fdfs_info_t *out);
 int finte_disk_block_info(const char *name, uint64_t *sectors,

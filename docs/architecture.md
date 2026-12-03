@@ -400,6 +400,13 @@ helpers in `src/core/process.c`.
   read/write access; root bypasses the check. lfc1 v5 and ext4 expose
   mode/uid/gid/mtime, and `stat`/`fstat` return them. Initrd files default to
   root-owned 0644.
+- The shell has named sessions loaded from `/etc/passwd` and `/etc/shadow`
+  (SHA-256 passwords). `login` selects uid/gid/home, `logout` returns to the
+  boot root session, and `user`/`linux`/`netuser`/`netudp` launch processes
+  with the session's real/effective IDs. Shell file commands and native
+  `open` use the same owner/group/other and directory-traversal checks as
+  `openat`; newly created lfc1/ext4 files inherit the caller's uid/gid.
+  `make account-test` proves cross-user read, list and write denial.
 - `um_syscall_entry` saves the user frame, switches to the guarded kernel
   stack from the per-CPU block, calls `finte_linux_proc_syscall`, and returns
   with `sysretq`. SSE2 is enabled on every CPU because x86_64 libc code uses

@@ -96,6 +96,8 @@ jobs:
           ./build/finte selfcheck
       - name: Run Linux static musl test
         run: make linux-test
+      - name: Run multi-user account test
+        run: make account-test
       - name: Run lfc1 journal test
         run: make journal-test
       - name: Run ext4 write test

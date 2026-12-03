@@ -58,7 +58,7 @@ CORE_SRC := src/core/util.c src/core/object.c src/core/cap.c src/core/arena.c sr
             src/core/disk.c src/core/lfc1.c src/core/ext4.c src/core/ntfs.c src/core/file.c \
             src/core/lock.c src/core/cas.c src/core/ansi.c src/core/watchdog.c \
             src/core/bootinfo.c src/core/pmm.c src/core/process.c src/core/service.c \
-            src/core/net.c src/core/fat.c
+            src/core/net.c src/core/fat.c src/core/account.c
 HOST_SRC := $(CORE_SRC) src/host/hal_host.c src/host/blk_host.c src/host/process_host.c \
             src/host/main.c src/host/bench.c src/tests/test_main.c
 
@@ -89,7 +89,7 @@ ARM64_OBJ := $(patsubst %.c,$(BUILD)/arm64/obj/%.o,$(ARM64_SRC)) \
         disk-image disk-test qemu-disk-test qemu-uefi-disk-test \
         qemu-uefi-disk-iommu-test journal-test \
         ext4-write-test ntfs-write-test qemu-ntfs-write-test net-test \
-        net-iommu-test fat-test recovery-test sign-loader signed-images \
+        account-test net-iommu-test fat-test recovery-test sign-loader signed-images \
         update-test iommu-test install-test capacity-test linux-test linux-fixtures \
         user clean FORCE \
         arm64 arm64-test arm64-uefi-test arm64-disk-test arm64-uefi-disk-test \
@@ -566,6 +566,9 @@ qemu-ntfs-write-test: image $(BUILD)/disk-test.img
 
 net-test: image
 	QEMU=$(QEMU) bash tools/qemu_net_test.sh
+
+account-test: image
+	QEMU=$(QEMU) bash tools/qemu_account_test.sh
 
 net-iommu-test: $(BUILD)/finte-x86_64.iso
 	QEMU=$(QEMU) python3 tools/net_iommu_test.py

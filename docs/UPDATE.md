@@ -2,6 +2,19 @@
 
 Short notes only. GitHub releases carry the per-commit changes.
 
+## 2026-12-03 — multi-user accounts and login isolation
+- Added `/etc/passwd` and `/etc/shadow` parsing with SHA-256 password
+  verification, `login`/`logout`/`id`/`whoami`, per-session uid/gid and
+  home-directory selection. The shell enforces owner/group/other bits for
+  read, write, create, rename, unlink and directory traversal.
+- Added `chmod`/`chown` to the filesystem operation table. lfc1 and ext4
+  persist mode/uid/gid; new files inherit the session identity. FAT and NTFS
+  explicitly do not provide POSIX ownership.
+- `make account-test` builds a two-user lfc1 image with 0700 homes and 0600
+  files, checks wrong-password rejection, verifies both users' own files, and
+  requires cross-user `cat`, `ls` and `write` to be denied. A file created by
+  alice is checked afterwards for `uid=1000`.
+
 ## 2026-12-03 — userland UDP sockets and musl getaddrinfo
 - Added a UDP socket table with `bind`, `connect`, `sendto`, `recvfrom` and
   `recvmsg`, plus a minimal `poll`/`ppoll`. The native ABI grew 6-argument

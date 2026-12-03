@@ -1157,5 +1157,7 @@ const fdfs_ops_t fdfs_fat32 = {
     fat_rename,
     fat_write,
     fat_truncate,
+    NULL,
+    NULL,
     fat_sync,
 };
