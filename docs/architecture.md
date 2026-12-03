@@ -457,7 +457,7 @@ Finte does not use GRUB. One hybrid raw image contains two independent boot path
    - CHS is used instead of EDD LBA for maximum BIOS USB compatibility
 2. **Stage2** (`src/boot/stage2.S`)
    - reads the image header at LBA 33
-   - loads the kernel to `0x10000` and the ramdisk to `0x60000`
+   - loads the kernel to `0x10000` and the ramdisk to `0x70000`
    - copies the kernel to **64 MiB**
    - probes E820 into a boot memory map
    - builds PML4 → PDPT → PD, identity mapping 1 GiB with **8-byte** 2 MiB entries
@@ -576,18 +576,21 @@ The disk manager is a thin layer over block devices and filesystems:
   it updates the bitmaps, group descriptors and checksums directly. FAT32 is
   writable with 8.3 short names.
 - **Network**: a PCI scan finds the AMD PCnet-PCI NIC; a polled driver feeds
-  Ethernet/ARP/IPv4/ICMP, UDP, DHCP, a DNS resolver and TCP clients and
-  listeners. The `net` shell command can request a lease, set a static address
-  or resolver, resolve names, ping and run a TCP exchange. Socket descriptors
-  live in the process open-file table; native `socket`, `bind`, `connect`,
-  `sendto`, `recvfrom`, `recvmsg` and `poll` syscalls expose TCP and UDP, and
-  `netuser`/`netudp` run ring-3 clients. The Linux personality maps
-  `socket`/`bind`/`listen`/`accept`/`accept4`/`connect`/`sendto`/`recvfrom`/
-  `recvmsg`/`poll`/`ppoll` onto the same layer. Packets destined for the
-  guest's own address or `127.0.0.1` bypass the NIC and call the protocol
-  receive path directly, so loopback connections complete synchronously.
-  `make net-test` checks DHCP plus TCP/UDP userland exchanges; `make
-  linux-test` checks musl DNS, UDP and a TCP loopback server.
+  Ethernet/ARP/IPv4/ICMP, IPv6 link-local, ICMPv6/NDP, UDP, DHCP, a DNS
+  resolver and TCP clients and listeners. The `net` shell command can request
+  a lease, set a static IPv4 address or resolver, resolve names, ping and run
+  a TCP exchange. Socket descriptors live in the process open-file table;
+  native `socket`, `bind`, `connect`, `sendto`, `recvfrom`, `recvmsg` and
+  `poll` syscalls expose TCP and UDP, and `netuser`/`netudp` run ring-3
+  clients. The Linux personality maps `socket`/`bind`/`listen`/`accept`/
+  `accept4`/`connect`/`sendto`/`recvfrom`/`recvmsg`/`poll`/`ppoll` and
+  AF_INET6 onto the same layer. Packets destined for the guest's own
+  addresses, `127.0.0.1` or `::1` bypass the NIC and call the protocol receive
+  path directly, so loopback connections complete synchronously. IPv6
+  uses a MAC-derived link-local address and solicited-node NDP; router
+  discovery and global addresses are not implemented. `make net-test` checks
+  DHCP plus TCP/UDP userland exchanges; `make linux-test` checks musl DNS,
+  UDP, IPv4 TCP and IPv6 TCP/UDP loopback.
 - **lfc1 writes**: mount loads the whole tree into RAM (8192 nodes, 256 MiB
   data, 256 KiB directory blobs) and builds a free-space list. Mutations
   update RAM only. `sync` allocates new extents only for dirty files and the

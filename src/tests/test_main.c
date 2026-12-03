@@ -1037,6 +1037,41 @@ static void test_net_packet_parsing(void)
     t_put16(reply + 2, 0x8183); /* NXDOMAIN */
     CHECK(fnet_dns_parse(reply, (size_t)(a - reply), 0x1234, &ip) ==
           FINTE_ERR_NOENT);
+
+    const uint8_t mac[6] = { 0x00, 0x11, 0x22, 0x33, 0x44, 0x55 };
+    uint8_t ip6[16];
+    CHECK(fnet_ip6_from_mac(mac, ip6) == 0);
+    CHECK(ip6[0] == 0xFE && ip6[1] == 0x80);
+    CHECK(ip6[8] == 0x02 && ip6[9] == 0x11 && ip6[10] == 0x22 &&
+          ip6[11] == 0xFF && ip6[12] == 0xFE && ip6[13] == 0x33 &&
+          ip6[14] == 0x44 && ip6[15] == 0x55);
+
+    uint8_t solicited[16];
+    CHECK(fnet_ip6_solicited_node(ip6, solicited) == 0);
+    CHECK(solicited[0] == 0xFF && solicited[1] == 0x02);
+    CHECK(solicited[11] == 0x01 && solicited[12] == 0xFF &&
+          solicited[13] == 0x33 && solicited[14] == 0x44 &&
+          solicited[15] == 0x55);
+
+    uint8_t ns[32];
+    CHECK(fnet_ndp_build_ns(ip6, ip6, mac, ns, sizeof(ns)) == 32);
+    CHECK(ns[0] == 135 && ns[1] == 0);
+    CHECK(finte_memcmp(ns + 8, ip6, 16) == 0);
+    CHECK(ns[24] == 1 && ns[25] == 1 &&
+          finte_memcmp(ns + 26, mac, 6) == 0);
+
+    uint8_t na[32];
+    CHECK(fnet_ndp_build_na(ip6, ip6, ip6, mac, na, sizeof(na)) == 32);
+    uint8_t target[16];
+    uint8_t target_mac[6];
+    CHECK(fnet_ndp_parse_na(na, sizeof(na), target, target_mac) == 0);
+    CHECK(finte_memcmp(target, ip6, 16) == 0);
+    CHECK(finte_memcmp(target_mac, mac, 6) == 0);
+
+    uint8_t loop6[16];
+    finte_memset(loop6, 0, sizeof(loop6));
+    loop6[15] = 1;
+    CHECK(fnet_ip6_is_loopback(loop6));
 }
 
 struct testcase {

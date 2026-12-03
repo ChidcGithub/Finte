@@ -28,8 +28,10 @@ payload lives before that partition; the UEFI files are inside it.
 - Boot sector: reads CHS geometry with INT 13h AH=08h, then loads 32 stage2
   sectors to `0x0000:0x8000`, one sector per call.
 - Stage2: reads the header at LBA 33, loads the kernel to `0x10000` and the
-  ramdisk to `0x60000`, copies the kernel to **64 MiB**, builds a 1 GiB identity
-  map with 2 MiB pages, enters long mode, and jumps to `0x4000000`.
+  ramdisk to `0x70000`, copies the kernel to **64 MiB**, builds a 1 GiB identity
+  map with 2 MiB pages, enters long mode, and jumps to `0x4000000`. The BIOS
+  layout allows a 384 KiB kernel and a 192 KiB ramdisk, keeping both below the
+  VGA window at `0xA0000`.
 - CHS is used instead of EDD LBA because EDD failed on the tested QEMU BIOS,
   while CHS worked. The kernel/ramdisk are in the first ~1 MiB, so CHS is safe
   for standard USB hard-disk geometry.

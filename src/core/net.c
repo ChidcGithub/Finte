@@ -8,9 +8,13 @@
 
 #define ETH_ARP 0x0806u
 #define ETH_IP 0x0800u
+#define ETH_IP6 0x86DDu
 #define IP_ICMP 1u
 #define IP_TCP 6u
 #define IP_UDP 17u
+#define IP6_ICMPV6 58u
+#define IP6_HDR 40u
+#define NDP_ENTRIES 8u
 
 #define TCP_FIN 0x01u
 #define TCP_SYN 0x02u
@@ -51,8 +55,11 @@ typedef struct tcp_sock {
     int listening;
     int backlog;
     uint32_t parent; /* listener handle while a passive child is pending */
+    uint8_t family;  /* 4 or 6 */
     uint32_t rip;
     uint32_t laddr;
+    uint8_t rip6[FNET_IP6_LEN];
+    uint8_t laddr6[FNET_IP6_LEN];
     uint16_t lport;
     uint16_t rport;
     uint32_t snd_nxt;
@@ -78,7 +85,9 @@ typedef struct udp_wait {
 } udp_wait_t;
 
 typedef struct udp_dgram {
+    uint8_t family;
     uint32_t src_ip;
+    uint8_t src_ip6[FNET_IP6_LEN];
     uint16_t src_port;
     uint16_t len;
     uint8_t data[UDP_DGRAM_MAX];
@@ -88,8 +97,10 @@ typedef struct udp_sock {
     int used;
     int connected;
     int nonblock;
+    uint8_t family;
     uint16_t lport;
     uint32_t peer_ip;
+    uint8_t peer_ip6[FNET_IP6_LEN];
     uint16_t peer_port;
     uint8_t head;
     uint8_t tail;
@@ -112,6 +123,13 @@ static fnet_info_t g_info;
 static int g_up;
 static int g_poll_depth;
 static arp_entry_t g_arp[ARP_ENTRIES];
+typedef struct ndp_entry {
+    int used;
+    uint8_t ip[FNET_IP6_LEN];
+    uint8_t mac[6];
+    uint64_t seen;
+} ndp_entry_t;
+static ndp_entry_t g_ndp[NDP_ENTRIES];
 static tcp_sock_t g_tcp[TCP_SOCKS];
 static uint16_t g_next_port = 49152;
 static uint32_t g_ip_id = 1;
@@ -197,6 +215,166 @@ static uint16_t csum_finish(uint32_t sum)
     return (uint16_t)~sum;
 }
 
+int fnet_ip6_from_mac(const uint8_t mac[6], uint8_t out[FNET_IP6_LEN])
+{
+    if (!mac || !out) {
+        return FINTE_ERR_INVAL;
+    }
+    finte_memset(out, 0, FNET_IP6_LEN);
+    out[0] = 0xFE;
+    out[1] = 0x80;
+    out[8] = (uint8_t)(mac[0] ^ 0x02u);
+    out[9] = mac[1];
+    out[10] = mac[2];
+    out[11] = 0xFF;
+    out[12] = 0xFE;
+    out[13] = mac[3];
+    out[14] = mac[4];
+    out[15] = mac[5];
+    return 0;
+}
+
+int fnet_ip6_is_loopback(const uint8_t a[FNET_IP6_LEN])
+{
+    if (!a) {
+        return 0;
+    }
+    for (uint32_t i = 0; i < FNET_IP6_LEN - 1u; i++) {
+        if (a[i]) {
+            return 0;
+        }
+    }
+    return a[15] == 1;
+}
+
+int fnet_ip6_is_unspecified(const uint8_t a[FNET_IP6_LEN])
+{
+    if (!a) {
+        return 0;
+    }
+    for (uint32_t i = 0; i < FNET_IP6_LEN; i++) {
+        if (a[i]) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+int fnet_ip6_equal(const uint8_t a[FNET_IP6_LEN],
+                   const uint8_t b[FNET_IP6_LEN])
+{
+    return a && b && finte_memcmp(a, b, FNET_IP6_LEN) == 0;
+}
+
+static int ip6_multicast(const uint8_t a[FNET_IP6_LEN])
+{
+    return a && a[0] == 0xFF;
+}
+
+int fnet_ip6_solicited_node(const uint8_t target[FNET_IP6_LEN],
+                            uint8_t out[FNET_IP6_LEN])
+{
+    if (!target || !out) {
+        return FINTE_ERR_INVAL;
+    }
+    finte_memset(out, 0, FNET_IP6_LEN);
+    out[0] = 0xFF;
+    out[1] = 0x02;
+    out[11] = 0x01;
+    out[12] = 0xFF;
+    out[13] = target[13];
+    out[14] = target[14];
+    out[15] = target[15];
+    return 0;
+}
+
+static uint8_t *ip6_copy(uint8_t *dst, const uint8_t src[FNET_IP6_LEN])
+{
+    finte_memcpy(dst, src, FNET_IP6_LEN);
+    return dst + FNET_IP6_LEN;
+}
+
+static uint16_t ip6_csum(const uint8_t src[FNET_IP6_LEN],
+                         const uint8_t dst[FNET_IP6_LEN], uint8_t next,
+                         const uint8_t *p, size_t len)
+{
+    uint8_t pseudo[40];
+    uint8_t *q = pseudo;
+    q = ip6_copy(q, src);
+    q = ip6_copy(q, dst);
+    put32(q, (uint32_t)len);
+    q[4] = 0;
+    q[5] = 0;
+    q[6] = 0;
+    q[7] = next;
+    uint32_t sum = csum_add(0, pseudo, sizeof(pseudo));
+    sum = csum_add(sum, p, len);
+    return csum_finish(sum);
+}
+
+int fnet_ndp_build_ns(const uint8_t src[FNET_IP6_LEN],
+                      const uint8_t target[FNET_IP6_LEN],
+                      const uint8_t mac[6], uint8_t *buf, size_t cap)
+{
+    if (!src || !target || !buf || cap < 32) {
+        return FINTE_ERR_INVAL;
+    }
+    uint8_t dst[FNET_IP6_LEN];
+    (void)fnet_ip6_solicited_node(target, dst);
+    finte_memset(buf, 0, 32);
+    buf[0] = 135; /* neighbor solicitation */
+    ip6_copy(buf + 8, target);
+    buf[24] = 1;  /* source link-layer address */
+    buf[25] = 1;  /* eight bytes */
+    if (mac) {
+        finte_memcpy(buf + 26, mac, 6);
+    }
+    put16(buf + 2, ip6_csum(src, dst, IP6_ICMPV6, buf, 32));
+    return 32;
+}
+
+int fnet_ndp_build_na(const uint8_t src[FNET_IP6_LEN],
+                      const uint8_t dst[FNET_IP6_LEN],
+                      const uint8_t target[FNET_IP6_LEN],
+                      const uint8_t mac[6], uint8_t *buf, size_t cap)
+{
+    if (!src || !dst || !target || !buf || cap < 32) {
+        return FINTE_ERR_INVAL;
+    }
+    finte_memset(buf, 0, 32);
+    buf[0] = 136; /* neighbor advertisement */
+    buf[4] = 0x60; /* solicited + override */
+    ip6_copy(buf + 8, target);
+    buf[24] = 2;  /* target link-layer address */
+    buf[25] = 1;
+    if (mac) {
+        finte_memcpy(buf + 26, mac, 6);
+    }
+    put16(buf + 2, ip6_csum(src, dst, IP6_ICMPV6, buf, 32));
+    return 32;
+}
+
+int fnet_ndp_parse_na(const uint8_t *p, size_t len,
+                      uint8_t target[FNET_IP6_LEN], uint8_t mac[6])
+{
+    if (!p || !target || len < 32 || p[0] != 136 || p[1] != 0) {
+        return FINTE_ERR_INVAL;
+    }
+    finte_memcpy(target, p + 8, FNET_IP6_LEN);
+    for (size_t off = 24; off + 8 <= len; off += (size_t)p[off + 1] * 8u) {
+        if (p[off] == 2 && p[off + 1] == 1) {
+            if (mac) {
+                finte_memcpy(mac, p + off + 2, 6);
+            }
+            return 0;
+        }
+        if (p[off + 1] == 0) {
+            break;
+        }
+    }
+    return FINTE_ERR_NOENT;
+}
+
 int net_ip_send(uint32_t dst, uint8_t proto, const void *data, size_t len);
 
 static int eth_send(const uint8_t *dst, uint16_t type, const void *payload,
@@ -248,6 +426,51 @@ static int arp_lookup(uint32_t ip, uint8_t *mac)
     for (uint32_t i = 0; i < ARP_ENTRIES; i++) {
         if (g_arp[i].used && g_arp[i].ip == ip) {
             finte_memcpy(mac, g_arp[i].mac, 6);
+            return 0;
+        }
+    }
+    return -1;
+}
+
+static void ndp_update(const uint8_t ip[FNET_IP6_LEN], const uint8_t *mac)
+{
+    if (!ip || !mac) {
+        return;
+    }
+    uint64_t now = hal_cycles();
+    for (uint32_t i = 0; i < NDP_ENTRIES; i++) {
+        if (g_ndp[i].used && fnet_ip6_equal(g_ndp[i].ip, ip)) {
+            finte_memcpy(g_ndp[i].mac, mac, 6);
+            g_ndp[i].seen = now;
+            return;
+        }
+    }
+    for (uint32_t i = 0; i < NDP_ENTRIES; i++) {
+        if (!g_ndp[i].used) {
+            g_ndp[i].used = 1;
+            finte_memcpy(g_ndp[i].ip, ip, FNET_IP6_LEN);
+            finte_memcpy(g_ndp[i].mac, mac, 6);
+            g_ndp[i].seen = now;
+            return;
+        }
+    }
+    uint32_t victim = 0;
+    for (uint32_t i = 1; i < NDP_ENTRIES; i++) {
+        if (g_ndp[i].seen < g_ndp[victim].seen) {
+            victim = i;
+        }
+    }
+    g_ndp[victim].used = 1;
+    finte_memcpy(g_ndp[victim].ip, ip, FNET_IP6_LEN);
+    finte_memcpy(g_ndp[victim].mac, mac, 6);
+    g_ndp[victim].seen = now;
+}
+
+static int ndp_lookup(const uint8_t ip[FNET_IP6_LEN], uint8_t mac[6])
+{
+    for (uint32_t i = 0; i < NDP_ENTRIES; i++) {
+        if (g_ndp[i].used && fnet_ip6_equal(g_ndp[i].ip, ip)) {
+            finte_memcpy(mac, g_ndp[i].mac, 6);
             return 0;
         }
     }
@@ -308,6 +531,9 @@ int finte_net_init(void)
     }
     g_info.present = 1;
     finte_memcpy(g_info.mac, g_hw.mac, 6);
+    (void)fnet_ip6_from_mac(g_hw.mac, g_info.ip6);
+    g_info.ip6_prefix = 64;
+    finte_memset(g_ndp, 0, sizeof(g_ndp));
     g_info.ip = FNET_IP(10, 0, 2, 15);
     g_info.mask = FNET_IP(255, 255, 255, 0);
     g_info.gateway = FNET_IP(10, 0, 2, 2);
@@ -362,7 +588,17 @@ static void icmp_rx(uint32_t src, const uint8_t *p, size_t len)
 }
 
 static void tcp_rx(uint32_t src, uint32_t dst, const uint8_t *p, size_t len);
+static void tcp6_rx(const uint8_t src[FNET_IP6_LEN],
+                    const uint8_t dst[FNET_IP6_LEN],
+                    const uint8_t *p, size_t len);
 static void udp_rx(uint32_t src, uint32_t dst, const uint8_t *p, size_t len);
+static void udp6_rx(const uint8_t src[FNET_IP6_LEN],
+                    const uint8_t dst[FNET_IP6_LEN],
+                    const uint8_t *p, size_t len);
+static void icmp6_rx(const uint8_t src[FNET_IP6_LEN],
+                     const uint8_t dst[FNET_IP6_LEN],
+                     const uint8_t *p, size_t len);
+static void ip6_rx(const uint8_t *p, size_t len);
 
 static void ip_rx(const uint8_t *p, size_t len)
 {
@@ -403,6 +639,8 @@ static void net_dispatch(const uint8_t *frame, size_t len)
         arp_rx(frame + 14, len - 14);
     } else if (type == ETH_IP) {
         ip_rx(frame + 14, len - 14);
+    } else if (type == ETH_IP6) {
+        ip6_rx(frame + 14, len - 14);
     }
 }
 
@@ -474,6 +712,160 @@ int net_ip_send(uint32_t dst, uint8_t proto, const void *data, size_t len)
     return ip_send_src(g_info.ip, dst, proto, data, len);
 }
 
+static int ndp_resolve(const uint8_t ip[FNET_IP6_LEN], uint8_t mac[6],
+                       uint32_t timeout_ms);
+
+static int ip6_emit(const uint8_t src[FNET_IP6_LEN],
+                    const uint8_t dst[FNET_IP6_LEN], uint8_t proto,
+                    const void *data, size_t len)
+{
+    if (!src || !dst || len > FNET_MTU - IP6_HDR) {
+        return -1;
+    }
+    if (fnet_ip6_is_loopback(dst) || fnet_ip6_equal(dst, g_info.ip6)) {
+        if (proto == IP6_ICMPV6) {
+            icmp6_rx(src, dst, (const uint8_t *)data, len);
+        } else if (proto == IP_TCP) {
+            tcp6_rx(src, dst, (const uint8_t *)data, len);
+        } else if (proto == IP_UDP) {
+            udp6_rx(src, dst, (const uint8_t *)data, len);
+        }
+        return 0;
+    }
+    uint8_t mac[6];
+    if (ip6_multicast(dst)) {
+        mac[0] = 0x33;
+        mac[1] = 0x33;
+        mac[2] = dst[12];
+        mac[3] = dst[13];
+        mac[4] = dst[14];
+        mac[5] = dst[15];
+    } else if (ndp_lookup(dst, mac) != 0) {
+        if (ndp_resolve(dst, mac, 2000) != 0) {
+            return -1;
+        }
+    }
+    uint8_t pkt[IP6_HDR + FNET_MTU];
+    finte_memset(pkt, 0, IP6_HDR);
+    pkt[0] = 0x60;
+    put16(pkt + 4, (uint16_t)len);
+    pkt[6] = proto;
+    pkt[7] = 64;
+    ip6_copy(pkt + 8, src);
+    ip6_copy(pkt + 24, dst);
+    if (len) {
+        finte_memcpy(pkt + IP6_HDR, data, len);
+    }
+    return eth_send(mac, ETH_IP6, pkt, IP6_HDR + len);
+}
+
+static int ndp_resolve(const uint8_t ip[FNET_IP6_LEN], uint8_t mac[6],
+                       uint32_t timeout_ms)
+{
+    if (!ip || !mac) {
+        return FINTE_ERR_INVAL;
+    }
+    if (ndp_lookup(ip, mac) == 0) {
+        return 0;
+    }
+    if (g_poll_depth) {
+        return FINTE_ERR_NOENT;
+    }
+    uint8_t ns[32];
+    int n = fnet_ndp_build_ns(g_info.ip6, ip, g_info.mac, ns, sizeof(ns));
+    if (n < 0) {
+        return n;
+    }
+    uint8_t dst[FNET_IP6_LEN];
+    (void)fnet_ip6_solicited_node(ip, dst);
+    if (ip6_emit(g_info.ip6, dst, IP6_ICMPV6, ns, (size_t)n) != 0) {
+        return FINTE_ERR_IO;
+    }
+    uint64_t deadline = hal_cycles() + ms_cycles(timeout_ms);
+    while (hal_cycles() < deadline) {
+        finte_net_poll();
+        hal_yield();
+        if (ndp_lookup(ip, mac) == 0) {
+            return 0;
+        }
+    }
+    return FINTE_ERR_NOENT;
+}
+
+static void icmp6_rx(const uint8_t src[FNET_IP6_LEN],
+                     const uint8_t dst[FNET_IP6_LEN],
+                     const uint8_t *p, size_t len)
+{
+    if (!p || len < 4 ||
+        ip6_csum(src, dst, IP6_ICMPV6, p, len) != 0) {
+        return;
+    }
+    uint8_t type = p[0];
+    if (type == 128 && len <= FNET_MTU - IP6_HDR) {
+        uint8_t rep[FNET_MTU];
+        finte_memcpy(rep, p, len);
+        rep[0] = 129;
+        put16(rep + 2, 0);
+        put16(rep + 2, ip6_csum(dst, src, IP6_ICMPV6, rep, len));
+        (void)ip6_emit(dst, src, IP6_ICMPV6, rep, len);
+        return;
+    }
+    if (type == 135 && len >= 32) {
+        const uint8_t *target = p + 8;
+        if (!fnet_ip6_equal(target, g_info.ip6)) {
+            return;
+        }
+        for (size_t off = 24; off + 8 <= len;
+             off += (size_t)p[off + 1] * 8u) {
+            if (p[off + 1] == 0) {
+                break;
+            }
+            if (p[off] == 1 && p[off + 1] == 1) {
+                ndp_update(src, p + off + 2);
+                break;
+            }
+        }
+        uint8_t na[32];
+        int n = fnet_ndp_build_na(g_info.ip6, src, target, g_info.mac,
+                                  na, sizeof(na));
+        if (n > 0) {
+            (void)ip6_emit(g_info.ip6, src, IP6_ICMPV6, na, (size_t)n);
+        }
+        return;
+    }
+    if (type == 136) {
+        uint8_t target[FNET_IP6_LEN];
+        uint8_t mac[6];
+        if (fnet_ndp_parse_na(p, len, target, mac) == 0) {
+            ndp_update(target, mac);
+        }
+    }
+}
+
+static void ip6_rx(const uint8_t *p, size_t len)
+{
+    if (!p || len < IP6_HDR || (p[0] >> 4) != 6) {
+        return;
+    }
+    size_t plen = be16(p + 4);
+    if (plen + IP6_HDR > len || p[7] == 0) {
+        return;
+    }
+    const uint8_t *src = p + 8;
+    const uint8_t *dst = p + 24;
+    if (!fnet_ip6_equal(dst, g_info.ip6) && !ip6_multicast(dst)) {
+        return;
+    }
+    const uint8_t *payload = p + IP6_HDR;
+    if (p[6] == IP6_ICMPV6) {
+        icmp6_rx(src, dst, payload, plen);
+    } else if (p[6] == IP_TCP) {
+        tcp6_rx(src, dst, payload, plen);
+    } else if (p[6] == IP_UDP) {
+        udp6_rx(src, dst, payload, plen);
+    }
+}
+
 static uint16_t udp_csum(uint32_t src, uint32_t dst, const uint8_t *seg,
                          size_t len)
 {
@@ -511,6 +903,35 @@ static int udp_emit(uint16_t lport, uint32_t dst, uint16_t rport,
                     const void *data, size_t len)
 {
     return udp_emit_from(g_info.ip, lport, dst, rport, data, len);
+}
+
+static int udp6_emit(const uint8_t dst[FNET_IP6_LEN], uint16_t lport,
+                     uint16_t rport, const void *data, size_t len)
+{
+    if (!dst || len > FNET_MTU - 48) {
+        return FINTE_ERR_LIMIT;
+    }
+    uint8_t seg[8 + FNET_MTU];
+    put16(seg, lport);
+    put16(seg + 2, rport);
+    put16(seg + 4, (uint16_t)(8 + len));
+    put16(seg + 6, 0);
+    if (len) {
+        finte_memcpy(seg + 8, data, len);
+    }
+    uint8_t src[FNET_IP6_LEN];
+    if (fnet_ip6_is_loopback(dst)) {
+        finte_memset(src, 0, sizeof(src));
+        src[15] = 1;
+    } else {
+        finte_memcpy(src, g_info.ip6, FNET_IP6_LEN);
+    }
+    uint16_t c = ip6_csum(src, dst, IP_UDP, seg, 8 + len);
+    if (c == 0) {
+        c = 0xFFFF;
+    }
+    put16(seg + 6, c);
+    return ip6_emit(src, dst, IP_UDP, seg, 8 + len);
 }
 
 static int udp_wait_begin(uint16_t lport, void *buf, size_t cap)
@@ -575,7 +996,7 @@ static void udp_rx(uint32_t src, uint32_t dst, const uint8_t *p, size_t len)
     }
     for (uint32_t i = 0; i < UDP_SOCKS; i++) {
         udp_sock_t *u = &g_udp[i];
-        if (!u->used || u->lport != dport) {
+        if (!u->used || u->family == 6 || u->lport != dport) {
             continue;
         }
         if (u->connected &&
@@ -593,6 +1014,7 @@ static void udp_rx(uint32_t src, uint32_t dst, const uint8_t *p, size_t len)
         }
         finte_memcpy(d->data, p + 8, n);
         d->len = (uint16_t)n;
+        d->family = 4;
         d->src_ip = src;
         d->src_port = sport;
         u->tail = next;
@@ -610,6 +1032,51 @@ static void udp_rx(uint32_t src, uint32_t dst, const uint8_t *p, size_t len)
     g_udp_wait.src_ip = src;
     g_udp_wait.src_port = sport;
     g_udp_wait.done = 1;
+}
+
+static void udp6_rx(const uint8_t src[FNET_IP6_LEN],
+                    const uint8_t dst[FNET_IP6_LEN],
+                    const uint8_t *p, size_t len)
+{
+    if (len < 8) {
+        return;
+    }
+    uint16_t sport = be16(p);
+    uint16_t dport = be16(p + 2);
+    uint16_t ulen = be16(p + 4);
+    if (ulen < 8 || ulen > len ||
+        ip6_csum(src, dst, IP_UDP, p, ulen) != 0) {
+        return;
+    }
+    if (be16(p + 6) == 0) {
+        return; /* UDP checksum is mandatory over IPv6 */
+    }
+    for (uint32_t i = 0; i < UDP_SOCKS; i++) {
+        udp_sock_t *u = &g_udp[i];
+        if (!u->used || u->family != 6 || u->lport != dport) {
+            continue;
+        }
+        if (u->connected &&
+            (!fnet_ip6_equal(u->peer_ip6, src) || u->peer_port != sport)) {
+            continue;
+        }
+        uint8_t next = (uint8_t)((u->tail + 1u) % UDP_QUEUE);
+        if (next == u->head) {
+            return; /* queue full: drop */
+        }
+        udp_dgram_t *d = &u->rx[u->tail];
+        size_t n = ulen - 8;
+        if (n > UDP_DGRAM_MAX) {
+            n = UDP_DGRAM_MAX;
+        }
+        finte_memcpy(d->data, p + 8, n);
+        d->len = (uint16_t)n;
+        d->family = 6;
+        finte_memcpy(d->src_ip6, src, FNET_IP6_LEN);
+        d->src_port = sport;
+        u->tail = next;
+        return;
+    }
 }
 
 int finte_net_arp(uint32_t ip, uint8_t mac[6], uint32_t timeout_ms)
@@ -1037,6 +1504,23 @@ int finte_net_udp_open(void)
         if (!g_udp[i].used) {
             finte_memset(&g_udp[i], 0, sizeof(g_udp[i]));
             g_udp[i].used = 1;
+            g_udp[i].family = 4;
+            return (int)i + 1;
+        }
+    }
+    return FINTE_ERR_LIMIT;
+}
+
+int finte_net_udp_open6(void)
+{
+    if (!g_up) {
+        return FINTE_ERR_NOENT;
+    }
+    for (uint32_t i = 0; i < UDP_SOCKS; i++) {
+        if (!g_udp[i].used) {
+            finte_memset(&g_udp[i], 0, sizeof(g_udp[i]));
+            g_udp[i].used = 1;
+            g_udp[i].family = 6;
             return (int)i + 1;
         }
     }
@@ -1071,7 +1555,7 @@ int finte_net_udp_bind(int fd, uint16_t port)
 int finte_net_udp_connect(int fd, uint32_t ip, uint16_t port)
 {
     udp_sock_t *u = udp_sock_get(fd);
-    if (!u || ip == 0 || port == 0) {
+    if (!u || u->family == 6 || ip == 0 || port == 0) {
         return FINTE_ERR_INVAL;
     }
     if (u->lport == 0) {
@@ -1086,11 +1570,30 @@ int finte_net_udp_connect(int fd, uint32_t ip, uint16_t port)
     return 0;
 }
 
+int finte_net_udp_connect6(int fd, const uint8_t ip6[FNET_IP6_LEN],
+                           uint16_t port)
+{
+    udp_sock_t *u = udp_sock_get(fd);
+    if (!u || u->family != 6 || !ip6 || port == 0) {
+        return FINTE_ERR_INVAL;
+    }
+    if (u->lport == 0) {
+        int rc = finte_net_udp_bind(fd, 0);
+        if (rc != 0) {
+            return rc;
+        }
+    }
+    finte_memcpy(u->peer_ip6, ip6, FNET_IP6_LEN);
+    u->peer_port = port;
+    u->connected = 1;
+    return 0;
+}
+
 int finte_net_udp_send(int fd, uint32_t ip, uint16_t port,
                        const void *buf, size_t len)
 {
     udp_sock_t *u = udp_sock_get(fd);
-    if (!u || !buf || len > FNET_MTU - 28) {
+    if (!u || u->family == 6 || !buf || len > FNET_MTU - 28) {
         return FINTE_ERR_INVAL;
     }
     if (ip == 0 || port == 0) {
@@ -1112,8 +1615,37 @@ int finte_net_udp_send(int fd, uint32_t ip, uint16_t port,
     return (int)len;
 }
 
-int finte_net_udp_recv(int fd, void *buf, size_t len, uint32_t *src_ip,
-                       uint16_t *src_port, uint32_t timeout_ms)
+int finte_net_udp_send6(int fd, const uint8_t ip6[FNET_IP6_LEN],
+                        uint16_t port, const void *buf, size_t len)
+{
+    udp_sock_t *u = udp_sock_get(fd);
+    if (!u || u->family != 6 || !buf || len > FNET_MTU - 48) {
+        return FINTE_ERR_INVAL;
+    }
+    uint8_t dst[FNET_IP6_LEN];
+    if (!ip6 || port == 0) {
+        if (!u->connected) {
+            return FINTE_ERR_INVAL;
+        }
+        finte_memcpy(dst, u->peer_ip6, FNET_IP6_LEN);
+        port = u->peer_port;
+    } else {
+        finte_memcpy(dst, ip6, FNET_IP6_LEN);
+    }
+    if (u->lport == 0) {
+        int rc = finte_net_udp_bind(fd, 0);
+        if (rc != 0) {
+            return rc;
+        }
+    }
+    if (udp6_emit(dst, u->lport, port, buf, len) != 0) {
+        return FINTE_ERR_IO;
+    }
+    return (int)len;
+}
+
+int finte_net_udp_recv(int fd, void *buf, size_t len, fnet_peer_t *src,
+                       uint32_t timeout_ms)
 {
     udp_sock_t *u = udp_sock_get(fd);
     if (!u || !buf) {
@@ -1128,11 +1660,15 @@ int finte_net_udp_recv(int fd, void *buf, size_t len, uint32_t *src_ip,
                 n = len;
             }
             finte_memcpy(buf, d->data, n);
-            if (src_ip) {
-                *src_ip = d->src_ip;
-            }
-            if (src_port) {
-                *src_port = d->src_port;
+            if (src) {
+                finte_memset(src, 0, sizeof(*src));
+                src->family = d->family == 6 ? 10 : 2;
+                src->port = d->src_port;
+                if (d->family == 6) {
+                    finte_memcpy(src->addr.v6, d->src_ip6, FNET_IP6_LEN);
+                } else {
+                    src->addr.v4 = d->src_ip;
+                }
             }
             u->head = (uint8_t)((u->head + 1u) % UDP_QUEUE);
             return (int)n;
@@ -1173,8 +1709,8 @@ static tcp_sock_t *tcp_find(uint16_t lport, uint32_t rip, uint16_t rport)
 {
     for (uint32_t i = 0; i < TCP_SOCKS; i++) {
         tcp_sock_t *t = &g_tcp[i];
-        if (t->used && !t->listening && t->lport == lport &&
-            t->rip == rip && t->rport == rport) {
+        if (t->used && !t->listening && t->family != 6 &&
+            t->lport == lport && t->rip == rip && t->rport == rport) {
             return t;
         }
     }
@@ -1185,8 +1721,38 @@ static tcp_sock_t *tcp_find_listener(uint16_t lport, uint32_t dst)
 {
     for (uint32_t i = 0; i < TCP_SOCKS; i++) {
         tcp_sock_t *t = &g_tcp[i];
-        if (t->used && t->listening && t->lport == lport &&
-            (t->laddr == 0 || t->laddr == dst)) {
+        if (t->used && t->listening && t->family != 6 &&
+            t->lport == lport && (t->laddr == 0 || t->laddr == dst)) {
+            return t;
+        }
+    }
+    return NULL;
+}
+
+static tcp_sock_t *tcp_find6(uint16_t lport,
+                             const uint8_t rip[FNET_IP6_LEN],
+                             uint16_t rport)
+{
+    for (uint32_t i = 0; i < TCP_SOCKS; i++) {
+        tcp_sock_t *t = &g_tcp[i];
+        if (t->used && !t->listening && t->family == 6 &&
+            t->lport == lport && t->rport == rport &&
+            fnet_ip6_equal(t->rip6, rip)) {
+            return t;
+        }
+    }
+    return NULL;
+}
+
+static tcp_sock_t *tcp_find_listener6(uint16_t lport,
+                                      const uint8_t dst[FNET_IP6_LEN])
+{
+    for (uint32_t i = 0; i < TCP_SOCKS; i++) {
+        tcp_sock_t *t = &g_tcp[i];
+        if (t->used && t->listening && t->family == 6 &&
+            t->lport == lport &&
+            (fnet_ip6_is_unspecified(t->laddr6) ||
+             fnet_ip6_equal(t->laddr6, dst))) {
             return t;
         }
     }
@@ -1258,6 +1824,13 @@ static uint16_t tcp_csum(uint32_t src, uint32_t dst, const uint8_t *seg,
     return csum_finish(sum);
 }
 
+static uint16_t tcp_csum6(const uint8_t src[FNET_IP6_LEN],
+                          const uint8_t dst[FNET_IP6_LEN],
+                          const uint8_t *seg, size_t len)
+{
+    return ip6_csum(src, dst, IP_TCP, seg, len);
+}
+
 static int tcp_emit(tcp_sock_t *t, uint8_t flags, uint32_t seq,
                     const void *data, size_t len)
 {
@@ -1275,6 +1848,10 @@ static int tcp_emit(tcp_sock_t *t, uint8_t flags, uint32_t seq,
     put16(seg + 18, 0);
     if (len) {
         finte_memcpy(seg + 20, data, len);
+    }
+    if (t->family == 6) {
+        put16(seg + 16, tcp_csum6(t->laddr6, t->rip6, seg, 20 + len));
+        return ip6_emit(t->laddr6, t->rip6, IP_TCP, seg, 20 + len);
     }
     put16(seg + 16, tcp_csum(t->laddr, t->rip, seg, 20 + len));
     return ip_send_src(t->laddr, t->rip, IP_TCP, seg, 20 + len);
@@ -1393,6 +1970,58 @@ static void tcp_rx(uint32_t src, uint32_t dst, const uint8_t *p, size_t len)
     }
 }
 
+static void tcp6_rx(const uint8_t src[FNET_IP6_LEN],
+                    const uint8_t dst[FNET_IP6_LEN],
+                    const uint8_t *p, size_t len)
+{
+    if (len < 20 || tcp_csum6(src, dst, p, len) != 0) {
+        return;
+    }
+    uint16_t sport = be16(p);
+    uint16_t dport = be16(p + 2);
+    uint8_t flags = p[13];
+    tcp_sock_t *t = tcp_find6(dport, src, sport);
+    if (t) {
+        tcp_handle(t, p, len);
+        return;
+    }
+    if ((flags & TCP_SYN) == 0 || (flags & TCP_ACK)) {
+        return;
+    }
+    tcp_sock_t *l = tcp_find_listener6(dport, dst);
+    if (!l) {
+        return;
+    }
+    int listener = (int)(l - g_tcp) + 1;
+    int backlog = l->backlog > 0 ? l->backlog : 1;
+    if (tcp_pending_count(listener) >= backlog) {
+        return;
+    }
+    tcp_sock_t *c = tcp_alloc();
+    if (!c) {
+        return;
+    }
+    c->family = 6;
+    c->state = TCP_SYN_RCVD;
+    c->parent = (uint32_t)listener;
+    finte_memcpy(c->rip6, src, FNET_IP6_LEN);
+    c->rport = sport;
+    c->lport = l->lport;
+    if (fnet_ip6_is_unspecified(l->laddr6)) {
+        finte_memcpy(c->laddr6, dst, FNET_IP6_LEN);
+    } else {
+        finte_memcpy(c->laddr6, l->laddr6, FNET_IP6_LEN);
+    }
+    c->snd_nxt = g_iss;
+    c->snd_una = g_iss;
+    g_iss += 0x10000;
+    c->rcv_nxt = be32(p + 4) + 1;
+    uint32_t syn_seq = c->snd_nxt++;
+    if (tcp_emit(c, TCP_SYN | TCP_ACK, syn_seq, NULL, 0) != 0) {
+        c->used = 0;
+    }
+}
+
 int finte_net_tcp_open(void)
 {
     if (!g_up) {
@@ -1403,6 +2032,21 @@ int finte_net_tcp_open(void)
         return FINTE_ERR_LIMIT;
     }
     t->state = TCP_CLOSED;
+    t->family = 4;
+    return (int)(t - g_tcp) + 1;
+}
+
+int finte_net_tcp_open6(void)
+{
+    if (!g_up) {
+        return FINTE_ERR_NOENT;
+    }
+    tcp_sock_t *t = tcp_alloc();
+    if (!t) {
+        return FINTE_ERR_LIMIT;
+    }
+    t->state = TCP_CLOSED;
+    t->family = 6;
     return (int)(t - g_tcp) + 1;
 }
 
@@ -1422,6 +2066,31 @@ int finte_net_tcp_bind(int fd, uint32_t ip, uint16_t port)
     }
     t->lport = p;
     t->laddr = ip;
+    return 0;
+}
+
+int finte_net_tcp_bind6(int fd, const uint8_t ip6[FNET_IP6_LEN],
+                        uint16_t port)
+{
+    if (fd <= 0 || fd > (int)TCP_SOCKS || !ip6) {
+        return FINTE_ERR_INVAL;
+    }
+    tcp_sock_t *t = &g_tcp[fd - 1];
+    if (!t->used || t->listening || t->lport != 0) {
+        return FINTE_ERR_INVAL;
+    }
+    if (!fnet_ip6_is_unspecified(ip6) &&
+        !fnet_ip6_is_loopback(ip6) &&
+        !fnet_ip6_equal(ip6, g_info.ip6)) {
+        return FINTE_ERR_INVAL;
+    }
+    uint16_t p = tcp_alloc_port(port);
+    if (p == 0) {
+        return port ? FINTE_ERR_BUSY : FINTE_ERR_LIMIT;
+    }
+    t->lport = p;
+    t->family = 6;
+    finte_memcpy(t->laddr6, ip6, FNET_IP6_LEN);
     return 0;
 }
 
@@ -1450,8 +2119,7 @@ int finte_net_tcp_listen(int fd, int backlog)
     return 0;
 }
 
-int finte_net_tcp_accept(int fd, uint32_t *ip, uint16_t *port,
-                         uint32_t timeout_ms)
+int finte_net_tcp_accept(int fd, fnet_peer_t *peer, uint32_t timeout_ms)
 {
     if (fd <= 0 || fd > (int)TCP_SOCKS) {
         return FINTE_ERR_INVAL;
@@ -1476,11 +2144,15 @@ int finte_net_tcp_accept(int fd, uint32_t *ip, uint16_t *port,
                 continue;
             }
             c->parent = 0;
-            if (ip) {
-                *ip = c->rip;
-            }
-            if (port) {
-                *port = c->rport;
+            if (peer) {
+                finte_memset(peer, 0, sizeof(*peer));
+                peer->family = c->family == 6 ? 10 : 2;
+                peer->port = c->rport;
+                if (c->family == 6) {
+                    finte_memcpy(peer->addr.v6, c->rip6, FNET_IP6_LEN);
+                } else {
+                    peer->addr.v4 = c->rip;
+                }
             }
             return (int)i + 1;
         }
@@ -1506,9 +2178,64 @@ int finte_net_tcp_connect(uint32_t ip, uint16_t port, uint32_t timeout_ms)
         t->used = 0;
         return FINTE_ERR_LIMIT;
     }
+    t->family = 4;
     t->state = TCP_SYN_SENT;
     t->rip = ip;
     t->laddr = ip == NET_LOOPBACK ? NET_LOOPBACK : g_info.ip;
+    t->rport = port;
+    t->lport = lport;
+    t->snd_nxt = g_iss;
+    t->snd_una = g_iss;
+    g_iss += 0x10000;
+    uint32_t syn_seq = t->snd_nxt++;
+    if (tcp_emit(t, TCP_SYN, syn_seq, NULL, 0) != 0) {
+        t->used = 0;
+        return FINTE_ERR_IO;
+    }
+    uint64_t deadline = hal_cycles() + ms_cycles(timeout_ms);
+    uint64_t retry = hal_cycles() + ms_cycles(500);
+    while (hal_cycles() < deadline) {
+        finte_net_poll();
+        hal_yield();
+        if (t->state == TCP_ESTABLISHED) {
+            return (int)(t - g_tcp) + 1;
+        }
+        if (t->reset) {
+            break;
+        }
+        if (hal_cycles() > retry) {
+            (void)tcp_emit(t, TCP_SYN, t->snd_nxt - 1, NULL, 0);
+            retry = hal_cycles() + ms_cycles(500);
+        }
+    }
+    t->used = 0;
+    return FINTE_ERR_IO;
+}
+
+int finte_net_tcp_connect6(const uint8_t ip6[FNET_IP6_LEN], uint16_t port,
+                           uint32_t timeout_ms)
+{
+    if (!g_up || !ip6 || port == 0) {
+        return FINTE_ERR_NOENT;
+    }
+    tcp_sock_t *t = tcp_alloc();
+    if (!t) {
+        return FINTE_ERR_LIMIT;
+    }
+    uint16_t lport = tcp_alloc_port(0);
+    if (lport == 0) {
+        t->used = 0;
+        return FINTE_ERR_LIMIT;
+    }
+    t->family = 6;
+    t->state = TCP_SYN_SENT;
+    finte_memcpy(t->rip6, ip6, FNET_IP6_LEN);
+    if (fnet_ip6_is_loopback(ip6)) {
+        finte_memset(t->laddr6, 0, FNET_IP6_LEN);
+        t->laddr6[15] = 1;
+    } else {
+        finte_memcpy(t->laddr6, g_info.ip6, FNET_IP6_LEN);
+    }
     t->rport = port;
     t->lport = lport;
     t->snd_nxt = g_iss;
@@ -1712,6 +2439,13 @@ static void print_ip(uint32_t ip, char *buf, size_t cap)
                  (ip >> 16) & 0xFF, (ip >> 8) & 0xFF, ip & 0xFF);
 }
 
+static void print_ip6(const uint8_t *ip, char *buf, size_t cap)
+{
+    finte_format(buf, cap, "%x:%x:%x:%x:%x:%x:%x:%x",
+                 be16(ip + 0), be16(ip + 2), be16(ip + 4), be16(ip + 6),
+                 be16(ip + 8), be16(ip + 10), be16(ip + 12), be16(ip + 14));
+}
+
 static void print_mac(const uint8_t *mac, char *buf, size_t cap)
 {
     finte_format(buf, cap, "%02x:%02x:%02x:%02x:%02x:%02x", mac[0], mac[1],
@@ -1777,6 +2511,9 @@ void finte_net_command(int argc, char **argv)
         net_print(line);
         print_ip(g_info.gateway, line, sizeof(line));
         net_print(" gateway ");
+        net_print(line);
+        print_ip6(g_info.ip6, line, sizeof(line));
+        net_print(" ip6 ");
         net_print(line);
         if (g_info.dns_count) {
             print_ip(g_info.dns[0], line, sizeof(line));

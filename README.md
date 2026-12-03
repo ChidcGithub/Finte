@@ -25,7 +25,7 @@ Finte is a from-scratch x86_64/arm64 system core and a small CLI OS. It has its 
 - **Boots in QEMU** under SeaBIOS and OVMF, and runs a **CLI shell** with VGA text (BIOS) or a GOP framebuffer (UEFI).
 - **Startup POST** checks boot protocol, boot info, CPU mode, GDT/IDT, kernel mapping, TSC and heap, then runs **147 core checks** before the shell starts.
 - **Disk manager** with MBR/GPT partitions, ATA PIO (BIOS), AHCI (UEFI; firmware Block I/O only if `fw_services`), writable **lfc1 v5** with mode/uid/gid/mtime metadata, a data redo record and incremental sync, writable **ext4** for extent volumes with a clean journal, writable **FAT32**, and writable **NTFS** files (resident and allocated non-resident data). An 8-entry read cache, superblock-last sync, host `lfc1ck.py` validation/compaction, and capability-backed file handles.
-- **Networking**: PCI configuration space discovery of the AMD PCnet-PCI NIC, a polled Ethernet driver, ARP, IPv4, ICMP echo, a DHCP client, DNS A-record resolution and TCP/UDP sockets, including TCP listeners and loopback delivery. The shell's `net` command prints the MAC/address, runs DHCP or configures a static IPv4 address, sets the resolver, resolves host names, resolves ARP, pings, and runs a TCP exchange. Native `socket`/`bind`/`connect`/`sendto`/`recvfrom`/`recvmsg`/`poll` syscalls expose TCP and UDP to user programs; the Linux persona also has `listen`/`accept`/`accept4`, so a musl program can run a loopback server. `netuser` and `netudp` run ring-3 clients (`user net.elf`, `user udp.c`). `make net-test` obtains a QEMU DHCP lease, then runs both clients against host loopback peers; `make linux-test` runs a musl TCP server/client exchange; `make net-iommu-test` runs the same exchange with the NIC behind a VT-d second-level domain.
+- **Networking**: PCI configuration space discovery of the AMD PCnet-PCI NIC, a polled Ethernet driver, ARP, IPv4, ICMP echo, a DHCP client, DNS A-record resolution, IPv6 link-local addressing, NDP neighbor solicitation/advertisement, and TCP/UDP sockets over both families, including TCP listeners and loopback delivery. The shell's `net` command prints the MAC/address, runs DHCP or configures a static IPv4 address, sets the resolver, resolves host names, resolves ARP, pings, and runs a TCP exchange. Native `socket`/`bind`/`connect`/`sendto`/`recvfrom`/`recvmsg`/`poll` syscalls expose TCP and UDP to user programs; the Linux persona also has `listen`/`accept`/`accept4` and AF_INET6, so a musl program can run IPv4 or IPv6 loopback servers. `netuser` and `netudp` run ring-3 clients (`user net.elf`, `user udp.c`). `make net-test` obtains a QEMU DHCP lease, then runs both clients against host loopback peers; `make linux-test` runs musl IPv4 TCP, IPv6 TCP/UDP and `getaddrinfo` checks; `make net-iommu-test` runs the same exchange with the NIC behind a VT-d second-level domain.
 - **Static and dynamic Linux userspace**: the `linux` shell command runs real static-pie musl binaries and dynamically linked musl binaries in a private ring-3 address space with a Linux initial stack/auxv, `syscall` entry, FS-based TLS, `clone(CLONE_VM)` threads and a scheduler-backed `futex` wait/wake queue. `openat`/`read`/`fstat` and file-backed `mmap` work against initrd and disk files; `execve` replaces the image, standard non-PIE ET_EXEC images load at `0x400000`, and `PT_INTERP` loads `/lib/ld-musl-x86_64.so.1` from the mounted disk, the musl loader opens/maps `/lib/libfoo.so` through the file-backed syscalls and finds `/opt/finte/lib/libbar.so` through `/etc/ld-musl-x86_64.path`, and the initial stack top is randomized over a 16 MiB window. `make linux-test` validates a musl hello (TLS/malloc/clock/getrandom/file mmap), an `execve` transition, dynamic, shared-library and non-PIE+configured-path musl programs, a `pthread_create`/`pthread_join`, a `fork`/`wait4`/`SIGUSR1` exchange, `SA_SIGINFO`/`sigaltstack`, a two-waiter `FUTEX_WAIT`/`FUTEX_WAKE` contention test, and a musl `getaddrinfo`/UDP exchange. This is separate from the older capability-flow `compat` persona.
 - **Shell** with `cd`/`pwd`, `write`, `mkdir`, `rm`, `touch`, `cp`, `mv`, `head`, `tail`, `hexdump`, `tree`, `df`, `sync`, history, arrows, home/end/delete and tab completion, in addition to the diagnostic commands.
 - **Accounts and sessions**: `/etc/passwd` and `/etc/shadow` (SHA-256 passwords), `login`/`logout`/`id`/`whoami`, per-session uid/gid, home-directory selection, and owner/group/other checks on shell file operations. New files and directories inherit the session owner on lfc1/ext4; FAT/NTFS do not store POSIX ownership. `make account-test` boots a two-user lfc1 image and proves that neither user can read, list or write the other's home.
@@ -471,16 +471,16 @@ anonymous and file-backed `mmap`/`mprotect`/`munmap`, `brk`,
 `ioctl(TTY)`, `set_tid_address`, `CLONE_VM` threads, a scheduler-backed
 `futex` wait/wake queue, `setuid`/`setgid`, permission-checked `openat`,
 `execve`, `PT_INTERP`,
-`socket`/`bind`/`listen`/`accept`/`accept4`/`connect` with loopback delivery,
-`exit` and `exit_group`.
+`socket`/`bind`/`listen`/`accept`/`accept4`/`connect` over AF_INET and
+AF_INET6 with loopback delivery, `exit` and `exit_group`.
 
 `make linux-test` runs bundled static-pie and dynamic musl fixtures in QEMU.
 They are built from `tools/musl_hello.c`, `tools/musl_exec.c`,
 `tools/musl_shared.c`, `tools/musl_exec_config.c`, `tools/musl_foo.c`,
 `tools/musl_bar.c`, `tools/musl_perm.c`, `tools/musl_suid.c`,
 `tools/musl_suid_driver.c`, `tools/musl_stack.c`,
-`tools/musl_pthread.c`, `tools/musl_tcp_server.c` and
-`tools/musl_futex_wait.c` with stock `musl-gcc`;
+`tools/musl_pthread.c`, `tools/musl_tcp_server.c`,
+`tools/musl_ipv6.c` and `tools/musl_futex_wait.c` with stock `musl-gcc`;
 `make linux-fixtures` regenerates them when a baseline musl toolchain is
 installed. The hello
 exercises TLS, `malloc`/`brk`, the monotonic clock, `getrandom` and
@@ -500,9 +500,10 @@ must report two distinct randomized stack addresses with `pie=1`; the pthread
 fixture creates and joins a thread, proving `clone`/FS base restoration; the
 TCP fixture binds `127.0.0.1`, listens, accepts one connection with `accept4`
 and one with `accept`, exchanges request/reply data in both directions, and
-prints `tcp server: OK`; the futex fixture starts two waiters, wakes them one
-at a time without changing the futex word, and also covers `EAGAIN`, timeout
-and an empty wake. The older `finte compat` capability-flow guest still runs
+prints `tcp server: OK`; the IPv6 fixture resolves `localhost` to `::1`,
+runs TCP and UDP over IPv6 loopback, and prints `ipv6 loopback: OK`; the
+futex fixture starts two waiters, wakes them one at a time without changing
+the futex word, and also covers `EAGAIN`, timeout and an empty wake. The older `finte compat` capability-flow guest still runs
 on bare metal.
 
 Futex waiters block in a scheduler queue and `FUTEX_WAKE` removes and wakes
@@ -634,14 +635,15 @@ The performance argument is structural: handles are direct indexes, capability c
   exFAT are not implemented. NTFS allocates multiple data runs and grows a
   full directory index root into one `$INDEX_ALLOCATION` block; multi-block
   B-tree splits are not implemented, and there is no trim.
-- **Networking scope.** IPv4 only, DHCP or a static address, DNS A-record
-  resolution, TCP client/server sockets, UDP sockets, loopback delivery and a
-  minimal `poll`/`ppoll`; no IPv6, fragmentation or `select`. The same UDP
-  path serves DHCP, DNS and userland. The userland ABI has `socket`, `bind`,
-  `connect`, `sendto`, `recvfrom`, `recvmsg` and `poll` on top of
-  `read`/`write`/`close`; the Linux persona adds `listen`/`accept`/`accept4`.
-  The PCnet driver is polled, x86-only and uses one receive/transmit ring;
-  there is no NIC IRQ or device hotplug.
+- **Networking scope.** IPv4 and IPv6 link-local, DHCP or a static IPv4
+  address, DNS A-record resolution, TCP client/server sockets, UDP sockets,
+  loopback delivery and a minimal `poll`/`ppoll`; no IPv6 router discovery,
+  SLAAC/global IPv6, fragmentation or `select`. The same UDP path serves DHCP
+  and DNS. The userland ABI has `socket`, `bind`, `connect`, `sendto`,
+  `recvfrom`, `recvmsg` and `poll` on top of `read`/`write`/`close`; the
+  Linux persona adds `listen`/`accept`/`accept4` and AF_INET6. The PCnet
+  driver is polled, x86-only and uses one receive/transmit ring; there is no
+  NIC IRQ or device hotplug.
 - **Native USB storage and HID.** x86 UEFI has a polled xHCI controller with a
   boot HID keyboard and bulk-only USB mass storage (BOT/SCSI), tested on the
   USB2 port set. USB hubs, SuperSpeed companion descriptors and non-boot HID
@@ -696,7 +698,8 @@ The performance argument is structural: handles are direct indexes, capability c
   `clone(CLONE_VM)` threads, COW `fork`/`wait4`, signal handlers,
   FS-based TLS, initrd/disk `openat`/`read`/`fstat`, file-backed `mmap`,
   static `execve` and disk interpreters work. TCP `bind`/`listen`/`accept`
-  and `accept4` support in-process loopback servers. `futex` waiters use a
+  and `accept4` support in-process loopback servers; AF_INET6 TCP/UDP and
+  link-local NDP work over `::1` and the derived link-local address. `futex` waiters use a
   scheduler-backed queue with address-keyed wake, timeout and real wake
   counts. `SA_SIGINFO`, `sigaltstack` and
   handler-mask save/restore work; signals above 31, sender-specific siginfo
@@ -720,9 +723,9 @@ The performance argument is structural: handles are direct indexes, capability c
   owner/group/other checks; `make account-test` proves cross-user isolation.
   ACLs, user namespaces and a full PAM-style login stack are still absent.
 
-Roadmap order: IPv6 and TCP external-listener testing → ext4 journal replay
-→ ACLs and a PAM-style login stack → per-core scheduler shards → arm64
-ACPI/DTB + GICv3.
+Roadmap order: IPv6 router discovery/SLAAC and external-listener testing →
+ext4 journal replay → ACLs and a PAM-style login stack → per-core scheduler
+shards → arm64 ACPI/DTB + GICv3.
 
 ## Repository map
 

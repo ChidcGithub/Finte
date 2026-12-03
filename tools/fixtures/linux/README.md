@@ -19,6 +19,8 @@ musl-gcc -march=x86-64 -mtune=generic -mno-avx -mno-avx2 \
 musl-gcc -march=x86-64 -mtune=generic -mno-avx -mno-avx2 \
   -static-pie -Os -s -o musl_tcp.elf ../../../tools/musl_tcp_server.c
 musl-gcc -march=x86-64 -mtune=generic -mno-avx -mno-avx2 \
+  -static-pie -Os -s -o musl_ipv6.elf ../../../tools/musl_ipv6.c
+musl-gcc -march=x86-64 -mtune=generic -mno-avx -mno-avx2 \
   -static-pie -Os -s -pthread -o musl_futex.elf ../../../tools/musl_futex_wait.c
 musl-gcc -march=x86-64 -mtune=generic -mno-avx -mno-avx2 \
   -static-pie -Os -s -o musl_fork.elf ../../../tools/musl_fork_signal.c
@@ -66,13 +68,20 @@ check the 16 MiB initial-stack randomization window.
 `musl_net.elf` resolves `localhost` through `/etc/hosts` and `example.com`
 through `/etc/resolv.conf`/QEMU's DNS using musl's UDP resolver, then performs
 a raw UDP `sendto`/`recvfrom` exchange with a host echo server. QEMU must be
-started with `-netdev user` and a PCnet device for this test.
+started with `-netdev user` and a PCnet device for this test. The fixture
+lives on the mounted root disk so the Linux initrd stays within the 192 KiB
+low-memory ramdisk window.
 
 `musl_tcp.elf` runs a single-process loopback server: it binds `127.0.0.1`,
 listens, connects a client socket to the same port, accepts with `accept4`,
 exchanges `ping`/`pong`, then repeats with `accept` and `hello`/`world`. It
 checks that `accept4` reports a `127.0.0.1` peer and prints `tcp server: OK`.
 The fixture is stored on the mounted Linux root disk rather than the ramdisk.
+
+`musl_ipv6.elf` resolves `localhost` to `::1`, binds and accepts an AF_INET6
+TCP connection, then performs an AF_INET6 UDP request/reply. It checks the
+IPv6 peer address from `accept`/`recvfrom` and prints `ipv6 loopback: OK`.
+The lfc1 root image also carries `::1 localhost ip6-localhost` in `/etc/hosts`.
 
 `musl_futex.elf` checks `FUTEX_WAIT` value mismatch (`EAGAIN`), a 50 ms
 timeout, an empty `FUTEX_WAKE`, and two waiter threads. The main thread

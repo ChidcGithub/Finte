@@ -2,6 +2,25 @@
 
 Short notes only. GitHub releases carry the per-commit changes.
 
+## 2026-12-03 — IPv6 link-local, NDP and AF_INET6 sockets
+- Added an IPv6 packet path: 40-byte headers, ICMPv6 checksums, TCP/UDP
+  checksums, link-local address derivation from the MAC (`fe80::/64`,
+  EUI-64), and direct loopback delivery for `::1` and the local address.
+- Added NDP neighbor solicitation/advertisement, a neighbor cache, and
+  solicited-node multicast mapping. Router discovery/SLAAC and global IPv6
+  addresses are not implemented.
+- Extended AF_INET6 sockets through the Linux persona for TCP `connect`/
+  `bind`/`listen`/`accept`/`accept4` and UDP `sendto`/`recvfrom`, with
+  generic `sockaddr_in`/`sockaddr_in6` parsing and peer reporting.
+- Added `musl_ipv6.elf` to `make linux-test`: it resolves `localhost` to
+  `::1`, exchanges TCP and UDP data over IPv6 loopback, and checks the peer
+  `sockaddr_in6`.
+- Added host checks for MAC-to-link-local derivation, solicited-node
+  multicast, and NDP NS/NA packet construction/parsing.
+- Moved the ramdisk load window from `0x60000` to `0x70000`, raised the
+  stage-2 kernel limit to `0x60000` (384 KiB), and moved `musl_net.elf` to
+  the mounted disk so the Linux initrd stays below the 192 KiB window.
+
 ## 2026-12-03 — Scheduler-backed futex wait/wake
 - Replaced the 5-second polling loop with a kernel waiter pool keyed by
   `(process, user address)`. `FUTEX_WAIT` rechecks the word, publishes the

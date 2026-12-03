@@ -1106,6 +1106,7 @@ struct ffile_desc {
     int sock;
     uint8_t sock_type; /* 0 none, 1 SOCK_STREAM, 2 SOCK_DGRAM */
     uint8_t sock_nonblock;
+    uint8_t sock_family; /* 4 or 6 */
     char path[FDISK_PATH_MAX];
 };
 
@@ -1234,6 +1235,7 @@ static void ofd_unref(ffile_desc_t *o)
         o->sock = 0;
         o->sock_type = 0;
         o->sock_nonblock = 0;
+        o->sock_family = 0;
         o->used = 0;
         o->kind = FPROC_FD_NONE;
         o->handle = FINTE_HANDLE_NONE;
@@ -1649,8 +1651,7 @@ static int fd_read_at(fproc_t *p, ffd_t *e, uint64_t offset, void *dst,
         }
         if (o->sock_type == 2) {
             uint32_t timeout = o->sock_nonblock ? 0 : 5000;
-            int n = finte_net_udp_recv(o->sock, dst, len, NULL, NULL,
-                                       timeout);
+            int n = finte_net_udp_recv(o->sock, dst, len, NULL, timeout);
             return n < 0 ? -1 : n;
         }
         int n = finte_net_tcp_recv(o->sock, dst, len, 5000);
@@ -1712,7 +1713,9 @@ static int fd_write(fproc_t *p, int fd, const void *src, size_t len)
             return -1;
         }
         if (o->sock_type == 2) {
-            int n = finte_net_udp_send(o->sock, 0, 0, src, len);
+            int n = o->sock_family == 6
+                        ? finte_net_udp_send6(o->sock, NULL, 0, src, len)
+                        : finte_net_udp_send(o->sock, 0, 0, src, len);
             return n < 0 ? -1 : n;
         }
         int n = finte_net_tcp_send(o->sock, src, len, 5000);
@@ -1843,29 +1846,89 @@ int finte_user_copy_out(fflow_t *f, uint64_t uva, const void *src, size_t len)
     return proc_copy_out(p, uva, src, len);
 }
 
-static int proc_sockaddr_in(fproc_t *p, uint64_t uva, uint64_t len,
-                            uint32_t *ip, uint16_t *port)
+static int proc_sockaddr(fproc_t *p, uint64_t uva, uint64_t len,
+                         fnet_peer_t *out)
 {
-    if (!p || !ip || !port || len < 8 || len > 16) {
+    if (!p || !out || len < 8 || len > 28) {
         return -1;
     }
-    uint8_t sa[16];
+    uint8_t sa[28];
     finte_memset(sa, 0, sizeof(sa));
     if (proc_copy_in(p, sa, uva, (size_t)len) != 0) {
         return -1;
     }
-    if (sa[0] != 2 || sa[1] != 0) { /* AF_INET */
+    finte_memset(out, 0, sizeof(*out));
+    out->family = (uint8_t)(sa[0] | (sa[1] << 8));
+    out->port = (uint16_t)(((uint16_t)sa[2] << 8) | sa[3]);
+    if (out->family == 2) { /* AF_INET */
+        out->addr.v4 = ((uint32_t)sa[4] << 24) | ((uint32_t)sa[5] << 16) |
+                       ((uint32_t)sa[6] << 8) | sa[7];
+        return 0;
+    }
+    if (out->family == 10) { /* AF_INET6 */
+        if (len < 28) {
+            return -1;
+        }
+        finte_memcpy(out->addr.v6, sa + 8, FNET_IP6_LEN);
+        out->scope = (uint32_t)sa[24] | ((uint32_t)sa[25] << 8) |
+                     ((uint32_t)sa[26] << 16) | ((uint32_t)sa[27] << 24);
+        return 0;
+    }
+    return -1;
+}
+
+static uint32_t proc_sockaddr_bytes(const fnet_peer_t *peer, uint8_t *sa)
+{
+    if (!peer || !sa) {
+        return 0;
+    }
+    finte_memset(sa, 0, 28);
+    if (peer->family == 10) {
+        sa[0] = 10;
+        sa[1] = 0;
+        sa[2] = (uint8_t)(peer->port >> 8);
+        sa[3] = (uint8_t)peer->port;
+        finte_memcpy(sa + 8, peer->addr.v6, FNET_IP6_LEN);
+        sa[24] = (uint8_t)peer->scope;
+        sa[25] = (uint8_t)(peer->scope >> 8);
+        sa[26] = (uint8_t)(peer->scope >> 16);
+        sa[27] = (uint8_t)(peer->scope >> 24);
+        return 28;
+    }
+    sa[0] = 2;
+    sa[1] = 0;
+    sa[2] = (uint8_t)(peer->port >> 8);
+    sa[3] = (uint8_t)peer->port;
+    sa[4] = (uint8_t)(peer->addr.v4 >> 24);
+    sa[5] = (uint8_t)(peer->addr.v4 >> 16);
+    sa[6] = (uint8_t)(peer->addr.v4 >> 8);
+    sa[7] = (uint8_t)peer->addr.v4;
+    return 16;
+}
+
+static int proc_write_sockaddr(fproc_t *p, uint64_t uva, uint64_t alen_uva,
+                               const fnet_peer_t *peer)
+{
+    if (!p || !peer) {
         return -1;
     }
-    *port = (uint16_t)(((uint16_t)sa[2] << 8) | sa[3]);
-    *ip = ((uint32_t)sa[4] << 24) | ((uint32_t)sa[5] << 16) |
-          ((uint32_t)sa[6] << 8) | sa[7];
+    uint8_t sa[28];
+    uint32_t alen = proc_sockaddr_bytes(peer, sa);
+    if (!alen) {
+        return -1;
+    }
+    if (uva && proc_copy_out(p, uva, sa, alen) != 0) {
+        return -1;
+    }
+    if (alen_uva && proc_copy_out(p, alen_uva, &alen, sizeof(alen)) != 0) {
+        return -1;
+    }
     return 0;
 }
 
 int finte_proc_socket(fproc_t *p, int domain, int type, int protocol)
 {
-    if (!p || domain != 2 || protocol != 0) {
+    if (!p || (domain != 2 && domain != 10) || protocol != 0) {
         return FINTE_ERR_INVAL;
     }
     int base = type & 0xF;
@@ -1882,9 +1945,11 @@ int finte_proc_socket(fproc_t *p, int domain, int type, int protocol)
     }
     o->flags = 2; /* read/write */
     o->sock_type = (uint8_t)base;
+    o->sock_family = domain == 10 ? 6 : 4;
     o->sock_nonblock = (type & 0x800) ? 1 : 0;
     if (base == 2) {
-        int s = finte_net_udp_open();
+        int s = o->sock_family == 6 ? finte_net_udp_open6()
+                                    : finte_net_udp_open();
         if (s <= 0) {
             ofd_unref(o);
             return s < 0 ? s : FINTE_ERR_LIMIT;
@@ -1912,21 +1977,29 @@ int finte_proc_socket_connect(fproc_t *p, int fd, uint64_t addr_uva,
     if (!e || e->ofd->kind != FPROC_FD_SOCKET) {
         return FINTE_ERR_INVAL;
     }
-    uint32_t ip = 0;
-    uint16_t port = 0;
-    if (proc_sockaddr_in(p, addr_uva, addrlen, &ip, &port) != 0 ||
-        ip == 0 || port == 0) {
+    fnet_peer_t peer;
+    if (proc_sockaddr(p, addr_uva, addrlen, &peer) != 0 ||
+        peer.port == 0 ||
+        (peer.family == 2 && peer.addr.v4 == 0) ||
+        (peer.family == 10 && fnet_ip6_is_unspecified(peer.addr.v6)) ||
+        (peer.family != 2 && peer.family != 10) ||
+        (int)(peer.family == 10 ? 6 : 4) != e->ofd->sock_family) {
         return FINTE_ERR_INVAL;
     }
     if (e->ofd->sock_type == 2) {
         if (e->ofd->sock <= 0) {
-            int s = finte_net_udp_open();
+            int s = e->ofd->sock_family == 6 ? finte_net_udp_open6()
+                                            : finte_net_udp_open();
             if (s <= 0) {
                 return s < 0 ? s : FINTE_ERR_LIMIT;
             }
             e->ofd->sock = s;
         }
-        return finte_net_udp_connect(e->ofd->sock, ip, port);
+        if (e->ofd->sock_family == 6) {
+            return finte_net_udp_connect6(e->ofd->sock, peer.addr.v6,
+                                           peer.port);
+        }
+        return finte_net_udp_connect(e->ofd->sock, peer.addr.v4, peer.port);
     }
     if (e->ofd->sock_type != 1) {
         return FINTE_ERR_INVAL;
@@ -1935,7 +2008,9 @@ int finte_proc_socket_connect(fproc_t *p, int fd, uint64_t addr_uva,
         finte_net_tcp_close(e->ofd->sock);
         e->ofd->sock = 0;
     }
-    int s = finte_net_tcp_connect(ip, port, 5000);
+    int s = e->ofd->sock_family == 6
+                ? finte_net_tcp_connect6(peer.addr.v6, peer.port, 5000)
+                : finte_net_tcp_connect(peer.addr.v4, peer.port, 5000);
     if (s <= 0) {
         return FINTE_ERR_IO;
     }
@@ -1951,28 +2026,33 @@ int finte_proc_socket_bind(fproc_t *p, int fd, uint64_t addr_uva,
     if (!e || e->ofd->kind != FPROC_FD_SOCKET) {
         return FINTE_ERR_INVAL;
     }
-    uint32_t ip = 0;
-    uint16_t port = 0;
-    if (proc_sockaddr_in(p, addr_uva, addrlen, &ip, &port) != 0) {
+    fnet_peer_t peer;
+    if (proc_sockaddr(p, addr_uva, addrlen, &peer) != 0 ||
+        (peer.family != 2 && peer.family != 10) ||
+        (int)(peer.family == 10 ? 6 : 4) != e->ofd->sock_family) {
         return FINTE_ERR_INVAL;
     }
     if (e->ofd->sock_type == 2) {
         if (e->ofd->sock <= 0) {
             return FINTE_ERR_INVAL;
         }
-        return finte_net_udp_bind(e->ofd->sock, port);
+        return finte_net_udp_bind(e->ofd->sock, peer.port);
     }
     if (e->ofd->sock_type != 1) {
         return FINTE_ERR_INVAL;
     }
     if (e->ofd->sock <= 0) {
-        int s = finte_net_tcp_open();
+        int s = e->ofd->sock_family == 6 ? finte_net_tcp_open6()
+                                        : finte_net_tcp_open();
         if (s <= 0) {
             return s < 0 ? s : FINTE_ERR_LIMIT;
         }
         e->ofd->sock = s;
     }
-    return finte_net_tcp_bind(e->ofd->sock, ip, port);
+    if (e->ofd->sock_family == 6) {
+        return finte_net_tcp_bind6(e->ofd->sock, peer.addr.v6, peer.port);
+    }
+    return finte_net_tcp_bind(e->ofd->sock, peer.addr.v4, peer.port);
 }
 
 int finte_proc_socket_listen(fproc_t *p, int fd, int backlog)
@@ -1983,7 +2063,8 @@ int finte_proc_socket_listen(fproc_t *p, int fd, int backlog)
         return FINTE_ERR_INVAL;
     }
     if (e->ofd->sock <= 0) {
-        int s = finte_net_tcp_open();
+        int s = e->ofd->sock_family == 6 ? finte_net_tcp_open6()
+                                        : finte_net_tcp_open();
         if (s <= 0) {
             return s < 0 ? s : FINTE_ERR_LIMIT;
         }
@@ -2004,30 +2085,16 @@ int finte_proc_socket_accept(fproc_t *p, int fd, uint64_t addr_uva,
     if (addr_uva && !addrlen_uva) {
         return FINTE_ERR_INVAL;
     }
-    uint32_t ip = 0;
-    uint16_t port = 0;
-    int s = finte_net_tcp_accept(e->ofd->sock, &ip, &port,
+    fnet_peer_t peer;
+    int s = finte_net_tcp_accept(e->ofd->sock, &peer,
                                  e->ofd->sock_nonblock ? 0 : 5000);
     if (s <= 0) {
         return s < 0 ? s : FINTE_ERR_LIMIT;
     }
-    if (addr_uva) {
-        uint8_t sa[16];
-        finte_memset(sa, 0, sizeof(sa));
-        sa[0] = 2; /* AF_INET */
-        sa[1] = 0;
-        sa[2] = (uint8_t)(port >> 8);
-        sa[3] = (uint8_t)port;
-        sa[4] = (uint8_t)(ip >> 24);
-        sa[5] = (uint8_t)(ip >> 16);
-        sa[6] = (uint8_t)(ip >> 8);
-        sa[7] = (uint8_t)ip;
-        uint32_t alen = sizeof(sa);
-        if (proc_copy_out(p, addr_uva, sa, sizeof(sa)) != 0 ||
-            proc_copy_out(p, addrlen_uva, &alen, sizeof(alen)) != 0) {
-            finte_net_tcp_close(s);
-            return FINTE_ERR_INVAL;
-        }
+    if (addr_uva &&
+        proc_write_sockaddr(p, addr_uva, addrlen_uva, &peer) != 0) {
+        finte_net_tcp_close(s);
+        return FINTE_ERR_INVAL;
     }
     ffile_desc_t *o = ofd_alloc(FPROC_FD_SOCKET);
     if (!o) {
@@ -2037,6 +2104,7 @@ int finte_proc_socket_accept(fproc_t *p, int fd, uint64_t addr_uva,
     o->flags = 2;
     o->sock_type = 1;
     o->sock = s;
+    o->sock_family = e->ofd->sock_family;
     o->sock_nonblock = (flags & 0x800) ? 1 : 0;
     int nfd = fd_alloc(p, 3);
     if (nfd < 0) {
@@ -2065,13 +2133,22 @@ int finte_proc_socket_sendto(fproc_t *p, int fd, uint64_t buf_uva,
     if (len && proc_copy_in(p, tmp, buf_uva, (size_t)len) != 0) {
         return FINTE_ERR_INVAL;
     }
-    uint32_t ip = 0;
-    uint16_t port = 0;
-    if (addr_uva &&
-        proc_sockaddr_in(p, addr_uva, addrlen, &ip, &port) != 0) {
-        return FINTE_ERR_INVAL;
+    fnet_peer_t peer;
+    finte_memset(&peer, 0, sizeof(peer));
+    if (addr_uva) {
+        if (proc_sockaddr(p, addr_uva, addrlen, &peer) != 0 ||
+            (peer.family != 2 && peer.family != 10) ||
+            (int)(peer.family == 10 ? 6 : 4) != e->ofd->sock_family) {
+            return FINTE_ERR_INVAL;
+        }
     }
-    return finte_net_udp_send(e->ofd->sock, ip, port, tmp, (size_t)len);
+    if (e->ofd->sock_family == 6) {
+        return finte_net_udp_send6(e->ofd->sock,
+                                   addr_uva ? peer.addr.v6 : NULL,
+                                   peer.port, tmp, (size_t)len);
+    }
+    return finte_net_udp_send(e->ofd->sock, peer.addr.v4, peer.port, tmp,
+                              (size_t)len);
 }
 
 int finte_proc_socket_recvfrom(fproc_t *p, int fd, uint64_t buf_uva,
@@ -2088,46 +2165,18 @@ int finte_proc_socket_recvfrom(fproc_t *p, int fd, uint64_t buf_uva,
     if (cap > sizeof(tmp)) {
         cap = sizeof(tmp);
     }
-    uint32_t ip = 0;
-    uint16_t port = 0;
+    fnet_peer_t src;
     uint32_t timeout = e->ofd->sock_nonblock ? 0 : 5000;
-    int n = finte_net_udp_recv(e->ofd->sock, tmp, cap, &ip, &port, timeout);
+    int n = finte_net_udp_recv(e->ofd->sock, tmp, cap, &src, timeout);
     if (n < 0) {
         return n;
     }
     if (n && proc_copy_out(p, buf_uva, tmp, (size_t)n) != 0) {
         return FINTE_ERR_INVAL;
     }
-    if (addr_uva) {
-        uint8_t sa[16];
-        finte_memset(sa, 0, sizeof(sa));
-        sa[0] = 2;
-        sa[2] = (uint8_t)(port >> 8);
-        sa[3] = (uint8_t)port;
-        sa[4] = (uint8_t)(ip >> 24);
-        sa[5] = (uint8_t)(ip >> 16);
-        sa[6] = (uint8_t)(ip >> 8);
-        sa[7] = (uint8_t)ip;
-        uint32_t alen = 16;
-        if (addrlen_uva) {
-            uint32_t have = 0;
-            if (proc_copy_in(p, &have, addrlen_uva, sizeof(have)) != 0) {
-                return FINTE_ERR_INVAL;
-            }
-            if (have < alen) {
-                alen = have;
-            }
-        }
-        if (alen && proc_copy_out(p, addr_uva, sa, alen) != 0) {
-            return FINTE_ERR_INVAL;
-        }
-        if (addrlen_uva) {
-            uint32_t actual = 16;
-            if (proc_copy_out(p, addrlen_uva, &actual,
-                              sizeof(actual)) != 0) {
-                return FINTE_ERR_INVAL;
-            }
-        }
+    if (addr_uva &&
+        proc_write_sockaddr(p, addr_uva, addrlen_uva, &src) != 0) {
+        return FINTE_ERR_INVAL;
     }
     return n;
 }
@@ -2180,11 +2229,9 @@ int finte_proc_socket_recvmsg(fproc_t *p, int fd, uint64_t msg_uva,
     if (total > sizeof(tmp)) {
         total = sizeof(tmp);
     }
-    uint32_t ip = 0;
-    uint16_t port = 0;
+    fnet_peer_t src;
     uint32_t timeout = e->ofd->sock_nonblock ? 0 : 5000;
-    int n = finte_net_udp_recv(e->ofd->sock, tmp, total, &ip, &port,
-                               timeout);
+    int n = finte_net_udp_recv(e->ofd->sock, tmp, total, &src, timeout);
     if (n < 0) {
         return n;
     }
@@ -2202,18 +2249,11 @@ int finte_proc_socket_recvmsg(fproc_t *p, int fd, uint64_t msg_uva,
         copied += chunk;
     }
     uint32_t alen = 0;
-    if (mh.msg_name && mh.msg_namelen >= 8) {
-        uint8_t sa[16];
-        finte_memset(sa, 0, sizeof(sa));
-        sa[0] = 2;
-        sa[2] = (uint8_t)(port >> 8);
-        sa[3] = (uint8_t)port;
-        sa[4] = (uint8_t)(ip >> 24);
-        sa[5] = (uint8_t)(ip >> 16);
-        sa[6] = (uint8_t)(ip >> 8);
-        sa[7] = (uint8_t)ip;
-        alen = mh.msg_namelen < 16 ? mh.msg_namelen : 16;
-        if (proc_copy_out(p, mh.msg_name, sa, alen) != 0) {
+    if (mh.msg_name) {
+        uint8_t sa[28];
+        uint32_t nlen = proc_sockaddr_bytes(&src, sa);
+        alen = mh.msg_namelen < nlen ? mh.msg_namelen : nlen;
+        if (alen && proc_copy_out(p, mh.msg_name, sa, alen) != 0) {
             return FINTE_ERR_INVAL;
         }
     }

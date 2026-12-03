@@ -409,7 +409,7 @@ static int64_t lx_net_err(int rc)
 
 static int64_t lx_socket(fproc_t *p, const uint64_t args[6])
 {
-    if (args[0] != 2) { /* AF_INET */
+    if (args[0] != 2 && args[0] != 10) { /* AF_INET / AF_INET6 */
         return lx_err(LX_EAFNOSUPPORT);
     }
     int base = (int)args[1] & 0xF;

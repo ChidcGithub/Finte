@@ -80,13 +80,15 @@ The shell runs it with `linux <file>`:
   The queue is process-local: shared futexes across address spaces are not
   implemented. `FUTEX_WAIT_BITSET` timeouts are interpreted against the
   monotonic clock, and the bitset value is currently ignored.
-- **Sockets**: AF_INET `SOCK_STREAM` supports `connect`,
+- **Sockets**: AF_INET and AF_INET6 `SOCK_STREAM` support `connect`,
   `bind`/`listen`/`accept`/`accept4`, and `read`/`write` data exchange;
   `SOCK_DGRAM` supports `sendto`/`recvfrom`/`recvmsg`. Connections to the
-  guest's own IPv4 address or `127.0.0.1` are delivered directly through the
-  local TCP/IP handlers instead of the NIC. Accept reports the peer
-  `sockaddr_in`. The TCP table holds four sockets and has a single-segment
-  send path, no SACK/window scaling, and no IPv6 or `select`.
+  guest's own IPv4 address, `127.0.0.1`, its derived IPv6 link-local address
+  or `::1` are delivered directly through the local TCP/IP handlers instead
+  of the NIC. IPv6 uses NDP neighbor solicitation/advertisement and reports
+  the peer `sockaddr_in6`. The TCP table holds four sockets and has a
+  single-segment send path, no SACK/window scaling, no IPv6 router
+  discovery/SLAAC and no `select`.
 - **Exit**: a thread decrements the process thread count, clears
   `clear_child_tid` and releases one address-space reference. The last
   thread clears the process space.
@@ -109,6 +111,8 @@ library loader. `dyn_exec.elf` is linked `-no-pie` at `0x400000`, needs
 `/opt/finte/lib`, and forks/waits to cover low-address COW. `musl_tcp.elf`
 binds `127.0.0.1`, listens, accepts one loopback connection with `accept4`
 and a second with `accept`, and exchanges request/reply data on both.
+`musl_ipv6.elf` resolves `localhost` to `::1` and runs TCP and UDP exchanges
+over IPv6 loopback, checking the peer `sockaddr_in6`.
 `musl_futex.elf` checks value mismatch, timeout, an empty wake, and two
 waiters woken one at a time without changing the futex word. The permission
 fixture drops to uid 1000 and checks a root-owned write, a user-owned write
@@ -120,7 +124,8 @@ baseline `-march=x86-64 -mno-avx` toolchain. Expected evidence:
 `shared=42`, `perm ... root_denied=1 user_write=1 user_mtime=...`,
 `stack=... pie=1` twice with distinct addresses, `pthread value=42 ret=42`,
 `tcp accept4 peer=127.0.0.1:...`, `tcp server: OK`,
-`futex waiters=2 value=0`, and the expected `linux: OK` lines.
+`ipv6 getaddrinfo=::1`, `ipv6 loopback: OK`, `futex waiters=2 value=0`, and
+the expected `linux: OK` lines.
 
 ## Enabling the persona
 
@@ -255,9 +260,10 @@ The core's `fret_t` status/value split is preserved underneath; the persona flat
   requested count.
 - **Limited writable files.** Initrd files are read-only; mounted disk files
   can be opened with `O_CREAT`/`O_TRUNC`/write flags. There is no Linux
-  `mkdir`, `unlink` or `rename` syscall. UDP and TCP client/server sockets
-  and a minimal `poll`/`ppoll` are supported; IPv6, `select`, external
-  listener testing and most `ioctl` requests still return `ENOSYS`.
+  `mkdir`, `unlink` or `rename` syscall. IPv4 and IPv6 link-local UDP/TCP
+  client/server sockets and a minimal `poll`/`ppoll` are supported; IPv6
+  router discovery/SLAAC, `select`, external listener testing and most
+  `ioctl` requests still return `ENOSYS`.
 - **Limited multi-user security.** Mode/uid/gid/mtime, read/write checks,
   setuid/setgid execution, `chown`/`chmod` on lfc1/ext4, and a named
   login/session model exist. ACLs, user namespaces and a PAM-style
@@ -282,9 +288,9 @@ isolation:
 - `arch_prctl(ARCH_SET_GS)` is rejected because the kernel owns GS.
 - The old capability persona still ends every path in `finte_cap_check`.
 
-The remaining gaps are IPv6, external-listener coverage, signals above 31,
-sender-specific siginfo fields, `sigqueue`, shared/priority futexes and
-`FUTEX_REQUEUE`.
+The remaining gaps are IPv6 router discovery/SLAAC, external-listener
+coverage, signals above 31, sender-specific siginfo fields, `sigqueue`,
+shared/priority futexes and `FUTEX_REQUEUE`.
 
 ## Adding a syscall
 

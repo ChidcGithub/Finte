@@ -351,10 +351,6 @@ $(BUILD)/musl_stack.elf: $(LINUX_FIXTURES)/musl_stack.elf
 	@mkdir -p $(BUILD)
 	cp $< $@
 
-$(BUILD)/musl_net.elf: $(LINUX_FIXTURES)/musl_net.elf
-	@mkdir -p $(BUILD)
-	cp $< $@
-
 $(BUILD)/musl_suid_driver.elf: $(LINUX_FIXTURES)/musl_suid_driver.elf
 	@mkdir -p $(BUILD)
 	cp $< $@
@@ -374,7 +370,9 @@ $(BUILD)/linux-root.img: $(LINUX_FIXTURES)/dyn_hello.elf \
                          $(LINUX_FIXTURES)/musl_perm.elf \
                          $(LINUX_FIXTURES)/musl_fork.elf \
                          $(LINUX_FIXTURES)/musl_siginfo.elf \
+                         $(LINUX_FIXTURES)/musl_net.elf \
                          $(LINUX_FIXTURES)/musl_tcp.elf \
+                         $(LINUX_FIXTURES)/musl_ipv6.elf \
                          $(LINUX_FIXTURES)/musl_futex.elf \
                          $(LINUX_FIXTURES)/musl_suid.elf \
                          $(LINUX_FIXTURES)/.lfc1-meta.json \
@@ -384,7 +382,8 @@ $(BUILD)/linux-root.img: $(LINUX_FIXTURES)/dyn_hello.elf \
 	  $(BUILD)/linux-root-src/opt/finte/lib
 	printf 'nameserver 10.0.2.3\n' \
 	  > $(BUILD)/linux-root-src/etc/resolv.conf
-	printf '127.0.0.1 localhost\n' > $(BUILD)/linux-root-src/etc/hosts
+	printf '127.0.0.1 localhost\n::1 localhost ip6-localhost\n' \
+	  > $(BUILD)/linux-root-src/etc/hosts
 	printf '/opt/finte/lib:/lib\n' \
 	  > $(BUILD)/linux-root-src/etc/ld-musl-x86_64.path
 	cp $(LINUX_FIXTURES)/dyn_hello.elf $(BUILD)/linux-root-src/dyn_hello
@@ -401,7 +400,9 @@ $(BUILD)/linux-root.img: $(LINUX_FIXTURES)/dyn_hello.elf \
 	cp $(LINUX_FIXTURES)/musl_perm.elf $(BUILD)/linux-root-src/
 	cp $(LINUX_FIXTURES)/musl_fork.elf $(BUILD)/linux-root-src/
 	cp $(LINUX_FIXTURES)/musl_siginfo.elf $(BUILD)/linux-root-src/
+	cp $(LINUX_FIXTURES)/musl_net.elf $(BUILD)/linux-root-src/
 	cp $(LINUX_FIXTURES)/musl_tcp.elf $(BUILD)/linux-root-src/
+	cp $(LINUX_FIXTURES)/musl_ipv6.elf $(BUILD)/linux-root-src/
 	cp $(LINUX_FIXTURES)/musl_futex.elf $(BUILD)/linux-root-src/
 	cp $(LINUX_FIXTURES)/musl_suid.elf \
 	  $(BUILD)/linux-root-src/suid-root.elf
@@ -424,6 +425,8 @@ linux-fixtures:
 	  $(LINUX_FIXTURES)/musl_net.elf tools/musl_net.c
 	$(MUSL_CC) $(MUSL_ARCH_FLAGS) -static-pie -Os -s -o \
 	  $(LINUX_FIXTURES)/musl_tcp.elf tools/musl_tcp_server.c
+	$(MUSL_CC) $(MUSL_ARCH_FLAGS) -static-pie -Os -s -o \
+	  $(LINUX_FIXTURES)/musl_ipv6.elf tools/musl_ipv6.c
 	$(MUSL_CC) $(MUSL_ARCH_FLAGS) -static-pie -Os -s -pthread -o \
 	  $(LINUX_FIXTURES)/musl_futex.elf tools/musl_futex_wait.c
 	$(MUSL_CC) $(MUSL_ARCH_FLAGS) -static-pie -Os -s -o \
@@ -451,15 +454,14 @@ linux-fixtures:
 
 $(BUILD)/initrd-linux.bin: $(wildcard src/ramdisk/*) $(BUILD)/musl_hello.elf \
                            $(BUILD)/musl_pthread.elf $(BUILD)/musl_exec.elf \
-                           $(BUILD)/musl_stack.elf $(BUILD)/musl_net.elf \
+                           $(BUILD)/musl_stack.elf \
                            $(BUILD)/musl_suid_driver.elf tools/mkinitrd.py
 	$(PYTHON) tools/mkinitrd.py --dir src/ramdisk --out $@ \
 	  --extra musl_hello.elf=$(BUILD)/musl_hello.elf \
 	  --extra musl_pthread.elf=$(BUILD)/musl_pthread.elf \
 	  --extra musl_exec.elf=$(BUILD)/musl_exec.elf \
 	  --extra musl_suid_driver.elf=$(BUILD)/musl_suid_driver.elf \
-	  --extra musl_stack.elf=$(BUILD)/musl_stack.elf \
-	  --extra musl_net.elf=$(BUILD)/musl_net.elf
+	  --extra musl_stack.elf=$(BUILD)/musl_stack.elf
 
 $(BUILD)/finte-linux.img: $(BUILD)/boot.bin $(BUILD)/stage2.bin \
                           $(BUILD)/kernel64.bin $(BUILD)/initrd-linux.bin \

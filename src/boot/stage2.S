@@ -1,8 +1,8 @@
 /* Finte stage 2: CHS disk loader + protected/long mode transition.
  *
  * Loaded at 0x8000 by the MBR. Reads the image header at LBA 33, loads the
- * flat kernel to 0x10000 and the ramdisk to 0x60000 via BIOS CHS reads, copies
- * the kernel to 2 MiB, identity maps 1 GiB, and enters long mode.
+ * flat kernel to 0x10000 and the ramdisk to 0x70000 via BIOS CHS reads, copies
+ * the kernel to 64 MiB, identity maps 1 GiB, and enters long mode.
  */
 .code16
 .intel_syntax noprefix
@@ -27,7 +27,7 @@
 .equ BOOT_FLAG_MEMMAP, 1
 .equ BOOT_FLAG_MODULES, 16
 .equ KERNEL_LOAD, 0x10000
-.equ RAMDISK_LOAD, 0x60000
+.equ RAMDISK_LOAD, 0x70000
 .equ KERNEL_DEST, 0x4000000
 
 .section .text
@@ -91,10 +91,10 @@ _start:
     mov eax, [HEADER_ADDR + 0x18]       /* kernel_size */
     test eax, eax
     jz header_error
-    cmp eax, 0x50000
+    cmp eax, 0x60000
     ja header_error
     mov eax, [HEADER_ADDR + 0x1C]       /* ramdisk_size */
-    cmp eax, 0x3F000
+    cmp eax, 0x30000
     ja header_error
 
     /* Kernel to 0x10000. */
@@ -107,7 +107,7 @@ _start:
     mov al, 'K'
     call serial_putc
 
-    /* Ramdisk to 0x60000, if present. */
+    /* Ramdisk to 0x70000, if present. */
     mov ax, [HEADER_ADDR + 0x14]
     test ax, ax
     jz no_ramdisk
@@ -392,7 +392,7 @@ pm_entry:
     serput 'C'
 
     /* Clear PML4, PDPT and PD at 0x2000..0x4FFF. The ramdisk starts at
-     * 0x60000, so keep the tables below the boot-info area at 0x5000. */
+     * 0x70000, so keep the tables below the boot-info area at 0x5000. */
     mov edi, 0x2000
     xor eax, eax
     mov ecx, 3072

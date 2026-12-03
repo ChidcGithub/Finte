@@ -42,6 +42,8 @@ trap 'kill "$UDP_SERVER" 2>/dev/null || true' EXIT
     sleep 12
     echo 'linux musl_tcp.elf'
     sleep 6
+    echo 'linux musl_ipv6.elf'
+    sleep 4
     echo 'linux musl_futex.elf'
     sleep 4
     echo 'shutdown'
@@ -74,6 +76,9 @@ if grep -q "file=31 size=103 read0=H map0=H argc=1 arg0=musl_hello.elf" "$LOG" &
    grep -q "tcp accept4 peer=127.0.0.1:" "$LOG" &&
    grep -q "tcp exchanges=2" "$LOG" &&
    grep -q "tcp server: OK" "$LOG" &&
+   grep -q "ipv6 getaddrinfo=::1" "$LOG" &&
+   grep -q "ipv6 tcp=ping6/pong6 udp=udp6/reply6" "$LOG" &&
+   grep -q "ipv6 loopback: OK" "$LOG" &&
    grep -q "futex empty=0 mismatch=-1 timeout=-1 waiters=2 value=0" "$LOG" &&
    grep -q "futex wait/wake: OK" "$LOG" &&
    grep -q "data=b'finte-udp'" "$UDP_LOG" &&
