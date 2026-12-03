@@ -397,8 +397,10 @@ helpers in `src/core/process.c`.
   table into a new process; the child resumes after the syscall with
   `RAX=0`. `wait4` reaps children through the process tree. Signal actions
   from `rt_sigaction` are delivered on syscall/timer return through a
-  Linux-specific signal frame; `kill`/`tkill`/`tgkill` set pending signals,
-  and `rt_sigreturn` restores the interrupted register frame.
+  Linux-specific signal frame; `SA_SIGINFO` adds siginfo/ucontext pointers,
+  `SA_ONSTACK` switches to the configured `sigaltstack`, and `sa_mask` bits
+  are saved and restored with the caller's mask. `kill`/`tkill`/`tgkill` set
+  pending signals, and `rt_sigreturn` restores the register frame.
 - Each Linux process tracks real, effective and saved uid/gid. `setuid` and
   `setgid` follow the root/real/saved rules, and `execve` applies 04000/02000
   file bits from the target's owner. `openat` checks the target's

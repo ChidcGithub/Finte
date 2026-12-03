@@ -2770,6 +2770,9 @@ uint64_t finte_proc_linux_fork(fproc_t *parent, const uint64_t *parent_frame)
     child->clear_child_tid = parent->clear_child_tid;
     child->robust_list = parent->robust_list;
     child->sig_blocked = parent->sig_blocked;
+    child->altstack_sp = parent->altstack_sp;
+    child->altstack_size = parent->altstack_size;
+    child->altstack_flags = parent->altstack_flags;
     child->fork_child = 1;
     finte_format(child->name, sizeof(child->name), "%s-fork", parent->name);
 
@@ -2910,14 +2913,11 @@ void finte_process_signal_check(fproc_t *p, void *frame)
             break;
         }
         finte_flow_stop(p->flow);
-    }    const fproc_arch_ops_t *ops = fproc_arch();
-    int (*setup)(faddr_space_t *, void *, uint64_t, uint64_t, uint32_t) =
-        ops->signal_setup;
-    if (p->flow && p->flow->persona == FINTE_PERSONA_LINUX &&
-        ops->signal_setup_linux) {
-        setup = ops->signal_setup_linux;
     }
-    if (!ops->frame_size || !setup) {
+    const fproc_arch_ops_t *ops = fproc_arch();
+    int linux = p->flow && p->flow->persona == FINTE_PERSONA_LINUX &&
+                ops->signal_setup_linux;
+    if (!ops->frame_size || (!ops->signal_setup && !linux)) {
         return;
     }
     for (uint32_t sig = 1; sig < FPROC_MAX_SIGNALS; sig++) {
@@ -2934,8 +2934,25 @@ void finte_process_signal_check(fproc_t *p, void *frame)
         if (p->sigs[sig].handler) {
             p->sigs[sig].pending = 0;
             finte_memcpy(p->sig_frame, frame, ops->frame_size());
-            if (setup(p->space, frame, p->sigs[sig].handler,
-                      p->sigs[sig].restorer, sig) == 0) {
+            int rc;
+            if (linux) {
+                rc = ops->signal_setup_linux(
+                    p, frame, p->sigs[sig].handler,
+                    p->sigs[sig].restorer, sig, p->sigs[sig].flags,
+                    p->sigs[sig].mask);
+            } else {
+                uint64_t saved = p->sig_blocked;
+                p->sig_saved_mask = saved;
+                p->sig_blocked |= 1u << sig;
+                p->sig_blocked |= (uint32_t)p->sigs[sig].mask;
+                rc = ops->signal_setup(p->space, frame,
+                                       p->sigs[sig].handler,
+                                       p->sigs[sig].restorer, sig);
+                if (rc != 0) {
+                    p->sig_blocked = (uint32_t)saved;
+                }
+            }
+            if (rc == 0) {
                 return;
             }
             p->sigs[sig].pending = 1;
@@ -3805,6 +3822,8 @@ static int sys_signal(fproc_t *p, uint64_t sig, uint64_t handler,
     }
     p->sigs[sig].handler = handler;
     p->sigs[sig].restorer = restorer;
+    p->sigs[sig].flags = 0;
+    p->sigs[sig].mask = 0;
     p->sigs[sig].pending = 0;
     return 0;
 }
@@ -3995,6 +4014,8 @@ uint64_t finte_proc_syscall(fproc_t *p, uint64_t nr, uint64_t a0,
             return (uint64_t)-1;
         }
         p->sig_ret = ops->signal_restore(frame, p->sig_frame);
+        p->sig_blocked = (uint32_t)p->sig_saved_mask;
+        p->altstack_active = 0;
         return p->sig_ret;
     }
     if (nr == FPROC_SYS_GETPID) {

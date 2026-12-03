@@ -797,6 +797,16 @@ typedef struct lx_ksigaction {
     uint64_t mask;
 } lx_ksigaction_t;
 
+static uint32_t lx_mask_in(uint64_t lx)
+{
+    return (uint32_t)(lx << 1);
+}
+
+static uint64_t lx_mask_out(uint32_t kernel)
+{
+    return (uint64_t)(kernel >> 1);
+}
+
 static int64_t lx_sigaction(fflow_t *f, fproc_t *p, const uint64_t args[6])
 {
     uint32_t sig = (uint32_t)args[0];
@@ -806,9 +816,9 @@ static int64_t lx_sigaction(fflow_t *f, fproc_t *p, const uint64_t args[6])
     lx_ksigaction_t old;
     if (args[2]) {
         old.handler = p->sigs[sig].handler;
-        old.flags = 0;
+        old.flags = p->sigs[sig].flags;
         old.restorer = p->sigs[sig].restorer;
-        old.mask = 0;
+        old.mask = lx_mask_out((uint32_t)p->sigs[sig].mask);
         if (lx_copy_out(f, args[2], &old, sizeof(old)) != 0) {
             return lx_err(LX_EFAULT);
         }
@@ -823,6 +833,8 @@ static int64_t lx_sigaction(fflow_t *f, fproc_t *p, const uint64_t args[6])
         }
         p->sigs[sig].handler = act.handler;
         p->sigs[sig].restorer = act.restorer;
+        p->sigs[sig].flags = (uint32_t)act.flags;
+        p->sigs[sig].mask = lx_mask_in(act.mask);
         p->sigs[sig].pending = 0;
     }
     return 0;
@@ -838,11 +850,11 @@ static int64_t lx_sigprocmask(fflow_t *f, fproc_t *p,
     if (args[1] && lx_copy_in(f, &mask, args[1], sizeof(mask)) != 0) {
         return lx_err(LX_EFAULT);
     }
-    uint64_t old = p->sig_blocked;
+    uint64_t old = lx_mask_out(p->sig_blocked);
     if (args[2] && lx_copy_out(f, args[2], &old, sizeof(old)) != 0) {
         return lx_err(LX_EFAULT);
     }
-    uint32_t bits = (uint32_t)mask;
+    uint32_t bits = lx_mask_in(mask);
     uint32_t how = (uint32_t)args[0];
     if (how == 0) { /* SIG_BLOCK */
         p->sig_blocked |= bits;
@@ -853,6 +865,62 @@ static int64_t lx_sigprocmask(fflow_t *f, fproc_t *p,
     } else if (args[1]) {
         return lx_err(LX_EINVAL);
     }
+    return 0;
+}
+
+typedef struct lx_stack {
+    uint64_t sp;
+    int32_t flags;
+    uint32_t pad;
+    uint64_t size;
+} lx_stack_t;
+
+#define LX_SS_ONSTACK   1
+#define LX_SS_DISABLE   2
+#define LX_MINSIGSTKSZ  2048u
+
+static int64_t lx_sigaltstack(fflow_t *f, fproc_t *p,
+                              const uint64_t args[6])
+{
+    if (!p) {
+        return lx_err(LX_EINVAL);
+    }
+    lx_stack_t old;
+    old.sp = p->altstack_sp;
+    old.flags = (int32_t)p->altstack_flags;
+    if (p->altstack_active) {
+        old.flags |= LX_SS_ONSTACK;
+    }
+    old.pad = 0;
+    old.size = p->altstack_size;
+    if (args[1] && lx_copy_out(f, args[1], &old, sizeof(old)) != 0) {
+        return lx_err(LX_EFAULT);
+    }
+    if (!args[0]) {
+        return 0;
+    }
+    lx_stack_t ss;
+    if (lx_copy_in(f, &ss, args[0], sizeof(ss)) != 0) {
+        return lx_err(LX_EFAULT);
+    }
+    if (p->altstack_active) {
+        return lx_err(LX_EINVAL);
+    }
+    if (ss.flags & LX_SS_DISABLE) {
+        p->altstack_sp = 0;
+        p->altstack_size = 0;
+        p->altstack_flags = LX_SS_DISABLE;
+        return 0;
+    }
+    if ((ss.flags & ~0x80000000) != 0 || ss.sp == 0 ||
+        ss.sp < FPROC_USER_BASE || ss.sp >= FPROC_USER_LIMIT ||
+        ss.size < LX_MINSIGSTKSZ ||
+        ss.size > FPROC_USER_LIMIT - ss.sp) {
+        return lx_err(LX_EINVAL);
+    }
+    p->altstack_sp = ss.sp;
+    p->altstack_size = ss.size;
+    p->altstack_flags = (uint32_t)ss.flags;
     return 0;
 }
 
@@ -1157,8 +1225,11 @@ uint64_t finte_linux_proc_syscall(fproc_t *p, uint64_t nr,
         if (!p || !p->sig_frame) {
             return (uint64_t)lx_err(LX_EINVAL);
         }
+        p->sig_blocked = (uint32_t)p->sig_saved_mask;
+        p->altstack_active = 0;
         return fproc_arch()->signal_restore(frame, p->sig_frame);
     case FINTE_NR_sigaltstack:
+        return (uint64_t)lx_sigaltstack(f, p, args);
     case FINTE_NR_setitimer:
     case FINTE_NR_fcntl:
         return 0;

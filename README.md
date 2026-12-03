@@ -682,9 +682,10 @@ The performance argument is structural: handles are direct indexes, capability c
   `clone(CLONE_VM)` threads, COW `fork`/`wait4`, simple signal handlers,
   FS-based TLS, initrd/disk `openat`/`read`/`fstat`, file-backed `mmap`,
   static `execve` and disk interpreters work. `futex` is a 5-second
-  cooperative poll, not a kernel wait queue. `SA_SIGINFO` signal details,
-  a configurable shared-library search path, and non-PIE binaries linked at
-  the usual 0x400000 address are not supported.
+  cooperative poll, not a kernel wait queue. `SA_SIGINFO`, `sigaltstack` and
+  handler-mask save/restore work; signals above 31, sender-specific siginfo
+  fields, `sigqueue`, a configurable shared-library search path, and non-PIE
+  binaries linked at the usual 0x400000 address are not supported.
 - **Arena slice lifetime.** A reserved page slice lasts until the arena is
   destroyed; dropping a scoped cap does not unreserve it.
 - **User page permissions.** Code is mapped RX and data/stack/mmap pages RW-NX;

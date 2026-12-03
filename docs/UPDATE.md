@@ -2,6 +2,14 @@
 
 Short notes only. GitHub releases carry the per-commit changes.
 
+## 2026-12-03 — SA_SIGINFO, sigaltstack and signal masks
+- Linux signal delivery now supports `SA_SIGINFO` handlers with siginfo and
+  ucontext pointers, `SA_ONSTACK`/`sigaltstack`, and per-action `sa_mask`
+  blocking with restore on `rt_sigreturn`.
+- Added `musl_siginfo.elf` to `make linux-test`: it verifies `si_signo`,
+  non-null ucontext, execution on the alternate stack, `SIGUSR1`+`SIGUSR2`
+  blocking inside the handler, and restoration of the caller's mask.
+
 ## 2026-12-03 — Linux fork, wait4 and signals
 - `clone` without `CLONE_VM` now creates a COW child process; the child
   returns 0 and the parent receives its PID. `wait4`/`waitpid`, `getppid`,

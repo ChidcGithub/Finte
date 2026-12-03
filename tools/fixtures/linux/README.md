@@ -19,6 +19,8 @@ musl-gcc -march=x86-64 -mtune=generic -mno-avx -mno-avx2 \
 musl-gcc -march=x86-64 -mtune=generic -mno-avx -mno-avx2 \
   -static-pie -Os -s -o musl_fork.elf ../../../tools/musl_fork_signal.c
 musl-gcc -march=x86-64 -mtune=generic -mno-avx -mno-avx2 \
+  -static-pie -Os -s -o musl_siginfo.elf ../../../tools/musl_siginfo.c
+musl-gcc -march=x86-64 -mtune=generic -mno-avx -mno-avx2 \
   -O2 -s -o dyn_hello.elf ../../../tools/musl_hello.c
 musl-gcc -march=x86-64 -mtune=generic -mno-avx -mno-avx2 \
   -shared -fPIC -Wl,-soname,libfoo.so -o libfoo.so ../../../tools/musl_foo.c
@@ -52,6 +54,10 @@ started with `-netdev user` and a PCnet device for this test.
 `musl_fork.elf` installs a `SIGUSR1` handler, forks, has the child signal the
 parent and exit 7, checks `waitpid` and the handler, then calls `raise`. It
 is stored on the mounted Linux root disk rather than the ramdisk.
+
+`musl_siginfo.elf` installs an `SA_SIGINFO|SA_ONSTACK` handler with an
+alternate stack and `sa_mask=SIGUSR2`, raises `SIGUSR1`, and checks the
+siginfo/ucontext pointers, alternate-stack execution and mask restoration.
 
 The sources are unmodified ordinary C using musl's stdio, pthreads, TLS,
 `malloc`, `open`/`read`/`fstat`/`mmap`, `execve`, `clock_gettime` and

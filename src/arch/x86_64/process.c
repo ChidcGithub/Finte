@@ -340,25 +340,91 @@ static int x86_signal_setup(faddr_space_t *as, void *frame, uint64_t handler,
     return 0;
 }
 
-static int x86_signal_setup_linux(faddr_space_t *as, void *frame,
-                                  uint64_t handler, uint64_t restorer,
-                                  uint32_t sig)
+#define X86_SA_SIGINFO  0x00000004u
+#define X86_SA_ONSTACK  0x08000000u
+#define X86_SA_NODEFER  0x40000000u
+#define X86_SIGFRAME_BYTES (8u + 128u + 1024u)
+
+static int x86_stack_write(faddr_space_t *as, uint64_t va, const void *src,
+                           size_t len)
 {
-    uint64_t *regs = (uint64_t *)frame;
-    regs[9] = sig;       /* RDI */
-    regs[15] = handler;  /* sysret RCX -> RIP */
-    uint64_t sp = regs[17] - 8u; /* syscall frame RSP */
-    uint64_t pa = finte_as_translate(as, sp, 1);
-    if (!pa) {
-        if (finte_as_cow_fault(as, sp, 1) != 0) {
+    const uint8_t *p = (const uint8_t *)src;
+    while (len) {
+        uint64_t page = va & ~0xFFFull;
+        size_t off = (size_t)(va - page);
+        size_t chunk = 4096u - off;
+        if (chunk > len) {
+            chunk = len;
+        }
+        uint64_t pa = finte_as_translate(as, page, 1);
+        if (!pa) {
+            if (finte_as_cow_fault(as, page, 1) != 0) {
+                return -1;
+            }
+            pa = finte_as_translate(as, page, 1);
+        }
+        if (!pa) {
             return -1;
         }
-        pa = finte_as_translate(as, sp, 1);
+        finte_memcpy((void *)(uintptr_t)(pa + off), p, chunk);
+        p += chunk;
+        va += chunk;
+        len -= chunk;
     }
-    if (!pa) {
+    return 0;
+}
+
+static int x86_signal_setup_linux(fproc_t *p, void *frame, uint64_t handler,
+                                  uint64_t restorer, uint32_t sig,
+                                  uint32_t flags, uint64_t mask)
+{
+    if (!p || !p->space || sig >= FPROC_MAX_SIGNALS) {
         return -1;
     }
-    *(uint64_t *)(uintptr_t)pa = restorer;
+    faddr_space_t *as = p->space;
+    uint64_t *regs = (uint64_t *)frame;
+    uint64_t base = regs[17];
+    int on_alt = 0;
+    if ((flags & X86_SA_ONSTACK) && p->altstack_size >= 2048 &&
+        !p->altstack_active && p->altstack_sp) {
+        base = p->altstack_sp + p->altstack_size;
+        on_alt = 1;
+    }
+    if (base < X86_SIGFRAME_BYTES + 64u) {
+        return -1;
+    }
+    uint64_t sp = (base - X86_SIGFRAME_BYTES) & ~0xFULL;
+    sp -= 8u;
+    uint64_t si = sp + 8u;
+    uint64_t uc = si + 128u;
+    uint8_t info[128];
+    uint8_t context[1024];
+    finte_memset(info, 0, sizeof(info));
+    finte_memset(context, 0, sizeof(context));
+    finte_memcpy(info, &sig, sizeof(sig)); /* si_signo, si_code = SI_USER */
+    if (x86_stack_write(as, sp, &restorer, sizeof(restorer)) != 0 ||
+        x86_stack_write(as, si, info, sizeof(info)) != 0 ||
+        x86_stack_write(as, uc, context, sizeof(context)) != 0) {
+        return -1;
+    }
+    uint64_t old_mask = p->sig_blocked;
+    p->sig_saved_mask = old_mask;
+    if (!(flags & X86_SA_NODEFER)) {
+        p->sig_blocked |= 1u << sig;
+    }
+    p->sig_blocked |= (uint32_t)mask;
+    if (on_alt) {
+        p->altstack_active = 1;
+    }
+    regs[9] = sig;
+    if (flags & X86_SA_SIGINFO) {
+        regs[10] = si;   /* RSI -> siginfo_t */
+        regs[11] = uc;   /* RDX -> ucontext_t */
+    } else {
+        regs[10] = 0;
+        regs[11] = 0;
+    }
+    regs[15] = handler;
     regs[17] = sp;
     return 0;
 }

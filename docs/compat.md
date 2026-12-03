@@ -218,8 +218,10 @@ The core's `fret_t` status/value split is preserved underneath; the persona flat
   `WNOHANG`. `fork()` and `waitpid()` are covered by `musl_fork.elf`.
 - **Signals.** `rt_sigaction`, `rt_sigprocmask`, `kill`, `tkill` and
   `tgkill` drive the kernel pending-signal path; `rt_sigreturn` restores the
-  interrupted frame. Simple handlers (including `raise`) work. `SA_SIGINFO`
-  siginfo/ucontext details and full signal masks are not implemented.
+  interrupted frame and the saved mask. Simple and `SA_SIGINFO` handlers work,
+  including `sigaltstack` with `SA_ONSTACK` and `sa_mask` save/restore.
+  Sender-specific siginfo fields, signals above 31, `sigqueue` and nested
+  altstack edge cases are not implemented.
 - **Futex is polling.** `FUTEX_WAIT` sleeps in 1 ms steps for at most 5 s. It
   is enough for musl's create/join handshake but not a general wait queue, and
   it burns scheduler time.
