@@ -552,13 +552,15 @@ The disk manager is a thin layer over block devices and filesystems:
   it updates the bitmaps, group descriptors and checksums directly. FAT32 is
   writable with 8.3 short names.
 - **Network**: a PCI scan finds the AMD PCnet-PCI NIC; a polled driver feeds
-  Ethernet/ARP/IPv4/ICMP, an internal UDP path, a DHCP client, a DNS resolver
-  and a TCP client. The `net` shell command can request a lease, set a static
-  address or resolver, resolve names, ping and run a TCP exchange. Socket
-  descriptors live in the process open-file table; native `socket`, `connect`,
-  `send` and `recv` syscalls use the TCP stack, and `netuser` runs the ring-3
-  `net.elf` client. `make net-test` checks the DHCP lease and the userland TCP
-  exchange against a host peer.
+  Ethernet/ARP/IPv4/ICMP, UDP, DHCP, a DNS resolver and a TCP client. The `net`
+  shell command can request a lease, set a static address or resolver, resolve
+  names, ping and run a TCP exchange. Socket descriptors live in the process
+  open-file table; native `socket`, `bind`, `connect`, `sendto`, `recvfrom`,
+  `recvmsg` and `poll` syscalls expose TCP and UDP, and `netuser`/`netudp` run
+  ring-3 clients. The Linux personality maps `socket`/`bind`/`connect`/
+  `sendto`/`recvfrom`/`recvmsg`/`poll`/`ppoll` onto the same layer, which is
+  enough for musl `getaddrinfo`. `make net-test` checks DHCP plus TCP/UDP
+  userland exchanges; `make linux-test` checks musl DNS resolution and UDP.
 - **lfc1 writes**: mount loads the whole tree into RAM (4096 nodes, 64 MiB data,
   64 KiB directory blobs) and builds a free-space list. Mutations update RAM
   only. `sync` allocates new extents only for dirty files and the directory
@@ -668,10 +670,13 @@ The native user ABI is `int 0x80` with `rax` as the call number:
 | `ipc_recv` | 211 | block for a message through a `RECV` capability |
 | `shm_addr` | 220 | return the process's shared-page VA |
 | `arena_map` | 230 | map a page-scoped arena cap at its fixed VA |
-| `socket` | 240 | allocate a TCP socket descriptor (`AF_INET`/`SOCK_STREAM`) |
+| `socket` | 240 | allocate a TCP or UDP socket (`AF_INET`, `SOCK_STREAM`/`SOCK_DGRAM`) |
 | `connect` | 241 | connect a socket to a 16-byte `sockaddr_in` |
-| `send` | 242 | TCP send; `read`/`write` also work on socket fds |
-| `recv` | 243 | TCP receive; `close`/`dup` use the normal descriptor table |
+| `send` | 242 | socket send; `read`/`write` also work on socket fds |
+| `recv` | 243 | socket receive; `close`/`dup` use the normal descriptor table |
+| `bind` | 244 | bind a UDP socket to a local port |
+| `sendto` | 245 | send a UDP datagram to a `sockaddr_in` |
+| `recvfrom` | 246 | receive a UDP datagram and its source address |
 
 `procs` exercises this ABI with four processes: message passing, shared memory,
 private-data isolation, a 50 ms sleep, two CPU-bound tasks with a heartbeat, and

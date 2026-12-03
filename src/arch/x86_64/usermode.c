@@ -130,10 +130,13 @@ void usermode_syscall(uint64_t *regs)
     fflow_t *f = finte_flow_current();
     fproc_t *p = (f && f->user) ? (fproc_t *)f->user : NULL;
     uint64_t nr = regs[14];
-    uint64_t a0 = regs[9];
-    uint64_t a1 = regs[10];
-    uint64_t a2 = regs[11];
-    regs[14] = finte_proc_syscall(p, nr, a0, a1, a2, regs);
+    uint64_t a0 = regs[9];  /* rdi */
+    uint64_t a1 = regs[10]; /* rsi */
+    uint64_t a2 = regs[11]; /* rdx */
+    uint64_t a3 = regs[5];  /* r10 */
+    uint64_t a4 = regs[7];  /* r8 */
+    uint64_t a5 = regs[6];  /* r9 */
+    regs[14] = finte_proc_syscall(p, nr, a0, a1, a2, a3, a4, a5, regs);
     if (p) {
         finte_process_signal_check(p, regs);
     }

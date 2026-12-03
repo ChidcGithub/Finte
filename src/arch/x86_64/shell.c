@@ -1524,6 +1524,16 @@ static void cmd_netuser(const sh_ctx_t *ctx)
     }
 }
 
+static void cmd_netudp(const sh_ctx_t *ctx)
+{
+    (void)ctx;
+    sh_sync();
+    int rc = finte_usermode_run("udp.elf");
+    if (rc != 0) {
+        sh_printf("netudp: %s\n", finte_disk_error(rc));
+    }
+}
+
 static void cmd_stacktest(const sh_ctx_t *ctx)
 {
     (void)ctx;
@@ -1716,6 +1726,7 @@ static const sh_command_t sh_command_table[] = {
     { "motd", "print the message of the day", cmd_motd },
     { "net", "network info, DHCP, DNS, ARP, ping and TCP test", cmd_net },
     { "netuser", "run the userland TCP client", cmd_netuser },
+    { "netudp", "run the userland UDP client", cmd_netudp },
     { "stacktest", "grow a user stack past its initial pages", cmd_stacktest },
     { "aslrtest", "compare anonymous mapping addresses across processes", cmd_aslrtest },
     { "mount", "mount <dev> <dir> [fs]  or list mounts", cmd_mount },

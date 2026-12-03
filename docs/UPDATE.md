@@ -2,6 +2,17 @@
 
 Short notes only. GitHub releases carry the per-commit changes.
 
+## 2026-12-03 — userland UDP sockets and musl getaddrinfo
+- Added a UDP socket table with `bind`, `connect`, `sendto`, `recvfrom` and
+  `recvmsg`, plus a minimal `poll`/`ppoll`. The native ABI grew 6-argument
+  syscalls for `sendto`/`recvfrom`; the Linux personality maps the same calls
+  for musl, including `SOCK_DGRAM|SOCK_NONBLOCK` and `MSG_NOSIGNAL`.
+- `make net-test` now runs a native UDP client beside the TCP client, and
+  `make linux-test` runs `musl getaddrinfo` over DNS plus a raw UDP exchange.
+- Fixed the BIOS stage-2 page tables: they moved from `0x90000` (inside a
+  ramdisk larger than 192 KiB) to `0x2000..0x4FFF`, and the ramdisk limit is
+  now `0x3F000` so it stays below the EBDA.
+
 ## 2026-12-03 — DHCP client and DNS resolver
 - The IPv4 stack gained an internal UDP receive path, a DHCP
   DISCOVER/OFFER/REQUEST/ACK client and an A-record DNS resolver. `net dhcp`

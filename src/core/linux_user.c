@@ -8,6 +8,7 @@
 #include "finte/finte.h"
 #include "finte/process.h"
 #include "finte/hal.h"
+#include "finte/net.h"
 #include "finte/compat_linux.h"
 
 #define LX_EFAULT   14
@@ -26,6 +27,13 @@
 #define LX_EISDIR    21
 #define LX_ENOTDIR   20
 #define LX_ENODEV   19
+#define LX_EIO       5
+#define LX_EMFILE   24
+#define LX_ENOTCONN 107
+#define LX_EAFNOSUPPORT 97
+#define LX_EPROTONOSUPPORT 93
+#define LX_EADDRINUSE 98
+#define LX_EOPNOTSUPP 95
 
 #define LX_MAP_FIXED      0x10u
 #define LX_MAP_ANONYMOUS  0x20u
@@ -69,6 +77,19 @@ typedef struct lx_iovec {
     uint64_t base;
     uint64_t len;
 } lx_iovec_t;
+
+typedef struct lx_pollfd {
+    int32_t fd;
+    int16_t events;
+    int16_t revents;
+} lx_pollfd_t;
+
+#define LX_POLLIN  0x0001
+#define LX_POLLPRI 0x0002
+#define LX_POLLOUT 0x0004
+#define LX_POLLERR 0x0008
+#define LX_POLLHUP 0x0010
+#define LX_POLLNVAL 0x0020
 
 typedef struct lx_timespec {
     int64_t sec;
@@ -352,6 +373,138 @@ static int64_t lx_writev(fflow_t *f, fproc_t *p, const uint64_t args[6])
         }
     }
     return (int64_t)total;
+}
+
+static int64_t lx_net_err(int rc)
+{
+    if (rc >= 0) {
+        return rc;
+    }
+    if (rc == FINTE_ERR_AGAIN) {
+        return lx_err(LX_EAGAIN);
+    }
+    if (rc == FINTE_ERR_BUSY) {
+        return lx_err(LX_EADDRINUSE);
+    }
+    if (rc == FINTE_ERR_NOENT) {
+        return lx_err(LX_ENOENT);
+    }
+    if (rc == FINTE_ERR_INVAL) {
+        return lx_err(LX_EINVAL);
+    }
+    if (rc == FINTE_ERR_LIMIT) {
+        return lx_err(LX_EMFILE);
+    }
+    return lx_err(LX_EIO);
+}
+
+static int64_t lx_socket(fproc_t *p, const uint64_t args[6])
+{
+    if (args[0] != 2) { /* AF_INET */
+        return lx_err(LX_EAFNOSUPPORT);
+    }
+    int base = (int)args[1] & 0xF;
+    if (base != 1 && base != 2) {
+        return lx_err(LX_EPROTONOSUPPORT);
+    }
+    return lx_net_err(finte_proc_socket(p, (int)args[0], (int)args[1],
+                                        (int)args[2]));
+}
+
+static int64_t lx_connect(fproc_t *p, const uint64_t args[6])
+{
+    return lx_net_err(finte_proc_socket_connect(p, (int)args[0], args[1],
+                                                args[2]));
+}
+
+static int64_t lx_bind(fproc_t *p, const uint64_t args[6])
+{
+    return lx_net_err(finte_proc_socket_bind(p, (int)args[0], args[1],
+                                             args[2]));
+}
+
+static int64_t lx_sendto(fproc_t *p, const uint64_t args[6])
+{
+    return lx_net_err(finte_proc_socket_sendto(
+        p, (int)args[0], args[1], args[2], args[3], args[4], args[5]));
+}
+
+static int64_t lx_recvfrom(fproc_t *p, const uint64_t args[6])
+{
+    return lx_net_err(finte_proc_socket_recvfrom(
+        p, (int)args[0], args[1], args[2], args[3], args[4], args[5]));
+}
+
+static int64_t lx_recvmsg(fproc_t *p, const uint64_t args[6])
+{
+    return lx_net_err(finte_proc_socket_recvmsg(p, (int)args[0], args[1],
+                                                args[2]));
+}
+
+static int64_t lx_poll(fflow_t *f, fproc_t *p, uint64_t fds_uva,
+                       uint64_t nfds, int timeout_ms)
+{
+    if (!p || nfds > 64) {
+        return lx_err(LX_EINVAL);
+    }
+    if (nfds == 0) {
+        return 0;
+    }
+    lx_pollfd_t fds[64];
+    if (lx_copy_in(f, fds, fds_uva, (size_t)nfds * sizeof(lx_pollfd_t)) != 0) {
+        return lx_err(LX_EFAULT);
+    }
+    uint64_t start = hal_now_ns();
+    uint64_t limit = timeout_ms < 0 ? 30000u : (uint64_t)timeout_ms;
+    for (;;) {
+        int ready = 0;
+        for (uint64_t i = 0; i < nfds; i++) {
+            short rev = 0;
+            int fd = fds[i].fd;
+            if (fd >= 0) {
+                int rd = finte_proc_socket_readable(p, fd);
+                if ((fds[i].events & (LX_POLLIN | LX_POLLPRI)) &&
+                    (rd < 0 || rd > 0)) {
+                    rev |= LX_POLLIN;
+                }
+                if (fds[i].events & LX_POLLOUT) {
+                    rev |= LX_POLLOUT;
+                }
+            }
+            fds[i].revents = rev;
+            if (rev) {
+                ready++;
+            }
+        }
+        if (ready || timeout_ms == 0 ||
+            (hal_now_ns() - start) / 1000000ull >= limit) {
+            if (lx_copy_out(f, fds_uva, fds,
+                            (size_t)nfds * sizeof(lx_pollfd_t)) != 0) {
+                return lx_err(LX_EFAULT);
+            }
+            return ready;
+        }
+        finte_net_poll();
+        finte_flow_yield(f);
+    }
+}
+
+static int64_t lx_ppoll(fflow_t *f, fproc_t *p, const uint64_t args[6])
+{
+    int timeout = -1;
+    if (args[2]) {
+        lx_timespec_t ts;
+        if (lx_copy_in(f, &ts, args[2], sizeof(ts)) != 0) {
+            return lx_err(LX_EFAULT);
+        }
+        if (ts.sec < 0 || ts.nsec < 0) {
+            return lx_err(LX_EINVAL);
+        }
+        uint64_t ms = (uint64_t)ts.sec * 1000u +
+                      (uint64_t)ts.nsec / 1000000u;
+        timeout = ms > 0x7FFFFFFFu ? 0x7FFFFFFF : (int)ms;
+    }
+    return lx_poll(f, p, args[0], args[1], timeout);
 }
 
 static int64_t lx_brk(fproc_t *p, uint64_t requested)
@@ -735,6 +888,24 @@ uint64_t finte_linux_proc_syscall(fproc_t *p, uint64_t nr,
         return (uint64_t)lx_read(f, p, args[0], args[1], args[2]);
     case FINTE_NR_writev:
         return (uint64_t)lx_writev(f, p, args);
+    case FINTE_NR_socket:
+        return (uint64_t)lx_socket(p, args);
+    case FINTE_NR_connect:
+        return (uint64_t)lx_connect(p, args);
+    case FINTE_NR_bind:
+        return (uint64_t)lx_bind(p, args);
+    case FINTE_NR_sendto:
+        return (uint64_t)lx_sendto(p, args);
+    case FINTE_NR_recvfrom:
+        return (uint64_t)lx_recvfrom(p, args);
+    case FINTE_NR_recvmsg:
+        return (uint64_t)lx_recvmsg(p, args);
+    case FINTE_NR_sendmsg:
+        return (uint64_t)lx_err(LX_EOPNOTSUPP);
+    case FINTE_NR_poll:
+        return (uint64_t)lx_poll(f, p, args[0], args[1], (int)args[2]);
+    case FINTE_NR_ppoll:
+        return (uint64_t)lx_ppoll(f, p, args);
     case FINTE_NR_close:
         return finte_proc_fd_close(p, (int)args[0]) == 0
                    ? 0
@@ -861,7 +1032,6 @@ uint64_t finte_linux_proc_syscall(fproc_t *p, uint64_t nr,
     case FINTE_NR_dup:
     case FINTE_NR_dup2:
     case FINTE_NR_readlink:
-    case FINTE_NR_socket:
         return (uint64_t)lx_err(LX_ENOSYS);
     default:
         return (uint64_t)lx_err(LX_ENOSYS);

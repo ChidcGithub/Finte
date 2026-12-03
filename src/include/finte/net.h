@@ -59,6 +59,18 @@ int finte_net_dhcp(uint32_t timeout_ms);
 int finte_net_resolve(const char *name, uint32_t *ip, uint32_t timeout_ms);
 int finte_net_set_dns(uint32_t dns);
 
+/* UDP sockets. Handles are positive; 0 is invalid. A timeout of 0 polls. */
+int finte_net_udp_open(void);
+int finte_net_udp_bind(int fd, uint16_t port);
+int finte_net_udp_connect(int fd, uint32_t ip, uint16_t port);
+int finte_net_udp_send(int fd, uint32_t ip, uint16_t port,
+                       const void *buf, size_t len);
+int finte_net_udp_recv(int fd, void *buf, size_t len, uint32_t *src_ip,
+                       uint16_t *src_port, uint32_t timeout_ms);
+int finte_net_udp_readable(int fd);
+int finte_net_udp_nonblock(int fd, int on);
+void finte_net_udp_close(int fd);
+
 /* Pure packet helpers, also exercised by the host tests. */
 int fnet_dhcp_parse(const uint8_t *p, size_t len, uint32_t xid,
                     uint8_t want, fnet_dhcp_lease_t *out);

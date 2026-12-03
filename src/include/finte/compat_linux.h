@@ -22,6 +22,7 @@ enum {
     FINTE_NR_stat = 4,
     FINTE_NR_fstat = 5,
     FINTE_NR_lstat = 6,
+    FINTE_NR_poll = 7,
     FINTE_NR_lseek = 8,
     FINTE_NR_mmap = 9,
     FINTE_NR_mprotect = 10,
@@ -43,6 +44,12 @@ enum {
     FINTE_NR_setitimer = 38,
     FINTE_NR_getpid = 39,
     FINTE_NR_socket = 41,
+    FINTE_NR_connect = 42,
+    FINTE_NR_sendto = 44,
+    FINTE_NR_recvfrom = 45,
+    FINTE_NR_sendmsg = 46,
+    FINTE_NR_recvmsg = 47,
+    FINTE_NR_bind = 49,
     FINTE_NR_clone = 56,
     FINTE_NR_execve = 59,
     FINTE_NR_exit = 60,
@@ -71,7 +78,8 @@ enum {
     FINTE_NR_set_tid_address = 218,
     FINTE_NR_set_robust_list = 273,
     FINTE_NR_prlimit64 = 302,
-    FINTE_NR_getrandom = 318
+    FINTE_NR_getrandom = 318,
+    FINTE_NR_ppoll = 271
 };
 
 enum {

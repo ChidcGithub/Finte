@@ -124,6 +124,9 @@
 #define FPROC_SYS_CONNECT      241
 #define FPROC_SYS_SEND         242
 #define FPROC_SYS_RECV         243
+#define FPROC_SYS_BIND         244
+#define FPROC_SYS_SENDTO       245
+#define FPROC_SYS_RECVFROM     246
 #define FPROC_SIG_BLOCK        0
 #define FPROC_SIG_UNBLOCK      1
 #define FPROC_SIG_SETMASK      2
@@ -301,8 +304,9 @@ void finte_proc_destroy(fproc_t *p);
 fproc_t *finte_proc_find(uint32_t pid);
 int finte_proc_waitpid(fproc_t *p, int32_t pid, uint64_t status_uva,
                        int options);
-uint64_t finte_proc_syscall(fproc_t *p, uint64_t nr, uint64_t a0, uint64_t a1,
-                            uint64_t a2, void *frame);
+uint64_t finte_proc_syscall(fproc_t *p, uint64_t nr, uint64_t a0,
+                            uint64_t a1, uint64_t a2, uint64_t a3,
+                            uint64_t a4, uint64_t a5, void *frame);
 /* Linux-x86_64 personality entered through the syscall instruction. */
 uint64_t finte_linux_proc_syscall(fproc_t *p, uint64_t nr,
                                   const uint64_t args[6], void *frame);
@@ -315,6 +319,25 @@ uint64_t finte_proc_linux_exec(fproc_t *p, uint64_t path_uva,
                                void *frame);
 int finte_proc_fd_read(fproc_t *p, uint64_t fd, uint64_t uva, uint64_t len);
 int finte_proc_fd_write(fproc_t *p, uint64_t fd, uint64_t uva, uint64_t len);
+
+/* Socket helpers shared by the native and Linux personalities. They return
+ * 0 or a positive byte count on success and a negative FINTE_ERR_* code on
+ * failure. Addresses are user pointers to sockaddr_in. */
+int finte_proc_socket(fproc_t *p, int domain, int type, int protocol);
+int finte_proc_socket_connect(fproc_t *p, int fd, uint64_t addr_uva,
+                              uint64_t addrlen);
+int finte_proc_socket_bind(fproc_t *p, int fd, uint64_t addr_uva,
+                           uint64_t addrlen);
+int finte_proc_socket_sendto(fproc_t *p, int fd, uint64_t buf_uva,
+                             uint64_t len, uint64_t flags,
+                             uint64_t addr_uva, uint64_t addrlen);
+int finte_proc_socket_recvfrom(fproc_t *p, int fd, uint64_t buf_uva,
+                               uint64_t len, uint64_t flags,
+                               uint64_t addr_uva, uint64_t addrlen_uva);
+int finte_proc_socket_recvmsg(fproc_t *p, int fd, uint64_t msg_uva,
+                              uint64_t flags);
+int finte_proc_socket_readable(fproc_t *p, int fd);
+int finte_proc_socket_nonblock(fproc_t *p, int fd);
 uint64_t finte_proc_mmap_anon(fproc_t *p, uint64_t addr, uint64_t len,
                               uint64_t prot);
 uint64_t finte_proc_mmap_file_at(fproc_t *p, uint64_t fd, uint64_t len,

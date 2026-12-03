@@ -31,6 +31,9 @@
 #define DHCP_RX_MAX 600u
 #define DNS_PORT 53u
 #define DNS_RX_MAX 512u
+#define UDP_SOCKS 4u
+#define UDP_QUEUE 4u
+#define UDP_DGRAM_MAX 512u
 
 typedef struct arp_entry {
     int used;
@@ -69,6 +72,25 @@ typedef struct udp_wait {
     uint16_t src_port;
 } udp_wait_t;
 
+typedef struct udp_dgram {
+    uint32_t src_ip;
+    uint16_t src_port;
+    uint16_t len;
+    uint8_t data[UDP_DGRAM_MAX];
+} udp_dgram_t;
+
+typedef struct udp_sock {
+    int used;
+    int connected;
+    int nonblock;
+    uint16_t lport;
+    uint32_t peer_ip;
+    uint16_t peer_port;
+    uint8_t head;
+    uint8_t tail;
+    udp_dgram_t rx[UDP_QUEUE];
+} udp_sock_t;
+
 enum {
     TCP_CLOSED = 0,
     TCP_SYN_SENT,
@@ -91,6 +113,7 @@ static uint32_t g_ping_id;
 static uint32_t g_ping_seq;
 static int g_ping_reply;
 static udp_wait_t g_udp_wait;
+static udp_sock_t g_udp[UDP_SOCKS];
 
 #if defined(_WIN32)
 int fnet_hw_init(fnet_hw_t *hw)
@@ -533,6 +556,31 @@ static void udp_rx(uint32_t src, uint32_t dst, const uint8_t *p, size_t len)
     if (c != 0 && udp_csum(src, dst, p, ulen) != 0) {
         return;
     }
+    for (uint32_t i = 0; i < UDP_SOCKS; i++) {
+        udp_sock_t *u = &g_udp[i];
+        if (!u->used || u->lport != dport) {
+            continue;
+        }
+        if (u->connected &&
+            (u->peer_ip != src || u->peer_port != sport)) {
+            continue;
+        }
+        uint8_t next = (uint8_t)((u->tail + 1u) % UDP_QUEUE);
+        if (next == u->head) {
+            return; /* queue full: drop */
+        }
+        udp_dgram_t *d = &u->rx[u->tail];
+        size_t n = ulen - 8;
+        if (n > UDP_DGRAM_MAX) {
+            n = UDP_DGRAM_MAX;
+        }
+        finte_memcpy(d->data, p + 8, n);
+        d->len = (uint16_t)n;
+        d->src_ip = src;
+        d->src_port = sport;
+        u->tail = next;
+        return;
+    }
     if (!g_udp_wait.active || dport != g_udp_wait.lport) {
         return;
     }
@@ -931,6 +979,177 @@ int finte_net_set_dns(uint32_t dns)
     g_info.dns[1] = 0;
     g_info.dns_count = dns ? 1 : 0;
     return 0;
+}
+
+static uint16_t udp_port_alloc(void)
+{
+    for (uint32_t tries = 0; tries < 16384u; tries++) {
+        uint16_t port = g_next_port++;
+        if (g_next_port < 49152) {
+            g_next_port = 49152;
+        }
+        int used = 0;
+        for (uint32_t i = 0; i < UDP_SOCKS; i++) {
+            if (g_udp[i].used && g_udp[i].lport == port) {
+                used = 1;
+                break;
+            }
+        }
+        if (!used) {
+            return port;
+        }
+    }
+    return 0;
+}
+
+static udp_sock_t *udp_sock_get(int fd)
+{
+    if (fd <= 0 || fd > (int)UDP_SOCKS) {
+        return NULL;
+    }
+    udp_sock_t *u = &g_udp[fd - 1];
+    return u->used ? u : NULL;
+}
+
+int finte_net_udp_open(void)
+{
+    if (!g_up) {
+        return FINTE_ERR_NOENT;
+    }
+    for (uint32_t i = 0; i < UDP_SOCKS; i++) {
+        if (!g_udp[i].used) {
+            finte_memset(&g_udp[i], 0, sizeof(g_udp[i]));
+            g_udp[i].used = 1;
+            return (int)i + 1;
+        }
+    }
+    return FINTE_ERR_LIMIT;
+}
+
+int finte_net_udp_bind(int fd, uint16_t port)
+{
+    udp_sock_t *u = udp_sock_get(fd);
+    if (!u) {
+        return FINTE_ERR_INVAL;
+    }
+    if (u->lport != 0) {
+        return FINTE_ERR_BUSY;
+    }
+    if (port == 0) {
+        port = udp_port_alloc();
+        if (port == 0) {
+            return FINTE_ERR_LIMIT;
+        }
+    }
+    for (uint32_t i = 0; i < UDP_SOCKS; i++) {
+        if (&g_udp[i] != u && g_udp[i].used &&
+            g_udp[i].lport == port) {
+            return FINTE_ERR_BUSY;
+        }
+    }
+    u->lport = port;
+    return 0;
+}
+
+int finte_net_udp_connect(int fd, uint32_t ip, uint16_t port)
+{
+    udp_sock_t *u = udp_sock_get(fd);
+    if (!u || ip == 0 || port == 0) {
+        return FINTE_ERR_INVAL;
+    }
+    if (u->lport == 0) {
+        int rc = finte_net_udp_bind(fd, 0);
+        if (rc != 0) {
+            return rc;
+        }
+    }
+    u->peer_ip = ip;
+    u->peer_port = port;
+    u->connected = 1;
+    return 0;
+}
+
+int finte_net_udp_send(int fd, uint32_t ip, uint16_t port,
+                       const void *buf, size_t len)
+{
+    udp_sock_t *u = udp_sock_get(fd);
+    if (!u || !buf || len > FNET_MTU - 28) {
+        return FINTE_ERR_INVAL;
+    }
+    if (ip == 0 || port == 0) {
+        if (!u->connected) {
+            return FINTE_ERR_INVAL;
+        }
+        ip = u->peer_ip;
+        port = u->peer_port;
+    }
+    if (u->lport == 0) {
+        int rc = finte_net_udp_bind(fd, 0);
+        if (rc != 0) {
+            return rc;
+        }
+    }
+    if (udp_emit(u->lport, ip, port, buf, len) != 0) {
+        return FINTE_ERR_IO;
+    }
+    return (int)len;
+}
+
+int finte_net_udp_recv(int fd, void *buf, size_t len, uint32_t *src_ip,
+                       uint16_t *src_port, uint32_t timeout_ms)
+{
+    udp_sock_t *u = udp_sock_get(fd);
+    if (!u || !buf) {
+        return FINTE_ERR_INVAL;
+    }
+    uint64_t deadline = hal_cycles() + ms_cycles(timeout_ms);
+    for (;;) {
+        if (u->head != u->tail) {
+            udp_dgram_t *d = &u->rx[u->head];
+            size_t n = d->len;
+            if (n > len) {
+                n = len;
+            }
+            finte_memcpy(buf, d->data, n);
+            if (src_ip) {
+                *src_ip = d->src_ip;
+            }
+            if (src_port) {
+                *src_port = d->src_port;
+            }
+            u->head = (uint8_t)((u->head + 1u) % UDP_QUEUE);
+            return (int)n;
+        }
+        if (timeout_ms == 0 || hal_cycles() >= deadline) {
+            return FINTE_ERR_AGAIN;
+        }
+        finte_net_poll();
+        hal_yield();
+    }
+}
+
+int finte_net_udp_readable(int fd)
+{
+    udp_sock_t *u = udp_sock_get(fd);
+    return u ? (u->head != u->tail) : 0;
+}
+
+int finte_net_udp_nonblock(int fd, int on)
+{
+    udp_sock_t *u = udp_sock_get(fd);
+    if (!u) {
+        return FINTE_ERR_INVAL;
+    }
+    u->nonblock = on ? 1 : 0;
+    return 0;
+}
+
+void finte_net_udp_close(int fd)
+{
+    udp_sock_t *u = udp_sock_get(fd);
+    if (u) {
+        finte_memset(u, 0, sizeof(*u));
+    }
 }
 
 static tcp_sock_t *tcp_find(uint16_t lport, uint32_t rip, uint16_t rport)

@@ -70,14 +70,14 @@ make ext4-write-test # ext4 writes followed by e2fsck -fn
 make ntfs-write-test # host NTFS writes followed by ntfsfix -n
 make qemu-ntfs-write-test # booted-shell NTFS writes followed by ntfsfix -n
 make fat-test       # FAT32 writes followed by fsck.fat -n
-make net-test       # DHCP lease plus userland TCP over a PCI NIC
+make net-test       # DHCP lease plus userland TCP/UDP over a PCI NIC
 make net-iommu-test # same TCP exchange with the PCnet rings behind VT-d
 make recovery-test  # UEFI loader falls back to KERNEL.BAK under OVMF
 make update-test    # RSA-signed A/B slots; corrupt A rolls back to B
 make iommu-test     # VT-d second-level mapping; blocked DMA to kernel memory
 make install-test   # installer dry-run, write and boot-area backup
 make capacity-test  # 10 MiB of files on a 32 MiB lfc1 image
-make linux-test     # bundled static-pie musl hello + execve + pthread
+make linux-test     # musl hello/execve/pthread + getaddrinfo/UDP
 make linux-fixtures # rebuild those fixtures with musl-gcc (optional)
 make xhci-test      # x86_64 UEFI xHCI USB keyboard + USB storage
 make xhci-iommu-test # same USB HID/storage test with xHCI behind VT-d

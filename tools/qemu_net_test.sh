@@ -7,28 +7,32 @@ mkdir -p build
 
 QEMU=${QEMU:-qemu-system-x86_64}
 PORT=${NET_PORT:-45678}
+UDP_PORT=${NET_UDP_PORT:-45679}
 LOG=build/net-server.log
+UDP_LOG=build/net-udp-server.log
 OUT=build/net-test.log
 IMG=build/finte.img
 FIFO=${TMPDIR:-/tmp}/finte-net-$$.in
 
-rm -f "$LOG" "$OUT" "$FIFO"
+rm -f "$LOG" "$UDP_LOG" "$OUT" "$FIFO"
 mkfifo "$FIFO" || exit 1
 python3 tools/net_echo_server.py "$PORT" "$LOG" &
 SERVER=$!
-trap 'kill "$SERVER" 2>/dev/null || true; rm -f "$FIFO"' EXIT
+python3 tools/net_udp_echo_server.py "$UDP_PORT" "$UDP_LOG" &
+UDP_SERVER=$!
+trap 'kill "$SERVER" "$UDP_SERVER" 2>/dev/null || true; rm -f "$FIFO"' EXIT
 
 for _ in $(seq 1 50); do
-    [ -f "$LOG" ] && break
+    [ -f "$LOG" ] && [ -f "$UDP_LOG" ] && break
     sleep 0.1
 done
-if [ ! -f "$LOG" ]; then
+if [ ! -f "$LOG" ] || [ ! -f "$UDP_LOG" ]; then
     echo "network test: server did not start"
     exit 1
 fi
 
-if [ "$PORT" != "45678" ]; then
-    echo "network test: the userland client uses port 45678"
+if [ "$PORT" != "45678" ] || [ "$UDP_PORT" != "45679" ]; then
+    echo "network test: the userland clients use ports 45678/45679"
     exit 1
 fi
 
@@ -75,6 +79,16 @@ for _ in $(seq 1 300); do
     fi
     sleep 0.1
 done
+printf 'netudp\n' >&3 || true
+for _ in $(seq 1 300); do
+    if grep -q "user udp: OK" "$OUT" 2>/dev/null; then
+        break
+    fi
+    if ! kill -0 "$QPID" 2>/dev/null; then
+        break
+    fi
+    sleep 0.1
+done
 printf 'shutdown\n' >&3 || true
 for _ in $(seq 1 100); do
     if grep -q "power off" "$OUT" 2>/dev/null; then
@@ -106,5 +120,20 @@ if ! grep -q "hello-from-host" "$OUT"; then
     tail -20 "$OUT"
     exit 1
 fi
+if ! grep -q "user udp: OK" "$OUT"; then
+    echo "network test: userland UDP client did not complete"
+    tail -20 "$OUT"
+    exit 1
+fi
+if ! grep -q "data=b'finte-udp'" "$UDP_LOG"; then
+    echo "network test: host did not receive the UDP payload"
+    cat "$UDP_LOG"
+    exit 1
+fi
+if ! grep -q "udp-from-host" "$OUT"; then
+    echo "network test: guest did not receive the UDP reply"
+    tail -20 "$OUT"
+    exit 1
+fi
 
-echo "network TCP test: OK"
+echo "network TCP/UDP test: OK"

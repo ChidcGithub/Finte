@@ -218,8 +218,9 @@ The core's `fret_t` status/value split is preserved underneath; the persona flat
   no-ops; no signal is ever delivered.
 - **Limited writable files.** Initrd files are read-only; mounted disk files
   can be opened with `O_CREAT`/`O_TRUNC`/write flags. There is no Linux
-  `mkdir`, `unlink` or `rename` syscall, and sockets/most `ioctl` requests
-  still return `ENOSYS`.
+  `mkdir`, `unlink` or `rename` syscall. UDP sockets and a minimal
+  `poll`/`ppoll` are supported for musl `getaddrinfo`; TCP sockets, TCP
+  server calls, IPv6 and most `ioctl` requests still return `ENOSYS`.
 - **No full multi-user security.** Mode/uid/gid/mtime, read/write checks and
   setuid/setgid execution exist, but there are no ACLs, `chown`/`chmod`, user
   namespaces or a login/session model.

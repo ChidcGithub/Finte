@@ -424,7 +424,7 @@ make arm64-uefi-disk-test  # arm64 UEFI ISO + virtio-mmio test disk
 make journal-test          # lfc1 commit replay, data redo, torn records, reuse
 make ext4-write-test       # ext4 writes followed by e2fsck -fn
 make fat-test              # FAT32 writes followed by fsck.fat -n
-make net-test              # PCI NIC, DHCP, ARP and TCP against a host peer
+make net-test              # PCI NIC, DHCP, ARP and TCP/UDP against host peers
 ```
 
 Writable lfc1 is exercised by the shell tests: create, write, mkdir, cp, sync,

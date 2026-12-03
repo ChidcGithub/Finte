@@ -94,7 +94,7 @@ _start:
     cmp eax, 0x50000
     ja header_error
     mov eax, [HEADER_ADDR + 0x1C]       /* ramdisk_size */
-    cmp eax, 0x40000
+    cmp eax, 0x3F000
     ja header_error
 
     /* Kernel to 0x10000. */
@@ -391,17 +391,17 @@ pm_entry:
     rep movsb
     serput 'C'
 
-    /* Clear PML4, PDPT and PD at 0x90000..0x92FFF. The ramdisk occupies
-     * 0x60000..0x85xxx, so keep the tables above it and below the EBDA. */
-    mov edi, 0x90000
+    /* Clear PML4, PDPT and PD at 0x2000..0x4FFF. The ramdisk starts at
+     * 0x60000, so keep the tables below the boot-info area at 0x5000. */
+    mov edi, 0x2000
     xor eax, eax
     mov ecx, 3072
     rep stosd
 
-    mov dword ptr [0x90000], 0x91003
-    mov dword ptr [0x91000], 0x92003
+    mov dword ptr [0x2000], 0x3003
+    mov dword ptr [0x3000], 0x4003
     xor ecx, ecx
-    mov ebx, 0x92000
+    mov ebx, 0x4000
 1:
     mov eax, ecx
     shl eax, 21
@@ -415,7 +415,7 @@ pm_entry:
     mov eax, cr4
     or eax, 0x20
     mov cr4, eax
-    mov eax, 0x90000
+    mov eax, 0x2000
     mov cr3, eax
 
     mov ecx, 0xC0000080

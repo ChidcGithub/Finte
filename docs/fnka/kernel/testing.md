@@ -48,7 +48,7 @@ make nvme-test            # x86_64 UEFI + polled NVMe + lfc1 mount/read/write
 make journal-test         # lfc1 replay, data redo and incremental reuse
 make ext4-write-test      # ext4 create/append/rename/unlink + e2fsck
 make fat-test             # FAT32 create/append/rename/unlink + fsck.fat
-make net-test             # DHCP lease and userland TCP over PCnet
+make net-test             # DHCP lease and userland TCP/UDP over PCnet
 make recovery-test        # UEFI KERNEL.BAK fallback through OVMF
 make update-test          # signed A/B slots; corrupt A rolls back to B
 make install-test         # installer write, backup and dry-run

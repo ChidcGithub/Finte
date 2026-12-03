@@ -46,7 +46,7 @@ ARM64_USER_CFLAGS := --target=$(ARM64_TARGET) -std=c11 -O2 -ffreestanding \
                      -fno-unwind-tables -fno-asynchronous-unwind-tables \
                      -mno-outline-atomics -mgeneral-regs-only -mstrict-align \
                      -Wall -Wextra
-USER_PROGS := init ipc abi fork exec signal kill cap bad svc svc_client dyn wait cow filemap sigset job pgroup alarm cputimer fdtab vm fdchild exit block net stack aslr
+USER_PROGS := init ipc abi fork exec signal kill cap bad svc svc_client dyn wait cow filemap sigset job pgroup alarm cputimer fdtab vm fdchild exit block net udp stack aslr
 USER_ELF := $(addprefix $(BUILD)/,$(addsuffix .elf,$(USER_PROGS)))
 ARM64_USER_ELF := $(addprefix $(BUILD)/arm64/,$(addsuffix .elf,$(USER_PROGS)))
 
@@ -350,6 +350,10 @@ $(BUILD)/musl_stack.elf: $(LINUX_FIXTURES)/musl_stack.elf
 	@mkdir -p $(BUILD)
 	cp $< $@
 
+$(BUILD)/musl_net.elf: $(LINUX_FIXTURES)/musl_net.elf
+	@mkdir -p $(BUILD)
+	cp $< $@
+
 $(BUILD)/musl_suid_driver.elf: $(LINUX_FIXTURES)/musl_suid_driver.elf
 	@mkdir -p $(BUILD)
 	cp $< $@
@@ -364,11 +368,15 @@ $(BUILD)/linux-root.img: $(LINUX_FIXTURES)/dyn_hello.elf \
                          $(LINUX_FIXTURES)/root-owned.txt \
                          $(LINUX_FIXTURES)/user-owned.txt \
                          $(LINUX_FIXTURES)/root-only-suid.txt \
+                         $(LINUX_FIXTURES)/musl_perm.elf \
                          $(LINUX_FIXTURES)/musl_suid.elf \
                          $(LINUX_FIXTURES)/.lfc1-meta.json \
                          tools/mklfc1.py
 	rm -rf $(BUILD)/linux-root-src
-	mkdir -p $(BUILD)/linux-root-src/lib
+	mkdir -p $(BUILD)/linux-root-src/lib $(BUILD)/linux-root-src/etc
+	printf 'nameserver 10.0.2.3\n' \
+	  > $(BUILD)/linux-root-src/etc/resolv.conf
+	printf '127.0.0.1 localhost\n' > $(BUILD)/linux-root-src/etc/hosts
 	cp $(LINUX_FIXTURES)/dyn_hello.elf $(BUILD)/linux-root-src/dyn_hello
 	cp $(LINUX_FIXTURES)/dyn_shared.elf $(BUILD)/linux-root-src/dyn_shared
 	cp $(LINUX_FIXTURES)/libc.so \
@@ -377,6 +385,7 @@ $(BUILD)/linux-root.img: $(LINUX_FIXTURES)/dyn_hello.elf \
 	cp $(LINUX_FIXTURES)/root-owned.txt $(BUILD)/linux-root-src/
 	cp $(LINUX_FIXTURES)/user-owned.txt $(BUILD)/linux-root-src/
 	cp $(LINUX_FIXTURES)/root-only-suid.txt $(BUILD)/linux-root-src/
+	cp $(LINUX_FIXTURES)/musl_perm.elf $(BUILD)/linux-root-src/
 	cp $(LINUX_FIXTURES)/musl_suid.elf \
 	  $(BUILD)/linux-root-src/suid-root.elf
 	cp $(LINUX_FIXTURES)/.lfc1-meta.json $(BUILD)/linux-root-src/
@@ -395,6 +404,8 @@ linux-fixtures:
 	$(MUSL_CC) $(MUSL_ARCH_FLAGS) -static-pie -Os -s -o \
 	  $(LINUX_FIXTURES)/musl_stack.elf tools/musl_stack.c
 	$(MUSL_CC) $(MUSL_ARCH_FLAGS) -static-pie -Os -s -o \
+	  $(LINUX_FIXTURES)/musl_net.elf tools/musl_net.c
+	$(MUSL_CC) $(MUSL_ARCH_FLAGS) -static-pie -Os -s -o \
 	  $(LINUX_FIXTURES)/musl_suid.elf tools/musl_suid.c
 	$(MUSL_CC) $(MUSL_ARCH_FLAGS) -static-pie -Os -s -o \
 	  $(LINUX_FIXTURES)/musl_suid_driver.elf tools/musl_suid_driver.c
@@ -409,15 +420,15 @@ linux-fixtures:
 
 $(BUILD)/initrd-linux.bin: $(wildcard src/ramdisk/*) $(BUILD)/musl_hello.elf \
                            $(BUILD)/musl_pthread.elf $(BUILD)/musl_exec.elf \
-                           $(BUILD)/musl_perm.elf $(BUILD)/musl_stack.elf \
+                           $(BUILD)/musl_stack.elf $(BUILD)/musl_net.elf \
                            $(BUILD)/musl_suid_driver.elf tools/mkinitrd.py
 	$(PYTHON) tools/mkinitrd.py --dir src/ramdisk --out $@ \
 	  --extra musl_hello.elf=$(BUILD)/musl_hello.elf \
 	  --extra musl_pthread.elf=$(BUILD)/musl_pthread.elf \
 	  --extra musl_exec.elf=$(BUILD)/musl_exec.elf \
-	  --extra musl_perm.elf=$(BUILD)/musl_perm.elf \
 	  --extra musl_suid_driver.elf=$(BUILD)/musl_suid_driver.elf \
-	  --extra musl_stack.elf=$(BUILD)/musl_stack.elf
+	  --extra musl_stack.elf=$(BUILD)/musl_stack.elf \
+	  --extra musl_net.elf=$(BUILD)/musl_net.elf
 
 $(BUILD)/finte-linux.img: $(BUILD)/boot.bin $(BUILD)/stage2.bin \
                           $(BUILD)/kernel64.bin $(BUILD)/initrd-linux.bin \

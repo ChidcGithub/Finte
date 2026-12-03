@@ -30,8 +30,8 @@ def main() -> int:
         name, path = spec.split("=", 1)
         entries.append((name, Path(path).read_bytes()))
     entries.sort(key=lambda e: e[0])
-    if len(entries) > 32:
-        print("too many files (max 32)", file=sys.stderr)
+    if len(entries) > 64:
+        print("too many files (max 64)", file=sys.stderr)
         return 1
     out = bytearray()
     out += struct.pack("<II", MAGIC, len(entries))

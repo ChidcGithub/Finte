@@ -24,7 +24,7 @@ HEADER_LBA = 33
 KERNEL_LBA = 34
 ESP_LBA = 2048
 MAX_KERNEL = 0x50000
-MAX_RAMDISK = 0x40000
+MAX_RAMDISK = 0x3F000
 
 
 def align512(data: bytes) -> bytes:

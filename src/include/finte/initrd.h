@@ -4,7 +4,7 @@
 #include "finte/base.h"
 
 #define FINTE_INITRD_MAGIC 0x46494E52u /* "FINR" */
-#define FINTE_INITRD_MAX 32
+#define FINTE_INITRD_MAX 64
 
 int finte_initrd_init(const void *addr, size_t size);
 uint32_t finte_initrd_count(void);

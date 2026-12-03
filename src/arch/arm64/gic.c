@@ -146,7 +146,11 @@ void arm64_sync_handler(uint64_t *frame)
         uint64_t a0 = frame[0];
         uint64_t a1 = frame[1];
         uint64_t a2 = frame[2];
-        frame[0] = finte_proc_syscall(p, nr, a0, a1, a2, frame);
+        uint64_t a3 = frame[3];
+        uint64_t a4 = frame[4];
+        uint64_t a5 = frame[5];
+        frame[0] = finte_proc_syscall(p, nr, a0, a1, a2, a3, a4, a5,
+                                      frame);
         if (p) {
             finte_process_signal_check(p, frame);
         }

@@ -4,7 +4,11 @@ set -u
 cd "$(dirname "$0")/.." || exit 1
 mkdir -p build
 LOG=build/linux.log
-rm -f "$LOG"
+UDP_LOG=build/linux-udp.log
+rm -f "$LOG" "$UDP_LOG"
+python3 tools/net_udp_echo_server.py 45679 "$UDP_LOG" &
+UDP_SERVER=$!
+trap 'kill "$UDP_SERVER" 2>/dev/null || true' EXIT
 
 (
     sleep 12
@@ -28,11 +32,14 @@ rm -f "$LOG"
     sleep 2
     echo 'linux musl_pthread.elf'
     sleep 6
+    echo 'linux musl_net.elf'
+    sleep 12
     echo 'shutdown'
-) | timeout 150 qemu-system-x86_64 -m 256M -smp 4 \
+) | timeout 180 qemu-system-x86_64 -m 256M -smp 4 \
     -drive format=raw,file=build/finte-linux.img,if=ide,index=0,media=disk \
     -drive format=raw,file=build/linux-root.img,if=ide,index=1,media=disk \
     -boot c -display none -serial stdio -monitor none -no-reboot \
+    -netdev user,id=n0 -device pcnet,netdev=n0 \
     -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
     >"$LOG" 2>&1 || true
 
@@ -46,9 +53,13 @@ if grep -q "file=31 size=103 read0=H map0=H argc=1 arg0=musl_hello.elf" "$LOG" &
    grep -q "pie=1" "$LOG" &&
    [ "$(grep -o 'stack=0x[0-9a-f]*' "$LOG" | sort -u | wc -l)" -ge 2 ] &&
    grep -q "pthread value=42 ret=42" "$LOG" &&
+   grep -q "getaddrinfo example.com " "$LOG" &&
+   grep -q "udp from 10.0.2.2:45679 udp-from-host" "$LOG" &&
+   grep -q "linux net: OK" "$LOG" &&
+   grep -q "data=b'finte-udp'" "$UDP_LOG" &&
    [ "$(grep -c 'linux: OK' "$LOG")" -ge 8 ]; then
     echo "Linux musl test: OK"
-    grep -E "hello from musl|shared=|perm |stack=|pthread value|linux: OK" "$LOG"
+    grep -E "hello from musl|shared=|perm |stack=|pthread value|linux: OK|getaddrinfo|udp from|linux net" "$LOG"
     exit 0
 fi
 
