@@ -29,7 +29,7 @@ def parse_dir(img, start, size, depth, ranges, errors, version):
     if depth > 24:
         errors.append("directory nesting too deep")
         return None
-    if size < 16 or size > 65536:
+    if size < 16 or size > mklfc1.DIR_MAX:
         errors.append(f"bad directory size {size}")
         return None
     off = start * SECTOR
@@ -152,7 +152,7 @@ def main():
             errors.append("lfc1 v3 data journal flag is missing")
         if journal_sectors < 6:
             errors.append("lfc1 v3 journal is too small")
-        if max_data < 64 * 1024 or max_data > 8 * 1024 * 1024:
+        if max_data < 64 * 1024 or max_data > mklfc1.MAX_DATA:
             errors.append(f"bad lfc1 extent limit {max_data}")
         if max_data > payload:
             errors.append("lfc1 extent limit exceeds the journal")

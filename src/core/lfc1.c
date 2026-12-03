@@ -16,11 +16,11 @@
 #define LFC1_MAGIC 0x3143464Cu
 #define LFC1_VERSION 5
 #define LFC1_DIR_MAGIC 0x3144524Cu
-#define LFC1_DIR_MAX (64u * 1024u)
+#define LFC1_DIR_MAX (256u * 1024u)
 #define LFC1_NAME_MAX 255u
-#define LFC1_MAX_NODES 4096u
+#define LFC1_MAX_NODES 8192u
 #define LFC1_MAX_DEPTH 24u
-#define LFC1_MAX_DATA (64u * 1024u * 1024u)
+#define LFC1_MAX_DATA (256u * 1024u * 1024u)
 #define LFC1_ENTRY_DIR 1u
 #define LFC1_JOURNAL_MAGIC 0x4A43464Cu
 #define LFC1_JOURNAL_COMMIT 0x54494D43u
@@ -1074,6 +1074,43 @@ static void clear_writes(lfc1_node_t *n)
     }
 }
 
+static void mark_all_writes(lfc1_node_t *n)
+{
+    n->write = 1;
+    for (lfc1_node_t *ch = n->child; ch; ch = ch->next) {
+        mark_all_writes(ch);
+    }
+}
+
+static void clear_write_flags(lfc1_node_t *n)
+{
+    n->write = 0;
+    for (lfc1_node_t *ch = n->child; ch; ch = ch->next) {
+        clear_write_flags(ch);
+    }
+}
+
+/* Fragmentation fallback: relocate every live extent into one contiguous
+ * allocation run. This writes clean data too, so it is only used when the
+ * best-fit allocator cannot satisfy a dirty write. */
+static int compact_tree(lfc1_ctx_t *c, uint32_t limit)
+{
+    lfc1_node_t *root = &c->nodes[0];
+    mark_all_writes(root);
+    uint32_t count = 1;
+    c->work[0].start = c->sb.data_start;
+    c->work[0].end = limit;
+    int rc = assign_dirs(root, c->work, &count);
+    if (rc == 0) {
+        rc = assign_files(root, c->work, &count);
+    }
+    if (rc != 0) {
+        clear_write_flags(root);
+        return rc;
+    }
+    return 0;
+}
+
 static int lfc1_sync(void *ctx)
 {
     lfc1_ctx_t *c = (lfc1_ctx_t *)ctx;
@@ -1096,7 +1133,10 @@ static int lfc1_sync(void *ctx)
         for (uint32_t i = 0; i < LFC1_MAX_NODES; i++) {
             c->nodes[i].start = c->save_start[i];
         }
-        return FINTE_ERR_NOMEM;
+        rc = compact_tree(c, limit);
+        if (rc != 0) {
+            return FINTE_ERR_NOMEM;
+        }
     }
 
     uint32_t max_end = 0;
@@ -1114,6 +1154,7 @@ static int lfc1_sync(void *ctx)
         for (uint32_t i = 0; i < LFC1_MAX_NODES; i++) {
             c->nodes[i].start = c->save_start[i];
         }
+        clear_write_flags(root);
         return rc;
     }
 

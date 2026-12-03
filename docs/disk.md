@@ -245,10 +245,12 @@ and a free-space list reuses extents released by earlier commits. Version 5
 adds POSIX mode, uid, gid and mtime to each directory entry; writable v4
 volumes are upgraded to v5 on mount and rewritten with v5 metadata.
 `mklfc1.py` writes v5. Mounting loads the whole tree into RAM: at most
-**4096 nodes**, **64 MiB of file data**, **64 KiB per directory blob**, depth
-24, and 255-byte names. v5 also caps a single file at the volume's recorded
-extent limit, roughly one third of the data area; the builder and `lfc1ck.py`
-enforce it. The source builder accepts a `.lfc1-meta.json` manifest mapping
+**8192 nodes**, **256 MiB of file data**, **256 KiB per directory blob**,
+depth 24, and 255-byte names. v5 also caps a single file at the volume's
+recorded extent limit, roughly one third of the data area; the builder and
+`lfc1ck.py` enforce it. Sync reuses extents released by earlier commits; if
+fragmented gaps cannot satisfy a dirty write, a compaction fallback repacks
+all live extents into one contiguous run through the data redo path. The source builder accepts a `.lfc1-meta.json` manifest mapping
 paths to `mode`, `uid`, `gid` and `mtime`; files default to `0644` and
 directories to `0755` with uid/gid 0.
 

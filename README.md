@@ -96,7 +96,7 @@ make recovery-test  # UEFI loader falls back to KERNEL.BAK
 make update-test   # signed A/B slots; corrupt A rolls back to B
 make iommu-test     # VT-d second-level mapping; blocked DMA to kernel memory
 make install-test   # installer dry-run, write and boot-area backup
-make capacity-test  # 10 MiB of files on a 32 MiB lfc1 image
+make capacity-test  # 2000 files, 12 MiB file, 82 KiB dir, fragmentation
 make linux-test     # musl hello/execve/pthread + getaddrinfo/UDP in QEMU
 make linux-fixtures # rebuild those fixtures with musl-gcc (optional)
 make qemu-disk-test      # BIOS + ATA PIO + three filesystems
@@ -608,11 +608,12 @@ The performance argument is structural: handles are direct indexes, capability c
   writable; NTFS supports create/write/truncate/same-directory rename/unlink
   for files, growing resident data into one or more non-resident runs through
   the volume `$Bitmap` and freeing clusters on truncate/unlink. Directories
-  are created with a resident `$INDEX_ROOT`; new `$INDEX_ALLOCATION` blocks
-  and directory rename/unlink are not implemented. lfc1 v5
+  are created with a resident `$INDEX_ROOT`; a full root grows into one
+  `$INDEX_ALLOCATION` block, and directory rename/unlink is supported. lfc1 v5
   has mode/uid/gid/mtime entries, a two-slot
-  superblock journal, a one-extent data redo record, incremental sync and a free-space allocator
-  (4096 nodes, 64 MiB of file data, 64 KiB directories). ext4 writes support
+  superblock journal, a one-extent data redo record, incremental sync, a
+  free-space allocator and an online compaction fallback
+  (8192 nodes, 256 MiB of file data, 256 KiB directories). ext4 writes support
   extent volumes with up to 4 inline extents per file, linear directories,
   `metadata_csum` (and unchecked volumes), a 4 MiB write cap and a clean
   journal; it updates bitmaps, group descriptors and checksums but does not
@@ -701,9 +702,8 @@ The performance argument is structural: handles are direct indexes, capability c
   ACLs, user namespaces and a full PAM-style login stack are still absent.
 
 Roadmap order: shared-library search paths and a real futex wait queue →
-TCP server sockets and IPv6 → lfc1 compaction/capacity and ext4 journal
-replay → ACLs and a PAM-style login stack → per-core scheduler shards →
-arm64 ACPI/DTB + GICv3.
+TCP server sockets and IPv6 → ext4 journal replay → ACLs and a PAM-style
+login stack → per-core scheduler shards → arm64 ACPI/DTB + GICv3.
 
 ## Repository map
 

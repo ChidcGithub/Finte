@@ -568,13 +568,16 @@ The disk manager is a thin layer over block devices and filesystems:
   `sendto`/`recvfrom`/`recvmsg`/`poll`/`ppoll` onto the same layer, which is
   enough for musl `getaddrinfo`. `make net-test` checks DHCP plus TCP/UDP
   userland exchanges; `make linux-test` checks musl DNS resolution and UDP.
-- **lfc1 writes**: mount loads the whole tree into RAM (4096 nodes, 64 MiB data,
-  64 KiB directory blobs) and builds a free-space list. Mutations update RAM
-  only. `sync` allocates new extents only for dirty files and the directory
-  blobs above them, writes each through a data redo record, then writes a new
-  superblock last; an interrupted sync leaves the previous tree valid. Old
-  extents are released after the commit. `tools/lfc1ck.py --compact` can repack
-  an image from the host.
+- **lfc1 writes**: mount loads the whole tree into RAM (8192 nodes, 256 MiB
+  data, 256 KiB directory blobs) and builds a free-space list. Mutations
+  update RAM only. `sync` allocates new extents only for dirty files and the
+  directory blobs above them, writes each through a data redo record, then
+  writes a new superblock last; an interrupted sync leaves the previous tree
+  valid. Old extents are released after the commit. If the best-fit allocator
+  cannot satisfy a dirty write because free space is fragmented, a compaction
+  fallback repacks every live extent into one contiguous run before the same
+  journal commit. `tools/lfc1ck.py --compact` can also repack an image from
+  the host.
 - **Read cache**: eight 4 KiB read-through entries, invalidated on any write to
   the mount.
 - **File handles**: opened disk files are core nodes with READ/WRITE rights.

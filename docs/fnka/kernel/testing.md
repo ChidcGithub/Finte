@@ -52,7 +52,7 @@ make net-test             # DHCP lease and userland TCP/UDP over PCnet
 make recovery-test        # UEFI KERNEL.BAK fallback through OVMF
 make update-test          # signed A/B slots; corrupt A rolls back to B
 make install-test         # installer write, backup and dry-run
-make capacity-test        # 10 MiB of data on a 32 MiB lfc1 image
+make capacity-test        # >512 nodes, 12 MiB file, 256 KiB directories
 make linux-test           # static-pie musl hello + execve + pthread (clone/futex)
 make xhci-test            # x86_64 UEFI + USB HID keyboard + USB BOT storage
 make arm64-test           # arm64 4 CPUs: MMU/timer/SMP + EL0 user/procs/ABI + core checks

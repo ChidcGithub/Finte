@@ -2,6 +2,18 @@
 
 Short notes only. GitHub releases carry the per-commit changes.
 
+## 2026-12-03 — lfc1 capacity and online compaction
+- Raised the in-memory lfc1 ceilings from 4096 nodes/64 MiB/64 KiB to
+  **8192 nodes/256 MiB/256 KiB**; the builder and `lfc1ck.py` use the same
+  limits.
+- Added a compaction fallback to `lfc1_sync`: when fragmented gaps cannot
+  satisfy a dirty write, every live extent is repacked into one contiguous
+  run through the data redo record before the superblock commit.
+- `make capacity-test` now creates 2000 files (82 KiB directory blob), a
+  12 MiB file, rewrites it repeatedly with stable free space, then fragments a
+  40x1 MiB volume by deleting every other file and requires a 12 MiB write to
+  trigger compaction successfully.
+
 ## 2026-12-03 — multi-user accounts and login isolation
 - Added `/etc/passwd` and `/etc/shadow` parsing with SHA-256 password
   verification, `login`/`logout`/`id`/`whoami`, per-session uid/gid and
