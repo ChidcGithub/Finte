@@ -16,6 +16,10 @@ Short notes only. GitHub releases carry the per-commit changes.
   formatting, allocation, file I/O and `getpid`, prints
   `[libc] string=OK format=OK malloc=OK file=OK`, and adds `libc=OK` to both
   x86 and arm64 ABI reports.
+- Added native argv startup (`argc`/argv stack in the kernel, naked `_start`
+  in `crt0`, and `finte_usermode_run_args_as`) and a real `wc` app.
+  `wc hello.txt` reports `lines=3 words=18 bytes=103`; the BIOS and UEFI CLI
+  tests run it.
 - Documented the API, linking model and limitations in
   [docs/userlib.md](userlib.md).
 

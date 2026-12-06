@@ -12,8 +12,10 @@ static int verify(const char *name, int ok)
     return ok;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    (void)argc;
+    (void)argv;
     int ok = 1;
     ok &= verify("strlen", strlen("finte") == 5);
     ok &= verify("strcmp", strcmp("alpha", "alpha") == 0 &&

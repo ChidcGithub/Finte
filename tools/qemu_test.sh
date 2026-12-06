@@ -6,7 +6,7 @@ rm -f build/cli.log
 
 (
     sleep 10
-    printf 'uname\nls\ncat hello.txt\nhwtest\ndemo\ncompat\nstacktest\naslrtest\nshutdown\n'
+    printf 'uname\nls\ncat hello.txt\nwc hello.txt\nhwtest\ndemo\ncompat\nstacktest\naslrtest\nshutdown\n'
 ) | timeout 120 qemu-system-x86_64 -m 256M -smp 4 \
     -drive format=raw,file=build/finte.img,if=ide,index=0,media=disk \
     -boot c -display none -serial stdio -monitor none -no-reboot \
@@ -18,6 +18,7 @@ if grep -q "pipeline=OK" build/cli.log &&
    grep -q "stack grow: OK" build/cli.log &&
    [ "$(grep -o 'aslr: 0x[0-9a-f]*' build/cli.log | sort -u | wc -l)" -ge 2 ] &&
    grep -q "hello.txt" build/cli.log &&
+   grep -q "wc: hello.txt lines=3 words=18 bytes=103" build/cli.log &&
    grep -q "\[hw\] PASS" build/cli.log &&
    grep -q "Finte 0.0.2" build/cli.log &&
    grep -q "Finte (base) 0.0.2" build/cli.log; then

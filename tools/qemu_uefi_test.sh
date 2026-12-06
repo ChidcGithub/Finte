@@ -7,7 +7,7 @@ rm -f build/uefi-cli.log
 
 (
     sleep 30
-    printf 'uname\nls\ncat hello.txt\ndemo\ncompat\nstacktest\naslrtest\nshutdown\n'
+    printf 'uname\nls\ncat hello.txt\nwc hello.txt\ndemo\ncompat\nstacktest\naslrtest\nshutdown\n'
 ) | timeout 210 qemu-system-x86_64 -m 256M -smp 4 -machine q35 \
     -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
     -drive if=pflash,format=raw,file=build/OVMF_VARS.fd \
@@ -21,6 +21,7 @@ if grep -q "pipeline=OK" build/uefi-cli.log &&
    grep -q "stack grow: OK" build/uefi-cli.log &&
    [ "$(grep -o 'aslr: 0x[0-9a-f]*' build/uefi-cli.log | sort -u | wc -l)" -ge 2 ] &&
    grep -q "hello.txt" build/uefi-cli.log &&
+   grep -q "wc: hello.txt lines=3 words=18 bytes=103" build/uefi-cli.log &&
    grep -q "Finte 0.0.2" build/uefi-cli.log &&
    grep -q "Finte (base) 0.0.2" build/uefi-cli.log &&
    grep -q "UEFI loader" build/uefi-cli.log; then

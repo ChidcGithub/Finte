@@ -379,8 +379,11 @@ int finte_proc_signal_pending(const fproc_t *p);
 void finte_proc_timer_tick(void);
 void finte_proc_cpu_tick(uint64_t ns, int user);
 int finte_usermode_run(const char *name);
+int finte_usermode_run_args(const char *name, int argc, char *const argv[]);
 int finte_usermode_linux_run(const char *name);
 int finte_usermode_run_as(const char *name, uint32_t uid, uint32_t gid);
+int finte_usermode_run_args_as(const char *name, uint32_t uid, uint32_t gid,
+                               int argc, char *const argv[]);
 int finte_usermode_linux_run_as(const char *name, uint32_t uid,
                                 uint32_t gid);
 int finte_proc_demo(void);

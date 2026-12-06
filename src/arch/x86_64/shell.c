@@ -1452,6 +1452,21 @@ static void cmd_user(const sh_ctx_t *ctx)
     }
 }
 
+static void cmd_wc(const sh_ctx_t *ctx)
+{
+    const char *path = sh_arg(ctx, 1);
+    if (!path || !*path) {
+        path = "hello.txt";
+    }
+    char *args[2] = { (char *)"wc.elf", (char *)path };
+    sh_sync();
+    int rc = finte_usermode_run_args_as("wc.elf", finte_account_uid(),
+                                        finte_account_gid(), 2, args);
+    if (rc != 0) {
+        sh_printf("wc: %s\n", finte_disk_error(rc));
+    }
+}
+
 static void cmd_linux(const sh_ctx_t *ctx)
 {
     const char *name = sh_arg(ctx, 1);
@@ -1960,6 +1975,7 @@ static const sh_command_t sh_command_table[] = {
     { "uptime", "time since boot", cmd_uptime },
     { "user", "run init.elf in ring 3", cmd_user },
     { "version", "show the Finte version", cmd_version },
+    { "wc", "count lines, words and bytes in a file", cmd_wc },
     { "watchdog", "show or test the 3-strike system watchdog", cmd_watchdog },
     { "whoami", "print the logged-in user", cmd_whoami },
     { "write", "write <path> <text...>", cmd_write },

@@ -4868,6 +4868,48 @@ static const char *ok_str(int ok)
     return ok ? "OK" : "FAIL";
 }
 
+/* Native crt0 expects [rsp]=argc followed by argv pointers and a NULL. */
+static int proc_setup_native_args(fproc_t *p, int argc, char *const argv[])
+{
+    if (!p || argc < 0 || argc > 16) {
+        return -1;
+    }
+    uint64_t low = p->stack_top - FPROC_STACK_BYTES + 64u;
+    uint64_t cur = p->stack_top - 16u;
+    uint64_t argv_va[16];
+    for (int i = argc - 1; i >= 0; i--) {
+        const char *s = (argv && argv[i]) ? argv[i] : "";
+        size_t len = finte_strlen(s) + 1u;
+        if (cur < low + len) {
+            return -1;
+        }
+        cur -= len;
+        if (proc_copy_out(p, cur, s, len) != 0) {
+            return -1;
+        }
+        argv_va[i] = cur;
+    }
+    uint64_t ptr_bytes = (uint64_t)(argc + 2) * 8u;
+    if (cur < low + ptr_bytes) {
+        return -1;
+    }
+    cur = (cur - ptr_bytes) & ~0xFull;
+    if (cur < low) {
+        return -1;
+    }
+    uint64_t vals[18];
+    vals[0] = (uint64_t)argc;
+    for (int i = 0; i < argc; i++) {
+        vals[1 + i] = argv_va[i];
+    }
+    vals[1 + argc] = 0;
+    if (proc_copy_out(p, cur, vals, (size_t)(argc + 2) * sizeof(uint64_t)) != 0) {
+        return -1;
+    }
+    p->entry_sp = cur;
+    return 0;
+}
+
 static void proc_begin(void)
 {
     finte_as_switch_kernel();
@@ -4875,7 +4917,7 @@ static void proc_begin(void)
 }
 
 static int usermode_run_common(const char *name, int linux, uint32_t uid,
-                               uint32_t gid)
+                               uint32_t gid, int argc, char *const argv[])
 {
     if (hal_cpu_self()->id != 0) {
         return FINTE_ERR_STATE;
@@ -4893,6 +4935,10 @@ static int usermode_run_common(const char *name, int linux, uint32_t uid,
     if (p->flow && p->flow->thread) {
         p->flow->thread->cpu = 0;
         p->cpu = 0;
+    }
+    if (!linux && proc_setup_native_args(p, argc, argv) != 0) {
+        finte_proc_destroy(p);
+        return FINTE_ERR_STATE;
     }
     int rc = finte_proc_start(p);
     if (rc != 0) {
@@ -4931,23 +4977,34 @@ static int usermode_run_common(const char *name, int linux, uint32_t uid,
 
 int finte_usermode_run(const char *name)
 {
-    return usermode_run_common(name, 0, 0, 0);
+    return usermode_run_common(name, 0, 0, 0, 0, NULL);
+}
+
+int finte_usermode_run_args(const char *name, int argc, char *const argv[])
+{
+    return usermode_run_common(name, 0, 0, 0, argc, argv);
 }
 
 int finte_usermode_linux_run(const char *name)
 {
-    return usermode_run_common(name, 1, 0, 0);
+    return usermode_run_common(name, 1, 0, 0, 0, NULL);
 }
 
 int finte_usermode_run_as(const char *name, uint32_t uid, uint32_t gid)
 {
-    return usermode_run_common(name, 0, uid, gid);
+    return usermode_run_common(name, 0, uid, gid, 0, NULL);
+}
+
+int finte_usermode_run_args_as(const char *name, uint32_t uid, uint32_t gid,
+                               int argc, char *const argv[])
+{
+    return usermode_run_common(name, 0, uid, gid, argc, argv);
 }
 
 int finte_usermode_linux_run_as(const char *name, uint32_t uid,
                                 uint32_t gid)
 {
-    return usermode_run_common(name, 1, uid, gid);
+    return usermode_run_common(name, 1, uid, gid, 0, NULL);
 }
 
 int finte_proc_demo(void)

@@ -23,9 +23,11 @@ The public headers live in `src/user/lib/include/`:
 | `stdlib.h` | `malloc`, `calloc`, `realloc`, `free`, `atoi`, `strtoul` |
 | `unistd.h` | `open`, `read`, `write`, `close`, `lseek`, `mmap`, `munmap`, `getpid`, `_exit`, `O_*` flags |
 
-`src/user/lib/crt0.c` provides `_start`, calls `int main(void)`, and exits with
-the return value. Programs that define their own `_start` do not pull `crt0`
-from the archive.
+`src/user/lib/crt0.c` provides `_start`, builds a native argv stack
+(`argc`, argv pointers, strings), calls `int main(int argc, char **argv)`, and
+exits with the return value. The shell passes arguments through
+`finte_usermode_run_args_as()`. Programs that define their own `_start` do not
+pull `crt0` from the archive.
 
 ## Linking
 
@@ -63,6 +65,24 @@ without pulling any library members.
   64-page (256 KiB) per-mapping cap.
 - `open` flags are Finte's native bits: `O_RDONLY=1`, `O_WRONLY=2`,
   `O_RDWR=3`, `O_CREAT=4`, `O_TRUNC=8`.
+
+## Example app: wc
+
+`src/user/wc.c` is a real app built on the library:
+
+```sh
+wc hello.txt
+```
+
+It opens the path passed in `argv[1]`, reads it in 256-byte chunks, counts
+newlines, word transitions and bytes, and prints:
+
+```text
+wc: hello.txt lines=3 words=18 bytes=103
+```
+
+`cmd_wc` in the shell calls `finte_usermode_run_args_as("wc.elf", ..., 2,
+args)`. The BIOS and UEFI CLI tests run the command and check that exact line.
 
 ## Validation
 

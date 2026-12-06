@@ -33,9 +33,9 @@ UEFI_CFLAGS := -target x86_64-pc-windows-msvc -c -ffreestanding \
 UEFI_ARM64_CFLAGS := -target aarch64-pc-windows-msvc -c -ffreestanding \
                      -fno-stack-protector -Isrc/include
 USER_CFLAGS := -m64 -march=x86-64 -mtune=generic -std=c11 -O2 -ffreestanding \
-               -fno-builtin -fno-pic \
-               -fno-pie -fno-stack-protector -mno-red-zone -mno-sse -mno-sse2 \
-               -mcmodel=large -Wall -Wextra
+               -fno-builtin -fno-pic -fno-asynchronous-unwind-tables \
+               -fno-unwind-tables -fno-pie -fno-stack-protector \
+               -mno-red-zone -mno-sse -mno-sse2 -mcmodel=large -Wall -Wextra
 ARM64_CFLAGS := --target=$(ARM64_TARGET) -std=c11 -O2 -g -ffreestanding \
                 -fno-builtin -fno-pic -fno-pie -fno-stack-protector \
                 -fno-unwind-tables -fno-asynchronous-unwind-tables \
@@ -48,7 +48,7 @@ ARM64_USER_CFLAGS := --target=$(ARM64_TARGET) -std=c11 -O2 -ffreestanding \
                      -Wall -Wextra
 USER_CFLAGS += -Isrc/user -Isrc/user/lib/include
 ARM64_USER_CFLAGS += -Isrc/user -Isrc/user/lib/include
-USER_PROGS := init ipc abi fork exec signal kill cap bad svc svc_client dyn wait cow filemap sigset job pgroup alarm cputimer fdtab vm fdchild exit block net udp stack aslr libc
+USER_PROGS := init ipc abi fork exec signal kill cap bad svc svc_client dyn wait cow filemap sigset job pgroup alarm cputimer fdtab vm fdchild exit block net udp stack aslr libc wc
 USER_LIB_SRC := $(wildcard src/user/lib/*.c)
 USER_LIB_OBJ := $(patsubst src/user/lib/%.c,$(BUILD)/libfinte/%.o,$(USER_LIB_SRC))
 ARM64_USER_LIB_OBJ := $(patsubst src/user/lib/%.c,$(BUILD)/arm64/libfinte/%.o,$(USER_LIB_SRC))
