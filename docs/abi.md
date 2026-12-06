@@ -257,3 +257,10 @@ There is no `fork`, no inherited fd, and no ambient permission.
 ## Compatibility contract
 
 The native ABI is versioned with `FINTE_VERSION_*`. The Linux personality has its own syscall-number contract and maps errors to Linux errno values; see [compat.md](compat.md). Adding a native verb is a core ABI change; adding a Linux syscall is a persona change.
+
+## Native user library
+
+The ring-3 syscall ABI has a small freestanding library and `crt0` in
+`src/user/lib/`. Native programs can link `build/libfinte.a` (or the arm64
+archive) for strings, formatted output, malloc/free and file/syscall
+wrappers. See [userlib.md](userlib.md) for the API and limits.

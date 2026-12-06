@@ -57,7 +57,7 @@ Flow Group is an optional organization layer:
 - Architectures: x86_64 and AArch64.
 - Primary validation: QEMU x86_64 (SeaBIOS and OVMF) and QEMU AArch64
   `virt` (direct ELF and AAVMF).
-- Core tests: 24 host tests; 147 core checks on x86_64 and arm64; x86_64
+- Core tests: 25 host tests; 147 core checks on x86_64 and arm64; x86_64
   1-CPU process ABI suite; arm64 platform probes for MMU, GIC/timer, 4-CPU
   SMP, EL0 user mode, the process ABI suite and virtio block storage.
 - User mode: x86_64 ring 3 and arm64 EL0 share one process core with a fd
@@ -84,9 +84,9 @@ Flow Group is an optional organization layer:
 | Boot handoff | Implemented | Parse ACPI/DTB in platform services | `boot.h`, `bootinfo.c`, three producers; PMM consumes the map |
 | Kernel/user boundary | Partial | Small kernel, isolated drivers/services | `src/core/process.c` + x86/arm64 arch backends |
 | Driver framework | Partial | Hybrid kernel/user drivers | in-kernel block/filesystem code |
-| Native ABI | Partial | Stable Finte ABI and native libc | verb ABI; dynamic fd table with dup/dup2/fcntl and shared open-file descriptions, demand-paged and file-backed mmap, mincore/MADV_PAGEOUT/raw-block swap, COW fork, waitpid, exec, signal masks/pending sets/defaults, SIGSTOP/SIGCONT job control, process groups via setpgid/getpgrp and group kill/waitpid, SIGALRM and CPU-time timers, cap transfer, service registry and ET_DYN load on both arches |
+| Native ABI | Partial | Stable Finte ABI and native libc | `libfinte.a` strings/stdio/malloc/file wrappers and `crt0`; dynamic fd table with dup/dup2/fcntl and shared open-file descriptions, demand-paged and file-backed mmap, mincore/MADV_PAGEOUT/raw-block swap, COW fork, waitpid, exec, signal masks/pending sets/defaults, SIGSTOP/SIGCONT job control, process groups via setpgid/getpgrp and group kill/waitpid, SIGALRM and CPU-time timers, cap transfer, service registry and ET_DYN load on both arches |
 | Security model | Partial | Capability revocation, DMA isolation, measured TCB | this directory |
-| Tests | Partial | Full cross-architecture semantic matrix | 24 host, x86 BIOS/UEFI/disk + 1-CPU ABI, arm64 MMU/timer/SMP/user/ABI/disk direct + UEFI |
+| Tests | Partial | Full cross-architecture semantic matrix | 25 host, x86 BIOS/UEFI/disk + 1-CPU ABI, arm64 MMU/timer/SMP/user/ABI/disk direct + UEFI |
 
 ## P0 decisions
 

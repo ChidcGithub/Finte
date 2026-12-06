@@ -185,7 +185,8 @@ signals, threads, file descriptors, synchronization and networking semantics.
 
 - No stable native user ABI.
 - No ABI version negotiation.
-- No native libc.
+- The native libc covers strings, formatted output, malloc and basic file
+  wrappers, but is not POSIX-complete.
 - No general process/thread syscall model.
 - No file-descriptor table in the native ABI.
 - The ring-3 demo uses `-1` for errors.
@@ -198,7 +199,7 @@ signals, threads, file descriptors, synchronization and networking semantics.
 - The exact calling convention on x86_64 and arm64.
 - Whether Threads are exposed as handles or only as Flow attributes.
 - Process and signal semantics, if introduced.
-- Native libc scope and runtime startup.
+- Native libc breadth, thread safety and runtime startup evolution.
 - Filesystem and file-handle model.
 - How capabilities are passed in arguments and messages.
 - Which compatibility layers are worth supporting after the native system is

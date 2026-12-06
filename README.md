@@ -20,13 +20,14 @@ Finte is a from-scratch x86_64/arm64 system core and a small CLI OS. It has its 
 
 ## Status
 
-- **v0.0.2** (nickname **base**), built as `0.0.2-<short commit>`, 24 self-tests passing on Linux/WSL and Windows.
+- **v0.0.2** (nickname **base**), built as `0.0.2-<short commit>`, 25 self-tests passing on Linux/WSL and Windows.
 - **Own boot path**, no GRUB: 512-byte MBR boot sector + CHS stage2 for BIOS, PE32+ UEFI loaders for x86_64 and arm64, and FAT ESPs. `make images` produces x86_64 BIOS/UEFI hybrid media and arm64 UEFI ISO/IMG media.
 - **Boots in QEMU** under SeaBIOS and OVMF, and runs a **CLI shell** with VGA text (BIOS) or a GOP framebuffer (UEFI).
 - **Startup POST** checks boot protocol, boot info, CPU mode, GDT/IDT, kernel mapping, TSC and heap, then runs **147 core checks** before the shell starts.
 - **Disk manager** with MBR/GPT partitions, ATA PIO (BIOS), AHCI (UEFI; firmware Block I/O only if `fw_services`), writable **lfc1 v5** with mode/uid/gid/mtime metadata, a data redo record and incremental sync, writable **ext4** for extent volumes with a clean journal, writable **FAT32**, and writable **NTFS** files (resident and allocated non-resident data). An 8-entry read cache, superblock-last sync, host `lfc1ck.py` validation/compaction, and capability-backed file handles.
 - **Networking**: PCI configuration space discovery of the AMD PCnet-PCI NIC, a polled Ethernet driver, ARP, IPv4, ICMP echo, a DHCP client, DNS A-record resolution, IPv6 link-local addressing, NDP neighbor solicitation/advertisement, and TCP/UDP sockets over both families, including TCP listeners and loopback delivery. The shell's `net` command prints the MAC/address, runs DHCP or configures a static IPv4 address, sets the resolver, resolves host names, resolves ARP, pings, and runs a TCP exchange. Native `socket`/`bind`/`connect`/`sendto`/`recvfrom`/`recvmsg`/`poll` syscalls expose TCP and UDP to user programs; the Linux persona also has `listen`/`accept`/`accept4` and AF_INET6, so a musl program can run IPv4 or IPv6 loopback servers. `netuser` and `netudp` run ring-3 clients (`user net.elf`, `user udp.c`). `make net-test` obtains a QEMU DHCP lease, then runs both clients against host loopback peers; `make linux-test` runs musl IPv4 TCP, IPv6 TCP/UDP and `getaddrinfo` checks; `make net-iommu-test` runs the same exchange with the NIC behind a VT-d second-level domain.
 - **Static and dynamic Linux userspace**: the `linux` shell command runs real static-pie musl binaries and dynamically linked musl binaries in a private ring-3 address space with a Linux initial stack/auxv, `syscall` entry, FS-based TLS, `clone(CLONE_VM)` threads and a scheduler-backed `futex` wait/wake queue. `openat`/`read`/`fstat` and file-backed `mmap` work against initrd and disk files; `execve` replaces the image, standard non-PIE ET_EXEC images load at `0x400000`, and `PT_INTERP` loads `/lib/ld-musl-x86_64.so.1` from the mounted disk, the musl loader opens/maps `/lib/libfoo.so` through the file-backed syscalls and finds `/opt/finte/lib/libbar.so` through `/etc/ld-musl-x86_64.path`, and the initial stack top is randomized over a 16 MiB window. `make linux-test` validates a musl hello (TLS/malloc/clock/getrandom/file mmap), an `execve` transition, dynamic, shared-library and non-PIE+configured-path musl programs, a `pthread_create`/`pthread_join`, a `fork`/`wait4`/`SIGUSR1` exchange, `SA_SIGINFO`/`sigaltstack`, a two-waiter `FUTEX_WAIT`/`FUTEX_WAKE` contention test, and a musl `getaddrinfo`/UDP exchange. This is separate from the older capability-flow `compat` persona.
+- **Native user library**: `build/libfinte.a` provides freestanding string, formatted-output, malloc/free, file and syscall wrappers plus a `crt0` that calls `main`. It is linked into the native x86_64 and arm64 ABI programs; `src/user/libc.c` exercises it in the `abi` suite and reports `libc=OK`. See [docs/userlib.md](docs/userlib.md).
 - **Shell** with `cd`/`pwd`, `write`, `mkdir`, `rm`, `touch`, `cp`, `mv`, `head`, `tail`, `hexdump`, `tree`, `df`, `sync`, history, arrows, home/end/delete and tab completion, in addition to the diagnostic commands.
 - **Accounts and sessions**: `/etc/passwd` and `/etc/shadow` (SHA-256 passwords), `login`/`logout`/`id`/`whoami`, per-session uid/gid, home-directory selection, and owner/group/other checks on shell file operations. New files and directories inherit the session owner on lfc1/ext4; FAT/NTFS do not store POSIX ownership. `make account-test` boots a two-user lfc1 image and proves that neither user can read, list or write the other's home.
 - **Timer preemption**: PIT at 100 Hz on the x86 BSP, calibrated LAPIC timers on x86 APs, and the AArch64 generic timer through GICv2 PPI 30. Flows run with interrupts enabled; the scheduler and verb dispatcher run with them off. The `preempt` command proves two non-yielding flows make progress.
@@ -78,7 +79,7 @@ make image          # hybrid BIOS + UEFI USB image
 make images         # x86_64 + arm64 ISO and IMG release media
 make iso            # both ISO images only
 make user           # build init.elf + ipc.elf (packed into the initrd)
-make test           # 24 extended core self-tests
+make test           # 25 extended core self-tests
 make selfcheck      # startup POST/self-check suite
 make qemu           # BIOS boot, serial console (4 CPUs by default)
 make qemu-uefi      # UEFI/OVMF boot, serial console
@@ -578,7 +579,7 @@ The performance argument is structural: handles are direct indexes, capability c
 - Linux x86_64 persona subset and RAMFS.
 - Host simulator on Linux (ucontext) and Windows (fibers).
 - Startup POST (9 POST checks) and 147 core checks in the kernel.
-- 24 extended self-tests, BIOS/UEFI CLI boot tests, lfc1/ext4/NTFS/FAT32 disk
+- 25 extended self-tests, BIOS/UEFI CLI boot tests, lfc1/ext4/NTFS/FAT32 disk
   tests, writable lfc1 persistence, ext4 writes checked with `e2fsck`, FAT32
   writes checked with `fsck.fat`, TCP over a PCI PCnet NIC in QEMU,
   timer-preemption, boot protocol v1, ring-3 tests,
@@ -587,7 +588,8 @@ The performance argument is structural: handles are direct indexes, capability c
   MADV_PAGEOUT and raw-block swap,
   COW fork, waitpid, exec, signals/sigset, job control, process groups,
   SIGALRM and CPU-time timers, cap transfer, service registry,
-  dynamic shared-object load, churn and blocked-flow abort), arm64 EL0
+  dynamic shared-object load, native libc, churn and blocked-flow abort),
+  arm64 EL0
   user/procs tests, and arm64 virtio disk tests.
 - x86_64 polled NVMe: QEMU UEFI mounts lfc1 from an NVMe namespace, reads and
   writes a file (`make nvme-test`); `make nvme-iommu-test` repeats it with the
@@ -759,6 +761,7 @@ run-gui.ps1          windowed QEMU launcher for Windows (BIOS/UEFI)
 - [Disk manager](docs/disk.md) — block devices, MBR/GPT, NTFS/ext4/lfc1, and the lfc1 format.
 - [Architecture](docs/architecture.md) — objects, flows, scheduling, boot path, design trade-offs.
 - [ABI](docs/abi.md) — handles, capabilities, verbs, messages, errors.
+- [Native user library](docs/userlib.md) — strings, stdio, malloc, file wrappers, crt0 and limits.
 - [Linux persona](docs/compat.md) — syscall coverage, semantics, limits.
 - [Performance](docs/performance.md) — methodology, numbers, what is and isn't measured.
 - [Bootloader](docs/bootloader.md) — own BIOS/UEFI boot path, hybrid image, Rufus.

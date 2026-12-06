@@ -2,6 +2,23 @@
 
 Short notes only. GitHub releases carry the per-commit changes.
 
+## 2026-12-06 — Native user library
+- Added `build/libfinte.a` for the native ABI: freestanding string functions,
+  `printf`/`snprintf`, a first-fit `malloc`/`free`/`calloc`/`realloc`,
+  `open`/`read`/`write`/`close`/`lseek`/`mmap`/`munmap` wrappers, and
+  `crt0` startup for programs that define `main`.
+- Added public headers under `src/user/lib/include/` and build rules for
+  x86_64 and arm64 archives. Existing raw-syscall programs continue to link
+  without pulling library members.
+- Stripped native test ELFs to keep the initrd inside the 192 KiB low-memory
+  window.
+- Added `src/user/libc.c` as an ABI-suite stage; it checks strings,
+  formatting, allocation, file I/O and `getpid`, prints
+  `[libc] string=OK format=OK malloc=OK file=OK`, and adds `libc=OK` to both
+  x86 and arm64 ABI reports.
+- Documented the API, linking model and limitations in
+  [docs/userlib.md](userlib.md).
+
 ## 2026-12-03 — IPv6 link-local, NDP and AF_INET6 sockets
 - Added an IPv6 packet path: 40-byte headers, ICMPv6 checksums, TCP/UDP
   checksums, link-local address derivation from the MAC (`fe80::/64`,

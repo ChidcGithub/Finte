@@ -350,7 +350,7 @@ A Windows process is holding the directory. Close QEMU/editors or remove
 
 ## Test matrix
 
-- WSL Ubuntu 26.04 / GCC 15 / QEMU 10.2 SeaBIOS: 24 host tests, BIOS CLI boot
+- WSL Ubuntu 26.04 / GCC 15 / QEMU 10.2 SeaBIOS: 25 host tests, BIOS CLI boot
   test, boot protocol v1 with E820 and ramdisk module, kernel POST, USB
   mass-storage boot, VGA screenshot, PS/2 keyboard, timer preemption
   (`preempt=OK`), ring-3 `user`/`procs`, 4-CPU SMP boot.

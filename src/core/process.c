@@ -5240,6 +5240,8 @@ int finte_proc_abi_test(void)
     hal_console_write("[abi] stage service done\n", 26);
     int bad_rc = finte_usermode_run("bad.elf");
     int dyn_rc = finte_usermode_run("dyn.elf");
+    int libc_rc = finte_usermode_run("libc.elf");
+    hal_console_write("[abi] stage libc done\n", 22);
     int churn_rc = finte_proc_churn(8);
 
     /* A process blocked in ipc_recv must keep its space alive until aborted,
@@ -5270,7 +5272,7 @@ int finte_proc_abi_test(void)
                          "[abi] space=%s user=%s fork=%s wait=%s cow=%s "
                          "filemap=%s exec=%s signal=%s sigset=%s job=%s "
                          "pgroup=%s alarm=%s cputime=%s fdtab=%s vm=%s "
-                         "cap=%s service=%s bad=%s dyn=%s churn=%s "
+                         "cap=%s service=%s bad=%s dyn=%s libc=%s churn=%s "
                          "blocked=%s\n",
                          ok_str(space_ok), ok_str(abi == 0),
                          ok_str(fork_rc == 0), ok_str(wait_rc == 0),
@@ -5282,7 +5284,8 @@ int finte_proc_abi_test(void)
                          ok_str(fdtab_rc == 0), ok_str(vm_rc == 0),
                          ok_str(cap_rc == 0), ok_str(svc_rc == 0),
                          ok_str(bad_rc == 0), ok_str(dyn_rc == 0),
-                         ok_str(churn_rc == 0), ok_str(blocked_ok));
+                         ok_str(libc_rc == 0), ok_str(churn_rc == 0),
+                         ok_str(blocked_ok));
     if (n > 0) {
         hal_console_write(buf, (size_t)n);
     }
@@ -5292,6 +5295,6 @@ int finte_proc_abi_test(void)
             sig_rc == 0 && sigset_rc == 0 && job_rc == 0 &&
             pgroup_rc == 0 && alarm_rc == 0 && cputime_rc == 0 &&
             fdtab_rc == 0 && vm_rc == 0 && cap_rc == 0 && svc_rc == 0 &&
-            bad_rc == 0 && dyn_rc == 0 && churn_rc == 0 &&
+            bad_rc == 0 && dyn_rc == 0 && libc_rc == 0 && churn_rc == 0 &&
             blocked_ok) ? 0 : FINTE_ERR_STATE;
 }

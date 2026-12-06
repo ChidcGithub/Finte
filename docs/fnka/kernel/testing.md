@@ -27,7 +27,7 @@ a named platform.
 | Level | Purpose | Current examples |
 | --- | --- | --- |
 | Compile-time | Types, warnings, architecture builds | `make all`, `make images`, `build-win.bat` |
-| Unit tests | Objects, caps, queues, allocators, boot protocol, PMM, address spaces | `make test` (24 host tests) |
+| Unit tests | Objects, caps, queues, allocators, boot protocol, PMM, address spaces | `make test` (25 host tests) |
 | Kernel self-tests | Controlled kernel environment | 147 checks, 6 sections |
 | QEMU boot tests | Startup, shell, exceptions, timers | `make qemu-test`, `make qemu-uefi-test` |
 | Integration tests | Userland, IPC, storage, drivers | `make qemu-disk-test`, `procs`, `services` |
@@ -37,7 +37,7 @@ a named platform.
 ## 3. Current commands
 
 ```bash
-make test                 # 24 host tests
+make test                 # 25 host tests
 make selfcheck            # 147 core checks on the host
 make qemu-test            # BIOS boot and CLI checks
 make qemu-uefi-test       # UEFI/OVMF boot and CLI checks

@@ -46,7 +46,14 @@ ARM64_USER_CFLAGS := --target=$(ARM64_TARGET) -std=c11 -O2 -ffreestanding \
                      -fno-unwind-tables -fno-asynchronous-unwind-tables \
                      -mno-outline-atomics -mgeneral-regs-only -mstrict-align \
                      -Wall -Wextra
-USER_PROGS := init ipc abi fork exec signal kill cap bad svc svc_client dyn wait cow filemap sigset job pgroup alarm cputimer fdtab vm fdchild exit block net udp stack aslr
+USER_CFLAGS += -Isrc/user -Isrc/user/lib/include
+ARM64_USER_CFLAGS += -Isrc/user -Isrc/user/lib/include
+USER_PROGS := init ipc abi fork exec signal kill cap bad svc svc_client dyn wait cow filemap sigset job pgroup alarm cputimer fdtab vm fdchild exit block net udp stack aslr libc
+USER_LIB_SRC := $(wildcard src/user/lib/*.c)
+USER_LIB_OBJ := $(patsubst src/user/lib/%.c,$(BUILD)/libfinte/%.o,$(USER_LIB_SRC))
+ARM64_USER_LIB_OBJ := $(patsubst src/user/lib/%.c,$(BUILD)/arm64/libfinte/%.o,$(USER_LIB_SRC))
+AR ?= ar
+ARM64_AR ?= aarch64-linux-gnu-ar
 USER_ELF := $(addprefix $(BUILD)/,$(addsuffix .elf,$(USER_PROGS)))
 ARM64_USER_ELF := $(addprefix $(BUILD)/arm64/,$(addsuffix .elf,$(USER_PROGS)))
 
@@ -112,10 +119,19 @@ $(BUILD)/arm64/obj/%.o: %.S
 	@mkdir -p $(dir $@)
 	$(ARM64_CC) --target=$(ARM64_TARGET) -c $< -o $@
 
-$(BUILD)/arm64/%.elf: src/user/%.c src/user/syscall.h src/user/user_arm64.ld
+$(BUILD)/arm64/libfinte/%.o: src/user/lib/%.c $(wildcard src/user/lib/include/*.h)
+	@mkdir -p $(BUILD)/arm64/libfinte
+	$(ARM64_CC) $(ARM64_USER_CFLAGS) -c $< -o $@
+
+$(BUILD)/arm64/libfinte.a: $(ARM64_USER_LIB_OBJ)
+	$(ARM64_AR) rcs $@ $^
+
+$(BUILD)/arm64/%.elf: src/user/%.c src/user/syscall.h src/user/user_arm64.ld \
+                      $(BUILD)/arm64/libfinte.a
 	@mkdir -p $(BUILD)/arm64
 	$(ARM64_CC) $(ARM64_USER_CFLAGS) -c $< -o $(BUILD)/arm64/$*.o
-	$(ARM64_LD) -T src/user/user_arm64.ld -o $@ $(BUILD)/arm64/$*.o
+	$(ARM64_LD) -s -T src/user/user_arm64.ld -o $@ $(BUILD)/arm64/$*.o \
+	  $(BUILD)/arm64/libfinte.a
 
 $(BUILD)/arm64/libsvc.so: src/user/libsvc.c src/user/libsvc_arm64.ld
 	@mkdir -p $(BUILD)/arm64
@@ -229,7 +245,7 @@ bootloader: $(BUILD)/boot.bin $(BUILD)/stage2.bin
 
 initrd: $(BUILD)/initrd.bin
 
-user: $(USER_ELF) $(BUILD)/libsvc.so
+user: $(USER_ELF) $(BUILD)/libsvc.so $(BUILD)/libfinte.a
 
 $(BUILD)/finte: $(HOST_SRC) $(HEADERS) $(VERSION_HEADER)
 	@mkdir -p $(BUILD)
@@ -305,10 +321,19 @@ $(BUILD)/libsvc.so: src/user/libsvc.c src/user/libsvc_x86.ld
 	$(LD) -m elf_x86_64 -shared -nostdlib -T src/user/libsvc_x86.ld \
 	  -o $@ $(BUILD)/libsvc.o
 
-$(BUILD)/%.elf: src/user/%.c src/user/syscall.h src/user/user.ld
+$(BUILD)/libfinte/%.o: src/user/lib/%.c $(wildcard src/user/lib/include/*.h)
+	@mkdir -p $(BUILD)/libfinte
+	$(CC) $(USER_CFLAGS) -c $< -o $@
+
+$(BUILD)/libfinte.a: $(USER_LIB_OBJ)
+	$(AR) rcs $@ $^
+
+$(BUILD)/%.elf: src/user/%.c src/user/syscall.h src/user/user.ld \
+                $(BUILD)/libfinte.a
 	@mkdir -p $(BUILD)
 	$(CC) $(USER_CFLAGS) -c $< -o $(BUILD)/$*.o
-	$(LD) -m elf_x86_64 -T src/user/user.ld -o $@ $(BUILD)/$*.o
+	$(LD) -m elf_x86_64 -s -T src/user/user.ld -o $@ $(BUILD)/$*.o \
+	  $(BUILD)/libfinte.a
 
 $(BUILD)/finte.img: $(BUILD)/boot.bin $(BUILD)/stage2.bin $(BUILD)/kernel64.bin \
                     $(BUILD)/initrd.bin $(BUILD)/uefi/BOOTX64.EFI \
