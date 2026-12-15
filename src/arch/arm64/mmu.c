@@ -1,14 +1,16 @@
 /* Early AArch64 identity map.
  *
  * 39-bit or 48-bit VA (from the firmware TCR), 4 KiB granule, 2 MiB identity
- * blocks. RAM ranges come from the UEFI memory map or the discovered platform
- * snapshot; device blocks (PL011, GICv2/v3, SMMUv3, discovered virtio-mmio
- * transports) come from platform discovery. Everything else is left invalid.
+ * blocks. The identity map covers the first 8 GiB so RAM above 4 GiB can be
+ * used by SMMU stage-2 domains. RAM ranges come from the UEFI memory map or
+ * the discovered platform snapshot; device blocks (PL011, GICv2/v3, SMMUv3,
+ * discovered virtio-mmio transports) come from platform discovery.
+ * Everything else is left invalid.
  */
 #include "finte/finte.h"
 #include "finte/platform.h"
 
-#define ARM64_MAP_GB 4u
+#define ARM64_MAP_GB 8u
 
 _Static_assert(sizeof(uint64_t) == 8, "AArch64 page tables need 64-bit entries");
 
@@ -59,10 +61,14 @@ static int is_device_block(const fboot_info_t *bi, uint64_t base, uint64_t len)
         overlaps(base, len, pi->gicd_base, pi->gicd_size) ||
         overlaps(base, len, pi->gicc_base, pi->gicc_size) ||
         overlaps(base, len, pi->gicr_base, pi->gicr_size) ||
-        overlaps(base, len, pi->smmu_base, pi->smmu_size) ||
         overlaps(base, len, pi->pcie_ecam_base, pi->pcie_ecam_size) ||
         overlaps(base, len, pi->pcie_mmio_base, pi->pcie_mmio_size)) {
         return 1;
+    }
+    for (uint32_t i = 0; i < pi->smmu_count; i++) {
+        if (overlaps(base, len, pi->smmus[i].base, pi->smmus[i].size)) {
+            return 1;
+        }
     }
     for (uint32_t i = 0; i < pi->virtio_mmio_count; i++) {
         if (overlaps(base, len, pi->virtio_mmio[i].base,

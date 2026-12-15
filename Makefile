@@ -110,7 +110,8 @@ ARM64_OBJ := $(patsubst %.c,$(BUILD)/arm64/obj/%.o,$(ARM64_SRC)) \
         update-test iommu-test install-test capacity-test linux-test linux-fixtures \
         user clean FORCE usersh-test init-test driver-test sdk sdk-test aout-test \
         arm64 arm64-test arm64-uefi-test arm64-gicv3-test arm64-smmu-test \
-        arm64-driver-test arm64-uefi-smmu-test arm64-disk-test arm64-uefi-disk-test \
+        arm64-driver-test arm64-uefi-smmu-test arm64-uefi-driver-test \
+        arm64-disk-test arm64-uefi-disk-test \
         abi-test qemu-arm64 images iso vmware nvme-test nvme-iommu-test \
         xhci-test xhci-iommu-test
 
@@ -243,6 +244,16 @@ arm64-uefi-smmu-test: $(BUILD)/finte-arm64.iso $(BUILD)/disk-test.img $(BUILD)/s
 	  QEMU_ARM64_MACHINE=virt,gic-version=3,iommu=smmuv3 \
 	  EXPECT_GIC=v3 EXPECT_SMMU=probed \
 	  QEMU_ARM64_UEFI_LOG=$(BUILD)/arm64-uefi-smmu.log \
+	  AAVMF_CODE=$(AAVMF_CODE) AAVMF_VARS=$(AAVMF_VARS) \
+	  bash tools/qemu_arm64_uefi_test.sh
+
+arm64-uefi-driver-test: $(BUILD)/finte-arm64-driver.iso $(BUILD)/disk-test.img $(BUILD)/swap.img
+	bash tools/retry.sh env QEMU_ARM64=$(QEMU_ARM64) \
+	  QEMU_ARM64_MACHINE=virt,highmem=off,gic-version=3,iommu=smmuv3 \
+	  QEMU_ARM64_EXTRA_ARGS="-device edu,dma_mask=0xFFFFFFFF" \
+	  QEMU_ARM64_ISO=$(BUILD)/finte-arm64-driver.iso \
+	  EXPECT_GIC=v3 EXPECT_SMMU=probed EXPECT_DRIVER=1 \
+	  QEMU_ARM64_UEFI_LOG=$(BUILD)/arm64-uefi-driver.log \
 	  AAVMF_CODE=$(AAVMF_CODE) AAVMF_VARS=$(AAVMF_VARS) \
 	  bash tools/qemu_arm64_uefi_test.sh
 
@@ -826,6 +837,16 @@ $(BUILD)/esp-arm64.img: $(BUILD)/uefi/BOOTAA64.EFI $(BUILD)/finte-arm64.elf \
 	$(PYTHON) tools/mkesp.py --out $@ --size-mb 16 \
 	  --add EFI/BOOT/BOOTAA64.EFI=$(BUILD)/uefi/BOOTAA64.EFI \
 	  --add EFI/FINTE/KERNEL.ELF=$(BUILD)/finte-arm64.elf
+
+$(BUILD)/esp-arm64-driver.img: $(BUILD)/uefi/BOOTAA64.EFI \
+                               $(BUILD)/finte-arm64-driver.elf tools/mkesp.py
+	$(PYTHON) tools/mkesp.py --out $@ --size-mb 16 \
+	  --add EFI/BOOT/BOOTAA64.EFI=$(BUILD)/uefi/BOOTAA64.EFI \
+	  --add EFI/FINTE/KERNEL.ELF=$(BUILD)/finte-arm64-driver.elf
+
+$(BUILD)/finte-arm64-driver.iso: $(BUILD)/esp-arm64-driver.img tools/mkiso.py
+	$(PYTHON) tools/mkiso.py --arch arm64 --efi $(BUILD)/esp-arm64-driver.img \
+	  --out $@
 
 # Architecture-labelled disk images. x86_64 keeps the hybrid BIOS/UEFI image;
 # arm64 wraps the FAT16 ESP used by the ISO in an MBR.

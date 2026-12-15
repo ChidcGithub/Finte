@@ -165,8 +165,10 @@ services, not the interrupt controller, timer or boot console.
   for a non-serial console.
 - arm64 has EL0 user mode, init/services, shared device registry selftests and
   an SMMUv3-backed user-space driver DMA path for the allowlisted QEMU PCIe
-  edu test device (bounded single-SMMU/<4 GiB/polled-queue scope; ACPI PCIe
-  discovery and physical hardware validation remain open).
+  edu test device under both DTB and ACPI (multi-SMMU/wider-SID geometry and
+  39-bit IPA dynamic tables; live tests cover one 16-bit SMMU below 4 GiB with
+  wired event interrupts and polling fallback; physical >4 GiB DMA, MSI/ITS
+  and physical hardware validation remain open).
 - The device manager is kernel-resident and delegates only via the init-held
   device-manager capability; there is no user-space device-manager service or
   driver matching/hotplug layer.

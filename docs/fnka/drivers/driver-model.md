@@ -6,8 +6,9 @@
 > space with VT-d confinement and restart tests, and the same ring-3 driver
 > host is confined by arm64 SMMUv3 on the QEMU PCIe `edu` path. Kernel-critical
 > storage/console/network/input drivers remain kernel-resident; arm64 SMMU
-> support is bounded to the tested DTB/PCIe path (ACPI PCIe discovery, wider
-> domains and physical hardware remain open).
+> support covers the tested DTB and ACPI PCIe `edu` paths (multi-SMMU/wider
+> geometry in code/host tests, live one-SMMU/16-bit/<4 GiB; physical hardware
+> and MSI/ITS remain open).
 >
 > **Normative for:** where drivers run, how they receive resources, their
 > lifecycle and their failure boundaries.
@@ -36,7 +37,7 @@ Every kernel-resident driver increases the trusted computing base.
 | xHCI USB | Kernel | Boot HID keyboard and USB BOT storage on x86 UEFI; optional VT-d protection |
 | Virtio-mmio | Kernel | arm64 legacy/modern block enumerated from platform discovery; pass-through DMA (not behind the PCIe-only QEMU SMMU) |
 | PCnet NIC | Kernel | Polled x86 PCI network driver; optional VT-d protection |
-| QEMU edu test device | User space (`drvhost.elf`) | First non-critical user-space driver: explicit MMIO/IRQ/DMA/queue caps, VT-d (x86) or SMMUv3 (arm64 DTB PCIe) window, fault/restart containment |
+| QEMU edu test device | User space (`drvhost.elf`) | First non-critical user-space driver: explicit MMIO/IRQ/DMA/queue caps, VT-d (x86) or SMMUv3 (arm64 DTB/ACPI PCIe) window, fault/restart containment |
 | Disk manager / partitions | Kernel | MBR/GPT parsing |
 | lfc1 / ext4 / NTFS / FAT32 | Kernel | Filesystem implementations |
 | Console / serial / GOP | Kernel | Early output and shell |
@@ -51,13 +52,15 @@ enumeration/claim/mapping/allocation/IRQ/fault-info/release/reset; VT-d device
 window replacement/revocation/fault readback; and a ring-3 driver host
 (`src/user/drvhost.c`) driving QEMU `edu` with restricted-rights denial,
 DMA confinement, and kill/restart containment. Kernel-critical drivers remain
-kernel-resident; PCI I/O-port devices, hotplug, ACPI MCFG/DSDT PCIe
-enumeration, multi-SMMU/>4 GiB SMMU domains, and a user-space device-manager
-service remain open. x86 VT-d confines claimed device windows; unclaimed
-devices keep their bring-up placement. arm64 discovers SMMUv3 (DTB/ACPI IORT),
-attaches DTB PCIe StreamIDs to stage-2 translation domains and enforces
-granted DMA windows for the QEMU `edu` driver host; see
-[arm64-smmu.md](arm64-smmu.md).
+kernel-resident; PCI I/O-port devices, hotplug, arbitrary PCIe enumeration,
+live multi-SMMU/>4 GiB validation and a user-space device-manager service
+remain open. x86 VT-d confines claimed device windows; unclaimed devices keep
+their bring-up placement. arm64 discovers SMMUv3 and PCIe ECAM/MMIO/ID
+mappings from DTB or ACPI (MCFG/DSDT/IORT), probes up to four SMMU instances,
+attaches StreamIDs to stage-2 translation domains with dynamic tables and
+explicit teardown, delivers event faults through a wired SPI handler with
+polling fallback, and enforces granted DMA windows for the QEMU `edu` driver
+host; see [arm64-smmu.md](arm64-smmu.md).
 
 ## 3. Target placement
 
@@ -172,17 +175,20 @@ different call and IPC mechanisms.
 - Kernel-critical drivers remain in the kernel and no user-space device
   manager service exists yet (init delegates the manager cap to driver hosts).
 - The user-space driver host runs on x86 QEMU (Q35 + Intel VT-d + QEMU edu)
-  and arm64 QEMU (`-M virt,highmem=off,iommu=smmuv3` + PCIe `edu`,
-  `make arm64-driver-test`); PCI I/O-port devices need a resource grant for
-  port ranges, hotplug/bus matching is absent, and arm64 SMMU support is
-  bounded to the DTB single-SMMU/<4 GiB/polled-queue path (ACPI PCIe
-  discovery and wider domains remain open; see `arm64-smmu.md`).
+  and arm64 QEMU (`-M virt,highmem=off,iommu=smmuv3` + PCIe `edu` under both
+  DTB `arm64-driver-test` and AAVMF ACPI `arm64-uefi-driver-test`); PCI
+  I/O-port devices need a resource grant for port ranges, hotplug/bus matching
+  is absent, and live arm64 SMMU coverage is one 16-bit SMMU with <4 GiB DMA
+  pages (multi-SMMU/wider SID parsing and tables exist; MSI/ITS, >4 GiB device
+  DMA and physical validation remain open; see `arm64-smmu.md`).
 - IRQ grants validate/reserve the line and expose bind/ack; hardware INTx/MSI
   delivery into user-space event queues is not implemented yet (the edu driver
   uses MMIO/DMA status while acknowledging its bound IRQ).
 - VT-d fault/restart coverage is on x86 QEMU; arm64 SMMUv3 fault/restart
-  containment is covered by `make arm64-driver-test` for the allowlisted
-  QEMU PCIe edu device, while other arm64 devices remain pass-through.
+  containment is covered by `make arm64-driver-test` (DTB) and
+  `make arm64-uefi-driver-test` (ACPI) for the allowlisted QEMU PCIe edu
+  device, including wired event interrupt delivery, while other arm64 devices
+  remain pass-through.
 - The x86 UEFI path exits firmware services; storage uses AHCI, polled NVMe
   and xHCI USB mass storage, input uses PS/2/serial or the xHCI boot keyboard.
   USB3 SuperSpeed companion descriptors and hubs remain unsupported.
@@ -210,6 +216,10 @@ different call and IPC mechanisms.
 - `make driver-test`: Q35 + Intel VT-d + QEMU edu, shell-less init/driver-host
   boot. Verifies `driver edu0 probe OK`, `iommu=OK`, resources granted/released,
   kill/restart recovery (`restart #1 OK`), no shell prompt.
+- `make arm64-driver-test` / `make arm64-uefi-driver-test`: arm64 SMMUv3 + PCIe
+  edu under DTB and AAVMF ACPI, verifying `arm64 smmu: event irq intid=106`,
+  mapped DMA, unmapped fault (`0x3f000000`), release/revoke/domain teardown and
+  restart re-attach.
 - `make iommu-test`: VT-d mapped/unmapped DMA self-test regression.
 - Host/core self-check: device registry/register/info/rights checks on x86_64
   and arm64 (9 sections / 422 checks).

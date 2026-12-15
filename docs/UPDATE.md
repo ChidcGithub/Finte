@@ -2,6 +2,39 @@
 
 Short notes only. GitHub releases carry the per-commit changes.
 
+## 2026-12-16 — arm64 ACPI PCIe discovery and wider SMMUv3
+- Added bounded ACPI MCFG parsing (segment-0 ECAM base/size/bus range), direct
+  FADT/DSDT handling with a bounded AML scan of `PCI0` `_CRS` resource
+  templates for the PCIe MMIO window and ECAM fallback, and IORT root-complex
+  ID-mapping extraction across multiple SMMUv3 nodes (base and event GSIV).
+  Extended FDT SMMU discovery to event SPIs and a bounded list of PCIe
+  `iommu-map` tuples resolved to SMMU indices after the tree walk; missing or
+  mismatched mappings fail closed at claim time.
+- Extended `fplatform_info_t` with up to four SMMU instances and eight
+  PCIe ID-mapping entries. Generalised the arm64 SMMUv3 driver to probe every
+  instance, size sparse two-level stream tables for 8..20-bit StreamIDs
+  (fixed split 8), allocate stage-2 L2/L3 tables dynamically over the full
+  39-bit IPA range, use unique 16-bit VMIDs, serialize per-SMMU state with
+  IRQ-safe locks and free all domain tables on revoke/window replacement.
+  Expanded the arm64 identity map to 8 GiB and the PMM window to include high
+  RAM above 4 GiB when present (live QEMU edu tests remain below 4 GiB).
+- Added `src/platform/arm64/gic.h` + GIC wired SPI registration/dispatch
+  (Group 1 NS, edge, priority, boot-CPU affinity on GICv3/GICv2 targets) and
+  wired the SMMUv3 event queue interrupt from DTB event SPI / ACPI IORT event
+  GSIV with `IRQ_CTRL.EVENTQ_IRQEN` and polling fallback. Both driver tests
+  log `arm64 smmu: event irq intid=106` before the stage-2 translation fault.
+- Added `build/finte-arm64-driver.iso` and `make arm64-uefi-driver-test`
+  (AAVMF + `virt,highmem=off,gic-version=3,iommu=smmuv3 -device
+  edu,dma_mask=0xFFFFFFFF`), extended the UEFI test script with driver/ISO/
+  extra-arg switches and event-IRQ assertions, and added the CI step.
+- Updated the host `platform discovery` test (two-SMMU FDT/ACPI, MCFG/DSDT
+  ECAM+MMIO, DSDT fallback, IORT mappings, malformed atomicity, stream-table
+  geometry bounds) and refreshed SMMU/DMA/driver/device/arm64/security/
+  threat/testing/boot/interrupt/memory/hardware-validation/status/README
+  docs. Remaining limits: live >4 GiB device DMA, MSI/ITS, shared/combined
+  interrupt lines, live multi-SMMU/wider-SID hardware and physical arm64
+  validation.
+
 ## 2026-12-16 — arm64 SMMUv3 translation domains and DMA enforcement
 - Extended `src/platform/arm64/smmu.c` from ID probe to a working SMMUv3
   driver: two-level stream table (split 8, 16-bit StreamID), 16-entry command

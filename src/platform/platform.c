@@ -76,6 +76,24 @@ uint64_t finte_platform_default_ram_base_arm64(void)
     return 0x40000000ull;
 }
 
+uint32_t finte_platform_smmu_stream_split(uint32_t sid_bits)
+{
+    if (sid_bits < FPLATFORM_SMMU_SID_MIN ||
+        sid_bits > FPLATFORM_SMMU_SID_MAX) {
+        return 0;
+    }
+    return FPLATFORM_SMMU_STREAM_SPLIT;
+}
+
+uint32_t finte_platform_smmu_stream_l1_entries(uint32_t sid_bits)
+{
+    uint32_t split = finte_platform_smmu_stream_split(sid_bits);
+    if (!split) {
+        return 0;
+    }
+    return 1u << (sid_bits - split);
+}
+
 void finte_platform_init_arm64(const fboot_info_t *bi, uint64_t direct_dtb)
 {
     fplatform_info_t info;
@@ -136,7 +154,7 @@ void finte_platform_init_arm64(const fboot_info_t *bi, uint64_t direct_dtb)
         }
     }
 #if defined(__aarch64__) || defined(_M_ARM64)
-    if (info.has_smmu && info.smmu_base) {
+    if (info.smmu_count) {
         (void)finte_platform_smmu_probe(&info);
     }
 #endif

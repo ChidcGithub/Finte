@@ -45,7 +45,7 @@
 | --- | --- |
 | Ring 3/EL0 → kernel syscall | x86_64 ring 3 and arm64 EL0; user pointers validated |
 | Kernel → firmware | Boot-time only; both UEFI loaders exit Boot Services |
-| Kernel → device | Kernel-critical drivers are in-kernel; x86 VT-d confines selected kernel DMA devices and claimed user-space device windows (QEMU edu driver host); arm64 SMMUv3 confines claimed DTB PCIe edu windows (single-SMMU/<4 GiB/polled-queue bounds), while other devices remain pass-through |
+| Kernel → device | Kernel-critical drivers are in-kernel; x86 VT-d confines selected kernel DMA devices and claimed user-space device windows (QEMU edu driver host); arm64 SMMUv3 confines claimed DTB/ACPI PCIe edu windows (multi-SMMU/wider-SID geometry, dynamic 39-bit IPA tables, explicit teardown, wired event IRQ with polling fallback; live one-SMMU/16-bit/<4 GiB), while other devices remain pass-through |
 | Bootloader → kernel | Boot Protocol v1 validated by the kernel; Secure Boot signing/A-B update paths exist when keys are configured |
 | Flow → Flow | Capability and page-table isolation |
 | Service → service | Channels and explicit Arena caps |
@@ -151,11 +151,13 @@ map arbitrary physical memory or program arbitrary device registers.
   uses the provisional v0.1 rights vocabulary.
 - x86 VT-d protects selected kernel DMA devices (PCnet/AHCI/NVMe/xHCI) and
   claimed user-space driver windows (QEMU edu); other devices remain
-  pass-through. arm64 SMMUv3 attaches claimed DTB PCIe `edu` StreamIDs to
-  stage-2 domains and enforces granted DMA windows with fault/restart
-  coverage (`make arm64-driver-test`); other arm64 devices (virtio-mmio,
-  kernel drivers) remain pass-through, and ACPI PCIe discovery/multi-SMMU/
-  >4 GiB domains are still open.
+  pass-through. arm64 SMMUv3 discovers PCIe/SMMU topology from DTB or ACPI
+  (MCFG/DSDT/IORT), attaches claimed PCIe `edu` StreamIDs to stage-2 domains,
+  frees domain tables on revoke and enforces granted DMA windows with wired
+  event IRQ/polling fault/restart coverage (`make arm64-driver-test` and
+  `make arm64-uefi-driver-test`); other arm64 devices (virtio-mmio, kernel
+  drivers) remain pass-through, and live multi-SMMU/>4 GiB DMA, MSI/ITS and
+  physical hardware validation are still open.
 - The first isolated user-space driver host drives only the allowlisted QEMU
   edu test device. Kernel-critical storage/network/input/console drivers remain
   kernel-resident; there is no user-space device-manager service, PCI I/O-port
@@ -168,9 +170,10 @@ map arbitrary physical memory or program arbitrary device registers.
 - Boot Protocol v1 is validated and PMM consumes the memory map; arm64 parses
   ACPI/DTB through bounded platform parsers into a fixed platform snapshot
   (RAM/UART/GICv2/GICv3/timer/PSCI/SMMUv3/PCIe/virtio-mmio) and SMMUv3
-  stage-2/stream-table DMA enforcement on the QEMU DTB path, while a full
-  device model (PCIe/DSDT/AML, stream-ID topology) and physical-hardware
-  validation remain open.
+  stage-2/stream-table DMA enforcement on the QEMU DTB and UEFI/ACPI paths,
+  while a full device model (arbitrary PCIe/DSDT/AML binding, stream-ID
+  topology beyond the bounded parser), live >4 GiB/MSI validation and
+  physical-hardware validation remain open.
 - Compatibility runtimes are isolated under `src/compat/` with compile/persona
   guards: the Linux translator requires `FINTE_PERSONA_LINUX`; the x86_64
   ring-3 runtime routes file/process/memory operations through

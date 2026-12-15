@@ -1,10 +1,11 @@
 # Device model
 
 > **Status:** Partial/implemented core — a generic device registry/manager,
-> explicit device capability resource grants and a first ring-3 driver host
-> exist; allowlisted x86 PCI discovery (QEMU edu) is implemented, while general
-> bus matching, hotplug, platform discovery and arm64 device backends remain
-> open.
+> explicit device capability resource grants and a ring-3 driver host exist;
+> allowlisted QEMU `edu` discovery is implemented on x86 PCI and on arm64
+> through DTB or ACPI MCFG/DSDT/IORT PCIe resources, with SMMUv3/IOMMU window
+> hooks. General bus matching, hotplug, arbitrary device binding and a
+> user-space device-manager service remain open.
 >
 > **Normative for:** device identity, discovery, registry, resource assignment
 > and lifecycle.
@@ -37,8 +38,14 @@
   its IOMMU window, unmaps/frees granted DMA/queue pages, clears IRQ/DMA grant
   state and marks the device stopped/faulted so a restarted driver can claim it
   without stale authority. Explicit `DEV_RELEASE` does the same on demand.
-- General driver matching, hotplug, platform/ACPI/DTB enumeration and arm64
-  device backends remain unimplemented.
+- arm64 platform discovery (`src/platform/arm64/device_platform.c`) enumerates
+  the allowlisted QEMU PCIe `edu` device through the DTB or ACPI-discovered
+  ECAM, assigns its BAR from the discovered PCIe memory window, and routes
+  device windows/revocation/faults through the SMMUv3 driver using DTB
+  `iommu-map` or ACPI IORT root-complex ID mappings (up to four SMMU instances,
+  fail-closed on probe/mapping/range failure).
+- General driver matching, hotplug, arbitrary PCIe device binding and a
+  user-space device-manager service remain unimplemented.
 
 ## 2. Target model
 
@@ -90,9 +97,10 @@ capability returned by `DEV_CLAIM`:
 Claim requests are first narrowed to `FINTE_R_DEVICE_RES`; unknown/zero rights
 are rejected. The kernel validates the required right on every resource
 operation, maps only the granted windows into the owner process and records the
-owner. The x86 platform hook enables memory decode + bus mastering on claim
-and disables bus mastering on release/reset. VT-d maps only the owner DMA +
-queue pages; claim/release installs/replaces/revokes that window. On teardown
+owner. The x86 and arm64 platform hooks enable memory decode + bus mastering on
+claim and disable bus mastering on release/reset. VT-d/SMMUv3 maps only the
+owner DMA + queue pages; claim/release installs/replaces/revokes and tears
+down that domain window. On teardown
 the manager unmaps and frees granted pages, clears rights/owner, advances the
 device node revocation epoch (invalidating stale/duplicated device caps even
 across same-process reclaim) and makes the device reclaimable. The initial
@@ -127,14 +135,17 @@ user-space service.
 
 - Registry/manager is kernel-resident; no user-space device-manager service
   and no driver matching framework yet.
-- Bus discovery is allowlisted x86 PCI (`edu`) only; no ACPI/DTB parsing, no
-  bridges/SR-IOV, no PCI I/O-port grants, no arm64 platform devices.
+- Bus discovery is allowlisted QEMU `edu` only: x86 PCI and arm64 PCIe via
+  DTB `pci-host-ecam-generic` or ACPI MCFG + bounded DSDT PCI0 resource scan
+  (segment 0). No arbitrary devices, bridges/SR-IOV, PCI I/O-port grants,
+  hotplug or non-allowlisted platform devices.
 - No hotplug or surprise-removal path.
 - Resource revocation happens on explicit release or owner exit; there is no
   preemptive revoke while the owning process remains alive.
-- IRQ bind/ack tracks the bound line, but hardware interrupt delivery into a
-  user-space event/queue object is not implemented yet (the edu driver polls
-  the device completion bit).
+- IRQ bind/ack tracks the bound line, but user-space hardware interrupt
+  delivery into an event/queue object is not implemented yet (the edu driver
+  polls the device completion bit). Kernel-resident arm64 SMMU event faults do
+  use a wired SPI handler with polling fallback; MSI/ITS delivery is open.
 - Device health is limited to owner-exit fault release and restart; no
   per-device error counters or recovery policy beyond init restart.
 
@@ -158,6 +169,11 @@ user-space service.
 - `make driver-test` (Q35 + Intel VT-d + QEMU edu): `[init] driver edu0 probe OK`,
   `driver edu0 iommu=OK`, `resources granted OK`, `resources released OK`,
   `driver edu0 restart #1 OK`, `[init] PASS`, no shell.
+- `make arm64-driver-test` / `make arm64-uefi-driver-test` (QEMU virt + SMMUv3
+  + PCIe edu, DTB and AAVMF ACPI): wired event IRQ delivery, mapped DMA,
+  unmapped fault `0x3f000000`, release/revoke/domain teardown, restart
+  re-attach and full arm64 ABI/procs suite. The UEFI run also proves ACPI
+  MCFG/DSDT PCIe ECAM/MMIO discovery and IORT root-complex/SMMU mapping.
 - Host/core self-check: device registry register/info/invalid-register checks
   on x86_64 and arm64 (9 sections / 422 checks).
 - No hotplug or surprise-removal test yet.

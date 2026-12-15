@@ -24,7 +24,8 @@ ok=1
 for pat in \
     'arm64 platform: source=dtb' \
     'smmu=probed' \
-    'arm64 smmu: active sid_bits=16 queue_log2=4' \
+    'arm64 smmu: active sid_bits=16 queue_log2=4 irq=106' \
+    'arm64 smmu: event irq intid=106' \
     'arm64 smmu: fault type=0x10 sid=0x10 addr=0x3f000000' \
     'arm64 self-check: PASS' \
     '\[init\] policy mode=selftest services=3' \

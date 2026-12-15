@@ -2,9 +2,11 @@
 
 > **Status:** Partial — x86_64 has an IDT, exceptions, PIT/LAPIC timers and
 > IPIs. arm64 has exception vectors, GICv2/GICv3 (bases, version and timer
-> hwirq discovered from DTB/ACPI), generic timer IRQs and SGI IPIs. User-mode
-> signal/exception delivery, wired SPI drivers and an MSI/MSI-X framework are
-> still missing.
+> hwirq discovered from DTB/ACPI), generic timer IRQs, SGI IPIs and a minimal
+> wired SPI registration path used by the SMMUv3 event queue (edge-triggered,
+> Group 1 NS, routed to the boot CPU). User-mode hardware IRQ delivery, a
+> general driver SPI framework and an MSI/MSI-X/ITS framework are still
+> missing.
 >
 > **Normative for:** exception entry, interrupt dispatch, timer and IPI
 > mechanisms, and the boundary between the core and platform interrupt
@@ -80,18 +82,26 @@
   `ICC_EOIR1_EL1`, `ICC_SGI1R_EL1`).
 - The generic timer runs at 100 Hz; the handler rearms `CNTP_TVAL_EL0`, EOIs,
   increments per-CPU ticks, calls `finte_sched_tick()` and may preempt.
+- `src/platform/arm64/gic.c` registers up to eight kernel wired SPI handlers
+  via `gic_irq_register(intid, fn, arg)`: SPI Group 1 NS, edge-triggered
+  config, priority `0xA0`, GICv3 `IROUTER` affinity for the boot CPU and
+  distributor enable (GICv2 target/priority/enable path also present). The
+  SMMUv3 driver registers its event-queue interrupt from the DTB event SPI or
+  ACPI IORT event GSIV and acknowledges/drains before EOI; kernel drivers that
+  do not register an interrupt fall back to polling.
 - PSCI uses the DTB-discovered method (HVC or SMC) and `SYSTEM_OFF`/`CPU_ON`
   function IDs; APs initialize their GIC CPU interface and timer, then join the
   per-CPU scheduler.
-- The arm64 virtio-mmio block path is polled; SPI delivery and a block IRQ
-  completion path are future work.
+- The arm64 virtio-mmio block path is polled; general device SPI delivery and
+  block IRQ completion remain future work.
 - The UEFI loader calls `ExitBootServices` and disables interrupts before
   jumping; the kernel reinitializes GIC/timer state.
 
 `make arm64-test` covers GICv2; `make arm64-gicv3-test` covers direct-boot DTB
 GICv3; `make arm64-uefi-test`/`make arm64-uefi-smmu-test` cover ACPI GICv2 and
-GICv3 respectively. SMMUv3 discovery/probe and its plan are in
-[arm64-smmu.md](../drivers/arm64-smmu.md).
+GICv3 respectively; `make arm64-driver-test`/`make arm64-uefi-driver-test`
+prove wired SPI SMMU event delivery (`event irq intid=106`). SMMUv3 details are
+in [arm64-smmu.md](../drivers/arm64-smmu.md).
 
 ## 3. Target model
 
@@ -127,13 +137,16 @@ own controller discovery and configuration:
 
 ## 5. Current limitations
 
-- arm64 has no MSI/MSI-X framework, ITS driver, or wired SPI device IRQ path
-  yet; its user-mode path covers SVC and fault termination, not a full
-  signal/exception ABI.
-- No user-space IRQ delivery.
-- No IRQ capabilities (device IRQ bind/ack exists for the x86 edu test path
-  and polls completion).
-- No interrupt affinity policy beyond per-CPU timers.
+- arm64 has no MSI/MSI-X framework or ITS driver and only a bounded kernel
+  wired SPI registration path (used by SMMUv3 event faults; no general
+  device-driver SPI framework, shared/combined interrupt support or
+  GERROR/PRI delivery yet). Its user-mode path covers SVC and fault
+  termination, not a full signal/exception ABI.
+- No user-space hardware IRQ delivery.
+- No user-space IRQ-capability event delivery (device IRQ bind/ack exists for
+  the QEMU edu test and polls completion).
+- No interrupt affinity policy beyond per-CPU timers and routing wired SPI
+  handlers to the boot CPU.
 - GICR selection uses CPU index × redistributor stride; MPIDR affinity
   matching for sparse topologies awaits physical-hardware validation.
 - x86 keeps the firmware IDT switch path because UEFI services remain in use.
@@ -163,5 +176,10 @@ own controller discovery and configuration:
   PPI 30 timer ticks, SGI IPIs, 4-CPU PSCI startup, per-CPU flow hits, EL0
   `svc #0` syscalls, the IPC/time/preemption `procs` demo and the expected
   user-fault kill, in addition to the 422 core checks.
+- `make arm64-driver-test` / `make arm64-uefi-driver-test`: GICv3 wired SPI
+  event interrupt registration/enable/route/EOI on `intid=106`
+  (`arm64 smmu: event irq intid=106`) draining the SMMUv3 event queue and
+  delivering the translation fault for `DEV_FAULT_INFO`, under DTB and AAVMF
+  ACPI.
 - `make arm64-disk-test` / `make arm64-uefi-disk-test`: polled virtio-mmio
   block I/O with lfc1/ext4/NTFS.

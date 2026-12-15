@@ -3,8 +3,20 @@
  * (DTB/ACPI discovery), not hard-coded QEMU addresses. */
 #include "finte/finte.h"
 #include "finte/platform.h"
+#include "gic.h"
 
 #define GIC_IRQ_TIMER_DEFAULT 30u
+#define GIC_MAX_HANDLERS 8u
+#define GIC_SPI_BASE 32u
+
+typedef struct gic_handler {
+    uint32_t intid;
+    void *arg;
+    gic_irq_handler_t fn;
+} gic_handler_t;
+
+static gic_handler_t g_handlers[GIC_MAX_HANDLERS];
+static volatile int g_handler_lock;
 
 #define FRAME_ELR  31u
 #define FRAME_SPSR 32u
@@ -27,6 +39,11 @@ static volatile uint32_t *mmio32(uint64_t base, uint32_t off)
 static volatile uint8_t *mmio8(uint64_t base, uint32_t off)
 {
     return (volatile uint8_t *)(uintptr_t)(base + off);
+}
+
+static volatile uint64_t *mmio64(uint64_t base, uint32_t off)
+{
+    return (volatile uint64_t *)(uintptr_t)(base + off);
 }
 
 static void spin_wait_mask(uint64_t base, uint32_t off, uint32_t mask,
@@ -139,6 +156,99 @@ void gic_init_cpu(void)
     }
 }
 
+static uint64_t gic_current_affinity(void)
+{
+    uint64_t mpidr = 0;
+    __asm__ volatile("mrs %0, mpidr_el1" : "=r"(mpidr));
+    return mpidr & 0x000000FF00FFFFFFull;
+}
+
+static int gic_configure_spi(uint32_t intid)
+{
+    if (intid < GIC_SPI_BASE || intid >= 1020u || !g_gicd_base) {
+        return -1;
+    }
+    uint32_t reg = intid / 32u;
+    uint32_t bit = intid % 32u;
+    uint32_t cfg_off = 0xC00u + (intid / 16u) * 4u;
+    uint32_t cfg_shift = (intid % 16u) * 2u;
+
+    /* Edge-triggered priority 0xA0 SMMU/driver interrupt. */
+    *mmio8(g_gicd_base, 0x400u + intid) = 0xA0;
+    volatile uint32_t *cfg = mmio32(g_gicd_base, cfg_off);
+    *cfg = (*cfg & ~(3u << cfg_shift)) | (2u << cfg_shift);
+
+    if (g_gic_version == 2) {
+        volatile uint32_t *target =
+            mmio32(g_gicd_base, 0x800u + (intid & ~3u));
+        uint32_t shift = (intid & 3u) * 8u;
+        *target = (*target & ~(0xFFu << shift)) | (1u << shift);
+    } else if (g_gic_version == 3) {
+        /* Group 1 NS, routed to the boot CPU affinity. */
+        volatile uint32_t *grp = mmio32(g_gicd_base, 0x80u + reg * 4u);
+        *grp |= 1u << bit;
+        *mmio64(g_gicd_base, 0x6000u + intid * 8u) =
+            gic_current_affinity();
+    } else {
+        return -1;
+    }
+    *mmio32(g_gicd_base, 0x100u + reg * 4u) = 1u << bit;
+    __asm__ volatile("dsb sy" : : : "memory");
+    spin_wait_mask(g_gicd_base, 0, 1u << 31, 0);
+    return 0;
+}
+
+int gic_irq_register(uint32_t intid, gic_irq_handler_t handler, void *arg)
+{
+    if (!handler || intid < GIC_SPI_BASE || intid >= 1020u) {
+        return -1;
+    }
+    if (g_gic_version != 2 && g_gic_version != 3) {
+        return -1;
+    }
+    hal_spin_lock(&g_handler_lock);
+    for (uint32_t i = 0; i < GIC_MAX_HANDLERS; i++) {
+        if (g_handlers[i].fn && g_handlers[i].intid == intid) {
+            hal_spin_unlock(&g_handler_lock);
+            return -1;
+        }
+    }
+    uint32_t slot = GIC_MAX_HANDLERS;
+    for (uint32_t i = 0; i < GIC_MAX_HANDLERS; i++) {
+        if (!g_handlers[i].fn) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot == GIC_MAX_HANDLERS) {
+        hal_spin_unlock(&g_handler_lock);
+        return -1;
+    }
+    g_handlers[slot].intid = intid;
+    g_handlers[slot].arg = arg;
+    __atomic_store_n(&g_handlers[slot].fn, handler, __ATOMIC_RELEASE);
+    int rc = gic_configure_spi(intid);
+    if (rc != 0) {
+        __atomic_store_n(&g_handlers[slot].fn, NULL, __ATOMIC_RELEASE);
+        g_handlers[slot].arg = NULL;
+    }
+    hal_spin_unlock(&g_handler_lock);
+    return rc;
+}
+
+int gic_dispatch_irq(uint32_t intid)
+{
+    for (uint32_t i = 0; i < GIC_MAX_HANDLERS; i++) {
+        gic_irq_handler_t fn =
+            __atomic_load_n(&g_handlers[i].fn, __ATOMIC_ACQUIRE);
+        if (fn && g_handlers[i].intid == intid) {
+            fn(g_handlers[i].arg);
+            return 1;
+        }
+    }
+    return 0;
+}
+
 void gic_send_sgi(uint32_t cpu, uint32_t irq)
 {
     if (irq > 15u) {
@@ -213,10 +323,8 @@ void arm64_irq_handler(uint64_t *frame)
     uint32_t iar = gic_ack();
     uint32_t irq = iar & 0x3FFu;
     int from_el0 = (frame[FRAME_SPSR] & 0xFu) == 0;
-    if (irq < 1020u) {
+    if (irq == g_timer_irq && irq < 1020u) {
         gic_eoi(iar);
-    }
-    if (irq == g_timer_irq) {
         arm64_timer_irq();
         finte_proc_cpu_tick(10000000ull, from_el0);
         if (from_el0) {
@@ -226,6 +334,11 @@ void arm64_irq_handler(uint64_t *frame)
                 finte_process_signal_check(p, frame);
             }
         }
+        return;
+    }
+    if (irq < 1020u) {
+        (void)gic_dispatch_irq(irq);
+        gic_eoi(iar);
     }
 }
 

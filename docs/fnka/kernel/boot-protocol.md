@@ -1,9 +1,9 @@
 # Boot protocol
 
 > **Status:** Implemented for v1 on x86_64 BIOS, x86_64 UEFI and arm64 UEFI.
-> The kernel validates the structure and every described range. The memory map
-> and ACPI/DTB pointers are passed through, but the kernel does not yet use
-> them to replace the fixed heap/page allocator.
+> The kernel validates the structure and every described range, consumes the
+> memory map in the PMM, and the arm64 kernel parses the provided ACPI/DTB
+> tables into its platform snapshot.
 >
 > **Normative for:** the boot-to-kernel interface, ownership of boot-provided
 > memory, firmware references and the data every producer must supply.
@@ -129,8 +129,8 @@ serial and PS/2. Firmware Block I/O and ConIn are no longer used.
 - calls `ExitBootServices` and passes the structure in `x0`, magic in `x1`.
 
 On arm64 the kernel parses the provided DTB first, then ACPI (RSDP → XSDT/
-RSDT → MADT/SPCR/IORT), then uses QEMU virt platform defaults if neither
-yields a usable snapshot. Direct ELF boot finds the QEMU bare-metal DTB at
+RSDT → MADT/SPCR/MCFG/IORT and FADT-referenced DSDT PCI0 resource templates),
+then uses QEMU virt platform defaults if neither yields a usable snapshot. Direct ELF boot finds the QEMU bare-metal DTB at
 the start of RAM (`0x40000000`) or follows a Linux-protocol DTB pointer in
 `x0`.
 
@@ -172,11 +172,12 @@ entry. It is available for future allocator integration.
 
 - The x86 kernel still uses a fixed 1 GiB identity map, so the PMM only hands
   out pages inside that window; the static heap remains the no-map fallback.
-- The arm64 kernel does not parse the DTB or ACPI tables yet.
+- arm64 has an 8 GiB identity map and a bounded 4 GiB PMM window from the
+  discovered RAM base; ACPI/DTB pointers are validated by the bounded table
+  parsers rather than a general ACPI/AML interpreter.
 - The x86 UEFI path no longer has firmware ConIn; USB-only keyboards need a
   future native HID driver.
 - No command-line, entropy or additional module producers yet.
-- ACPI/DTB pointers are passed through but not validated beyond non-zero.
 - The memory map is consumed by the shared PMM, which reserves the kernel,
   ramdisk/modules, boot info, descriptor arrays, ACPI/DTB, framebuffer and
   page tables before handing out pages.
@@ -199,6 +200,9 @@ entry. It is available for future allocator integration.
   discovery for GICv3 and SMMUv3 probe.
 - `make arm64-uefi-test` / `make arm64-uefi-smmu-test`: UEFI boot protocol v1
   with ACPI MADT GICv2/GICv3 and IORT SMMUv3 discovery through AAVMF.
+- `make arm64-uefi-driver-test`: UEFI boot protocol v1 with ACPI MCFG/DSDT
+  PCIe ECAM/MMIO discovery, IORT root-complex ID mapping and SMMUv3 event
+  GSIV, wired event IRQ delivery and PCIe `edu` DMA enforcement/restart.
 - arm64 AAVMF ISO/IMG: protocol v1, memory map, ACPI pointer, PMM counts,
   MMU/GIC/timer/SMP, 4-CPU Flow execution, EL0 user/procs and 422 checks.
 - x86_64 BIOS/UEFI ISO and arm64 ISO/IMG boot checks pass locally; arm64 also

@@ -1,20 +1,26 @@
-/* ARM SMMUv3 driver: discovery probe, stage-2 translation domains and
- * stream-table attachment for arm64 DMA isolation.
+/* ARM SMMUv3 driver: multi-instance discovery probe, stage-2 translation
+ * domains and stream-table attachment for arm64 DMA isolation.
  *
- * The platform layer discovers the SMMUv3 MMIO block from DTB or ACPI IORT.
- * Early probe validates IDR0/IDR1/IDR5. On first DMA-window assignment this
- * driver enables the SMMU with a two-level stream table and a command/event
- * queue pair, then attaches each device StreamID to a stage-2 domain with
- * 39-bit IPA, 4 KiB granule, identity-mapped granted pages. Unmapped DMA
- * raises a translation/permission fault recorded in the event queue; fault
- * status drains the event queue without requiring wired interrupts.
+ * The platform layer discovers SMMUv3 MMIO blocks (DTB `arm,smmu-v3` nodes or
+ * ACPI IORT SMMUv3 nodes) together with PCIe ID mappings and wired event
+ * interrupts. Early probe validates IDR0/IDR1/IDR5 for every discovered
+ * instance. On first DMA-window assignment the driver enables that SMMU with
+ * a sparse two-level stream table (8-bit split, 8..20-bit StreamID support),
+ * a command/event queue pair, and stage-2 domains with 39-bit IPA, 4 KiB
+ * granule and 44-bit output address format. Granted physical pages are
+ * identity-mapped in stage-2; unmapped DMA raises translation/permission
+ * faults recorded in the event queue. Event delivery is wired SPI with
+ * polling fallback; the fault status call drains any pending records and
+ * returns the last fault for the stream.
  *
- * Scope: one SMMUv3 block, 16-bit StreamID, 4 KiB granule, up to four
- * translation domains, up to 4 GiB identity IPA window. This matches the
- * arm64 virt / QEMU edu test path and is bounded for physical hardware
- * bring-up; multiple SMMUs and >4 GiB windows remain future work. */
+ * Scope: up to four SMMUv3 instances, StreamID width 8..20 bits, 4 KiB
+ * granule, up to four domains per SMMU, 39-bit IPA identity window, dynamic
+ * L2/L3 tables, explicit domain teardown. Wired event interrupts use the
+ * platform GIC; PRI/MSI/ITS delivery and physical validation remain outside
+ * this bounded implementation. */
 #include "finte/finte.h"
 #include "finte/platform.h"
+#include "gic.h"
 #include "smmu.h"
 
 #define SMMU_IDR0 0x00u
@@ -41,6 +47,7 @@
 #define SMMU_CR0_CMDQEN (1u << 3)
 #define SMMU_GBPA_ABORT (1u << 20)
 #define SMMU_GBPA_UPDATE (1u << 31)
+#define SMMU_IRQ_CTRL_EVENTQ (1u << 2)
 
 #define SMMU_CFG_S2_TRANS (6ull << 1)
 #define SMMU_CFG_V (1ull << 0)
@@ -62,37 +69,32 @@
 #define SMMU_QUEUE_MASK (SMMU_QUEUE_ENTRIES - 1u)
 #define SMMU_QUEUE_POS_MASK ((SMMU_QUEUE_ENTRIES << 1) - 1u)
 
-#define SMMU_STREAM_SPLIT 8u
-#define SMMU_STREAM_L1_ENTRIES (1u << (16u - SMMU_STREAM_SPLIT))
-#define SMMU_STREAM_L2_STES (1u << SMMU_STREAM_SPLIT)
-#define SMMU_STREAM_L2_BYTES (SMMU_STREAM_L2_STES * 64u)
-#define SMMU_STREAM_L2_ALIGN 0x4000ull
+#define SMMU_STREAM_L2_STES (1u << FPLATFORM_SMMU_STREAM_SPLIT)
+#define SMMU_STREAM_L2_BYTES ((uint64_t)SMMU_STREAM_L2_STES * 64u)
+#define SMMU_STREAM_L2_ALIGN SMMU_STREAM_L2_BYTES
 
+#define SMMU_ADDR_MASK (((1ull << 52) - 1ull) & ~0x3Full)
+#define SMMU_IPA_LIMIT (1ull << 39)
+#define SMMU_PA_LIMIT (1ull << 44)
 #define SMMU_MAX_DOMAINS 4u
-#define SMMU_MAX_L2 4u
-#define SMMU_MAX_L3 16u
-
-typedef struct smmu_l3_ref {
-    uint8_t l1_idx;
-    uint8_t l2_idx;
-    uint64_t phys;
-} smmu_l3_ref_t;
+#define SMMU_MAX_L2_PER_DOMAIN 512u
+#define SMMU_MAX_L3_PER_DOMAIN 1024u
+#define SMMU_L1_ENTRIES 512u
 
 typedef struct smmu_domain {
     uint32_t in_use;
     uint32_t attached;
     uint32_t stream_id;
     uint16_t vmid;
-    uint64_t root_phys;
-    uint64_t l2_phys[SMMU_MAX_L2];
-    smmu_l3_ref_t l3[SMMU_MAX_L3];
+    uint32_t l2_count;
     uint32_t l3_count;
+    uint64_t root_phys;
     uint64_t fault_addr;
     uint32_t fault_reason;
     uint32_t fault_valid;
 } smmu_domain_t;
 
-static struct {
+typedef struct smmu_dev {
     uint64_t base;
     uint32_t idr0;
     uint32_t idr1;
@@ -100,68 +102,91 @@ static struct {
     uint32_t probed;
     uint32_t active;
     uint32_t sid_bits;
+    uint32_t event_irq;
+    uint32_t irq_enabled;
+    uint32_t irq_seen;
+    uint32_t l1_entries;
     uint64_t cmdq_phys;
     uint64_t evtq_phys;
     uint64_t stream_l1_phys;
-    uint64_t stream_l2_phys[SMMU_STREAM_L1_ENTRIES];
+    uint64_t stream_l1_bytes;
+    uint64_t stream_l1_align;
     uint32_t cmds;
     uint32_t evt_cons;
     uint16_t next_vmid;
+    volatile int lock;
     smmu_domain_t domains[SMMU_MAX_DOMAINS];
-} g_smmu;
+} smmu_dev_t;
+
+static smmu_dev_t g_smmus[FPLATFORM_MAX_SMMUS];
 
 static inline void smmu_dsb(void)
 {
     __asm__ volatile("dsb sy" ::: "memory");
 }
 
-static uint32_t smmu_rd32(uint32_t off)
+static uint32_t smmu_rd32(smmu_dev_t *s, uint32_t off)
 {
-    return *(volatile uint32_t *)(uintptr_t)(g_smmu.base + off);
+    return *(volatile uint32_t *)(uintptr_t)(s->base + off);
 }
 
-static void smmu_wr32(uint32_t off, uint32_t val)
+static void smmu_wr32(smmu_dev_t *s, uint32_t off, uint32_t val)
 {
-    *(volatile uint32_t *)(uintptr_t)(g_smmu.base + off) = val;
+    *(volatile uint32_t *)(uintptr_t)(s->base + off) = val;
 }
 
-static void smmu_wr64(uint32_t off, uint64_t val)
+static void smmu_wr64(smmu_dev_t *s, uint32_t off, uint64_t val)
 {
-    smmu_wr32(off, (uint32_t)val);
-    smmu_wr32(off + 4u, (uint32_t)(val >> 32));
+    smmu_wr32(s, off, (uint32_t)val);
+    smmu_wr32(s, off + 4u, (uint32_t)(val >> 32));
 }
 
 int finte_platform_smmu_probe(fplatform_info_t *info)
 {
-    if (!info || !info->smmu_base) {
+    if (!info) {
         return 0;
     }
-    g_smmu.base = info->smmu_base;
-    uint32_t idr0 = smmu_rd32(SMMU_IDR0);
-    uint32_t idr1 = smmu_rd32(SMMU_IDR1);
-    uint32_t idr5 = smmu_rd32(SMMU_IDR5);
-    /* Unmapped bus reads on arm64 commonly return 0 or all-ones. Require a
-     * non-degenerate IDR block before reporting the SMMU as present. */
-    if (idr0 == 0 || idr0 == 0xFFFFFFFFu ||
-        idr1 == 0xFFFFFFFFu || idr5 == 0xFFFFFFFFu) {
-        g_smmu.probed = 0;
-        info->smmu_probed = 0;
-        return 0;
+    finte_memset(g_smmus, 0, sizeof(g_smmus));
+    int probed = 0;
+    for (uint32_t i = 0;
+         i < info->smmu_count && i < FPLATFORM_MAX_SMMUS; i++) {
+        fplatform_smmu_t *si = &info->smmus[i];
+        si->probed = 0;
+        si->idr0 = 0;
+        si->idr1 = 0;
+        si->idr5 = 0;
+        if (!si->base) {
+            continue;
+        }
+        smmu_dev_t *s = &g_smmus[i];
+        s->base = si->base;
+        s->event_irq = si->event_irq;
+        uint32_t idr0 = smmu_rd32(s, SMMU_IDR0);
+        uint32_t idr1 = smmu_rd32(s, SMMU_IDR1);
+        uint32_t idr5 = smmu_rd32(s, SMMU_IDR5);
+        /* Unmapped bus reads on arm64 commonly return 0 or all-ones.
+         * Require a non-degenerate IDR block before reporting presence. */
+        if (idr0 == 0 || idr0 == 0xFFFFFFFFu ||
+            idr1 == 0xFFFFFFFFu || idr5 == 0xFFFFFFFFu) {
+            continue;
+        }
+        s->idr0 = idr0;
+        s->idr1 = idr1;
+        s->idr5 = idr5;
+        s->probed = 1;
+        si->idr0 = idr0;
+        si->idr1 = idr1;
+        si->idr5 = idr5;
+        si->probed = 1;
+        probed++;
     }
-    g_smmu.idr0 = idr0;
-    g_smmu.idr1 = idr1;
-    g_smmu.idr5 = idr5;
-    g_smmu.probed = 1;
-    info->smmu_idr0 = idr0;
-    info->smmu_idr1 = idr1;
-    info->smmu_idr5 = idr5;
-    info->smmu_probed = 1;
-    return 1;
+    return probed;
 }
 
-int finte_smmu_arm64_active(void)
+int finte_smmu_arm64_active(uint32_t smmu_index)
 {
-    return g_smmu.active != 0;
+    return smmu_index < FPLATFORM_MAX_SMMUS &&
+           g_smmus[smmu_index].active != 0;
 }
 
 static uint64_t smmu_alloc_page(void)
@@ -185,93 +210,151 @@ static void smmu_log_line(const char *what, uint32_t a, uint32_t b)
     }
 }
 
-static int smmu_wait_cr0(uint32_t want)
+static int smmu_wait_cr0(smmu_dev_t *s, uint32_t want)
 {
     for (uint32_t i = 0; i < 200000u; i++) {
-        if ((smmu_rd32(SMMU_CR0ACK) & want) == want) {
+        if ((smmu_rd32(s, SMMU_CR0ACK) & want) == want) {
             return 0;
         }
     }
     return -1;
 }
 
-static int smmu_hw_init(void)
+static void smmu_drain_events_locked(smmu_dev_t *s);
+
+static void smmu_event_irq(void *arg)
 {
-    if (g_smmu.active) {
+    smmu_dev_t *s = (smmu_dev_t *)arg;
+    if (!s || !s->active) {
+        return;
+    }
+    uint64_t flags = hal_irq_save();
+    hal_spin_lock(&s->lock);
+    if (s->active) {
+        if (!s->irq_seen) {
+            s->irq_seen = 1;
+            char buf[96];
+            int n = finte_format(buf, sizeof(buf),
+                                 "arm64 smmu: event irq intid=%u\n",
+                                 (unsigned)s->event_irq);
+            if (n > 0) {
+                hal_console_write(buf, (size_t)n);
+            }
+        }
+        smmu_drain_events_locked(s);
+    }
+    hal_spin_unlock(&s->lock);
+    hal_irq_restore(flags);
+}
+
+static int smmu_hw_init(smmu_dev_t *s)
+{
+    if (s->active) {
         return 0;
     }
-    if (!g_smmu.probed || !g_smmu.base) {
+    if (!s->probed || !s->base) {
         return -1;
     }
-    uint32_t sid_bits = g_smmu.idr1 & 0x3Fu;
-    uint32_t ttf = (g_smmu.idr0 >> 2) & 0x3u;
-    if ((g_smmu.idr0 & 1u) == 0 || (ttf & 2u) == 0 ||
-        sid_bits < SMMU_STREAM_SPLIT || sid_bits > 16u) {
-        smmu_log_line("unsupported", sid_bits, g_smmu.idr0);
+    uint32_t sid_bits = s->idr1 & 0x3Fu;
+    uint32_t split = finte_platform_smmu_stream_split(sid_bits);
+    uint32_t l1_entries = finte_platform_smmu_stream_l1_entries(sid_bits);
+    uint32_t ttf = (s->idr0 >> 2) & 0x3u;
+    uint32_t st_level = (s->idr0 >> 27) & 0x3u;
+    if ((s->idr0 & 1u) == 0 || (ttf & 2u) == 0 || !split ||
+        !l1_entries || st_level == 0) {
+        smmu_log_line("unsupported", sid_bits, s->idr0);
         return -1;
     }
-    g_smmu.sid_bits = sid_bits;
+    s->sid_bits = sid_bits;
+    s->l1_entries = l1_entries;
 
     /* Disable the SMMU/queues before programming bases. */
-    smmu_wr32(SMMU_CR0, 0);
+    smmu_wr32(s, SMMU_CR0, 0);
     smmu_dsb();
-    (void)smmu_wait_cr0(SMMU_CR0_SMMUEN | SMMU_CR0_EVENTQEN |
-                        SMMU_CR0_CMDQEN);
+    (void)smmu_wait_cr0(s, SMMU_CR0_SMMUEN | SMMU_CR0_EVENTQEN |
+                              SMMU_CR0_CMDQEN);
 
-    g_smmu.cmdq_phys = smmu_alloc_page();
-    g_smmu.evtq_phys = smmu_alloc_page();
-    g_smmu.stream_l1_phys = smmu_alloc_page();
-    if (!g_smmu.cmdq_phys || !g_smmu.evtq_phys ||
-        !g_smmu.stream_l1_phys) {
-        smmu_log_line("alloc-failed", 0, 0);
+    s->cmdq_phys = smmu_alloc_page();
+    s->evtq_phys = smmu_alloc_page();
+    uint64_t l1_bytes = (uint64_t)l1_entries * 8u;
+    uint64_t l1_align = l1_bytes < 64u ? 64u : l1_bytes;
+    size_t l1_alloc = (size_t)(l1_bytes + l1_align);
+    void *l1_mem = hal_pages_alloc(l1_alloc);
+    if (!s->cmdq_phys || !s->evtq_phys || !l1_mem) {
+        smmu_log_line("alloc-failed", sid_bits, l1_entries);
         return -1;
     }
-    finte_memset(g_smmu.stream_l2_phys, 0, sizeof(g_smmu.stream_l2_phys));
-    g_smmu.cmds = 0;
-    g_smmu.evt_cons = 0;
-    g_smmu.next_vmid = 1;
-    finte_memset(g_smmu.domains, 0, sizeof(g_smmu.domains));
+    finte_memset(l1_mem, 0, l1_alloc);
+    uint64_t l1_phys =
+        ((uint64_t)(uintptr_t)l1_mem + l1_align - 1u) & ~(l1_align - 1u);
+    s->stream_l1_phys = l1_phys;
+    s->stream_l1_bytes = l1_bytes;
+    s->stream_l1_align = l1_align;
+    s->cmds = 0;
+    s->evt_cons = 0;
+    s->next_vmid = 1;
+    s->irq_seen = 0;
+    s->irq_enabled = 0;
+    finte_memset(s->domains, 0, sizeof(s->domains));
 
-    smmu_wr32(SMMU_IRQ_CTRL, 0);
-    uint32_t gerror = smmu_rd32(SMMU_GERROR);
-    smmu_wr32(SMMU_GERRORN, gerror);
-    smmu_wr64(SMMU_STRTAB_BASE,
-              g_smmu.stream_l1_phys &
-                  (((1ull << 52) - 1ull) & ~0x3Full));
-    smmu_wr32(SMMU_STRTAB_BASE_CFG,
-              (1u << 16) | (SMMU_STREAM_SPLIT << 6) | sid_bits);
-    smmu_wr64(SMMU_CMDQ_BASE,
-              (g_smmu.cmdq_phys & ~0xFFFull) | SMMU_QUEUE_LOG2);
-    smmu_wr32(SMMU_CMDQ_PROD, 0);
-    smmu_wr32(SMMU_CMDQ_CONS, 0);
-    smmu_wr64(SMMU_EVENTQ_BASE,
-              (g_smmu.evtq_phys & ~0xFFFull) | SMMU_QUEUE_LOG2);
-    smmu_wr32(SMMU_EVENTQ_CONS, 0);
+    if (s->event_irq) {
+        if (gic_irq_register(s->event_irq, smmu_event_irq, s) == 0) {
+            s->irq_enabled = 1;
+        } else {
+            char buf[128];
+            int n = finte_format(buf, sizeof(buf),
+                                 "arm64 smmu: irq unavailable intid=%u\n",
+                                 (unsigned)s->event_irq);
+            if (n > 0) {
+                hal_console_write(buf, (size_t)n);
+            }
+        }
+    }
+
+    smmu_wr32(s, SMMU_IRQ_CTRL, 0);
+    uint32_t gerror = smmu_rd32(s, SMMU_GERROR);
+    smmu_wr32(s, SMMU_GERRORN, gerror);
+    smmu_wr64(s, SMMU_STRTAB_BASE, l1_phys & SMMU_ADDR_MASK);
+    smmu_wr32(s, SMMU_STRTAB_BASE_CFG,
+              (1u << 16) | (split << 6) | sid_bits);
+    smmu_wr64(s, SMMU_CMDQ_BASE,
+              (s->cmdq_phys & ~0xFFFull) | SMMU_QUEUE_LOG2);
+    smmu_wr32(s, SMMU_CMDQ_PROD, 0);
+    smmu_wr32(s, SMMU_CMDQ_CONS, 0);
+    smmu_wr64(s, SMMU_EVENTQ_BASE,
+              (s->evtq_phys & ~0xFFFull) | SMMU_QUEUE_LOG2);
+    smmu_wr32(s, SMMU_EVENTQ_CONS, 0);
     /* Keep table/queue memory accesses non-cacheable/simple for bring-up. */
-    smmu_wr32(SMMU_CR1, 0);
+    smmu_wr32(s, SMMU_CR1, 0);
     /* Unmatched streams abort rather than bypass. */
-    smmu_wr32(SMMU_GBPA, SMMU_GBPA_ABORT | SMMU_GBPA_UPDATE);
+    smmu_wr32(s, SMMU_GBPA, SMMU_GBPA_ABORT | SMMU_GBPA_UPDATE);
     smmu_dsb();
     for (uint32_t i = 0; i < 20000u; i++) {
-        if ((smmu_rd32(SMMU_GBPA) & SMMU_GBPA_UPDATE) == 0) {
+        if ((smmu_rd32(s, SMMU_GBPA) & SMMU_GBPA_UPDATE) == 0) {
             break;
         }
     }
     uint32_t want = SMMU_CR0_SMMUEN | SMMU_CR0_EVENTQEN | SMMU_CR0_CMDQEN;
-    smmu_wr32(SMMU_CR0, want);
+    smmu_wr32(s, SMMU_CR0, want);
     smmu_dsb();
-    if (smmu_wait_cr0(want) != 0) {
-        smmu_log_line("enable-failed", smmu_rd32(SMMU_CR0ACK), want);
-        smmu_wr32(SMMU_CR0, 0);
+    if (smmu_wait_cr0(s, want) != 0) {
+        smmu_log_line("enable-failed", smmu_rd32(s, SMMU_CR0ACK), want);
+        smmu_wr32(s, SMMU_CR0, 0);
         smmu_dsb();
         return -1;
     }
-    g_smmu.active = 1;
+    s->active = 1;
+    if (s->irq_enabled) {
+        smmu_wr32(s, SMMU_IRQ_CTRL, SMMU_IRQ_CTRL_EVENTQ);
+        smmu_dsb();
+    }
     {
-        char buf[128];
+        char buf[160];
         int n = finte_format(buf, sizeof(buf),
-                             "arm64 smmu: active sid_bits=%u queue_log2=%u\n",
-                             (unsigned)sid_bits, (unsigned)SMMU_QUEUE_LOG2);
+                             "arm64 smmu: active sid_bits=%u queue_log2=%u "
+                             "irq=%u\n",
+                             (unsigned)sid_bits, (unsigned)SMMU_QUEUE_LOG2,
+                             (unsigned)(s->irq_enabled ? s->event_irq : 0u));
         if (n > 0) {
             hal_console_write(buf, (size_t)n);
         }
@@ -279,24 +362,24 @@ static int smmu_hw_init(void)
     return 0;
 }
 
-static int smmu_submit(uint64_t d0, uint64_t d1)
+static int smmu_submit(smmu_dev_t *s, uint64_t d0, uint64_t d1)
 {
-    if (!g_smmu.active) {
+    if (!s->active) {
         return -1;
     }
-    uint32_t idx = g_smmu.cmds & SMMU_QUEUE_MASK;
+    uint32_t idx = s->cmds & SMMU_QUEUE_MASK;
     volatile uint64_t *slot =
-        (volatile uint64_t *)(uintptr_t)(g_smmu.cmdq_phys +
+        (volatile uint64_t *)(uintptr_t)(s->cmdq_phys +
                                          (uint64_t)idx * 16u);
     slot[0] = d0;
     slot[1] = d1;
     smmu_dsb();
-    g_smmu.cmds++;
-    uint32_t reg = g_smmu.cmds & SMMU_QUEUE_POS_MASK;
-    smmu_wr32(SMMU_CMDQ_PROD, reg);
+    s->cmds++;
+    uint32_t reg = s->cmds & SMMU_QUEUE_POS_MASK;
+    smmu_wr32(s, SMMU_CMDQ_PROD, reg);
     smmu_dsb();
     for (uint32_t i = 0; i < 500000u; i++) {
-        uint32_t cons = smmu_rd32(SMMU_CMDQ_CONS);
+        uint32_t cons = smmu_rd32(s, SMMU_CMDQ_CONS);
         uint32_t err = (cons >> 24) & 0x7Fu;
         if (err != 0) {
             smmu_log_line("command-error", err, (uint32_t)(d0 & 0xFFu));
@@ -307,60 +390,61 @@ static int smmu_submit(uint64_t d0, uint64_t d1)
         }
     }
     smmu_log_line("command-timeout", (uint32_t)(d0 & 0xFFu),
-                  smmu_rd32(SMMU_CMDQ_CONS));
+                  smmu_rd32(s, SMMU_CMDQ_CONS));
     return -1;
 }
 
-static int smmu_sync_ste(uint32_t sid, uint32_t vmid)
+static int smmu_sync_ste(smmu_dev_t *s, uint32_t sid, uint32_t vmid)
 {
-    if (smmu_submit(SMMU_CMD_CFGI_STE | ((uint64_t)sid << 32), 1ull) != 0) {
+    if (smmu_submit(s, SMMU_CMD_CFGI_STE | ((uint64_t)sid << 32), 1ull) !=
+        0) {
         return -1;
     }
-    if (smmu_submit(SMMU_CMD_TLBI_S12_VMALL | ((uint64_t)vmid << 32),
+    if (smmu_submit(s, SMMU_CMD_TLBI_S12_VMALL | ((uint64_t)vmid << 32),
                     0ull) != 0) {
         return -1;
     }
-    return smmu_submit(SMMU_CMD_SYNC, 0ull);
+    return smmu_submit(s, SMMU_CMD_SYNC, 0ull);
 }
 
-static uint64_t smmu_stream_l2(uint32_t l1_idx)
+static uint64_t smmu_stream_l2(smmu_dev_t *s, uint32_t l1_idx)
 {
-    if (l1_idx >= SMMU_STREAM_L1_ENTRIES) {
+    if (l1_idx >= s->l1_entries || !s->stream_l1_phys) {
         return 0;
     }
-    if (g_smmu.stream_l2_phys[l1_idx]) {
-        return g_smmu.stream_l2_phys[l1_idx];
+    volatile uint64_t *l1 =
+        (volatile uint64_t *)(uintptr_t)s->stream_l1_phys;
+    uint64_t desc = l1[l1_idx];
+    if ((desc & SMMU_ADDR_MASK) != 0) {
+        return desc & SMMU_ADDR_MASK;
     }
-    void *mem = hal_pages_alloc((size_t)SMMU_STREAM_L2_BYTES +
-                                SMMU_STREAM_L2_ALIGN);
+    size_t alloc_bytes =
+        (size_t)(SMMU_STREAM_L2_BYTES + SMMU_STREAM_L2_ALIGN);
+    void *mem = hal_pages_alloc(alloc_bytes);
     if (!mem) {
         return 0;
     }
-    finte_memset(mem, 0,
-                 (size_t)SMMU_STREAM_L2_BYTES + SMMU_STREAM_L2_ALIGN);
+    finte_memset(mem, 0, alloc_bytes);
     uint64_t base =
         ((uint64_t)(uintptr_t)mem + SMMU_STREAM_L2_ALIGN - 1u) &
         ~(SMMU_STREAM_L2_ALIGN - 1u);
-    g_smmu.stream_l2_phys[l1_idx] = base;
-    volatile uint64_t *l1 =
-        (volatile uint64_t *)(uintptr_t)g_smmu.stream_l1_phys;
-    l1[l1_idx] = (base & (((1ull << 52) - 1ull) & ~0x3Full)) |
-                 (uint64_t)(SMMU_STREAM_SPLIT + 1u);
+    l1[l1_idx] = (base & SMMU_ADDR_MASK) |
+                 (uint64_t)(FPLATFORM_SMMU_STREAM_SPLIT + 1u);
     smmu_dsb();
     return base;
 }
 
-static int smmu_write_ste(smmu_domain_t *d)
+static int smmu_write_ste(smmu_dev_t *s, smmu_domain_t *d)
 {
     uint32_t sid = d->stream_id;
-    uint32_t l1_idx = sid >> SMMU_STREAM_SPLIT;
-    uint64_t l2 = smmu_stream_l2(l1_idx);
+    uint32_t l1_idx = sid >> FPLATFORM_SMMU_STREAM_SPLIT;
+    uint64_t l2 = smmu_stream_l2(s, l1_idx);
     if (!l2) {
         return -1;
     }
+    uint32_t l2_idx = sid & (SMMU_STREAM_L2_STES - 1u);
     volatile uint64_t *ste =
-        (volatile uint64_t *)(uintptr_t)(l2 +
-                                         (uint64_t)(sid & 0xFFu) * 64u);
+        (volatile uint64_t *)(uintptr_t)(l2 + (uint64_t)l2_idx * 64u);
     for (uint32_t i = 0; i < 8u; i++) {
         ste[i] = 0;
     }
@@ -369,46 +453,64 @@ static int smmu_write_ste(smmu_domain_t *d)
         ste[1] = 0;
         ste[2] = (uint64_t)d->vmid |
                  ((uint64_t)SMMU_S2_CFG_WORD << 32);
-        ste[3] = d->root_phys & (((1ull << 52) - 1ull) & ~0xFull);
+        ste[3] = d->root_phys & SMMU_ADDR_MASK;
     }
     smmu_dsb();
-    return smmu_sync_ste(sid, d->vmid);
+    return smmu_sync_ste(s, sid, d->vmid);
 }
 
-static smmu_domain_t *smmu_domain_find(uint32_t sid)
+static smmu_domain_t *smmu_domain_find(smmu_dev_t *s, uint32_t sid)
 {
     for (uint32_t i = 0; i < SMMU_MAX_DOMAINS; i++) {
-        if (g_smmu.domains[i].in_use &&
-            g_smmu.domains[i].stream_id == sid) {
-            return &g_smmu.domains[i];
+        if (s->domains[i].in_use && s->domains[i].stream_id == sid) {
+            return &s->domains[i];
         }
     }
     return NULL;
 }
 
-static smmu_domain_t *smmu_domain_get(uint32_t sid)
+static smmu_domain_t *smmu_domain_get(smmu_dev_t *s, uint32_t sid)
 {
-    smmu_domain_t *d = smmu_domain_find(sid);
-    if (d) {
+    smmu_domain_t *d = smmu_domain_find(s, sid);
+    if (d && d->root_phys) {
         return d;
     }
     for (uint32_t i = 0; i < SMMU_MAX_DOMAINS; i++) {
-        if (g_smmu.domains[i].in_use) {
+        if (s->domains[i].in_use && s->domains[i].root_phys) {
             continue;
         }
-        d = &g_smmu.domains[i];
+        d = &s->domains[i];
         finte_memset(d, 0, sizeof(*d));
-        d->in_use = 1;
-        d->stream_id = sid;
-        d->vmid = g_smmu.next_vmid++;
-        if (d->vmid == 0 || d->vmid > 15u) {
-            d->vmid = (uint16_t)((d->vmid % 15u) + 1u);
-        }
-        d->root_phys = smmu_alloc_page();
-        if (!d->root_phys) {
-            d->in_use = 0;
+        uint64_t root = smmu_alloc_page();
+        if (!root) {
             return NULL;
         }
+        d->in_use = 1;
+        d->stream_id = sid;
+        d->root_phys = root;
+        uint16_t v = s->next_vmid ? s->next_vmid : 1u;
+        for (uint32_t guard = 0; guard < 0xFFFFu; guard++) {
+            int used = 0;
+            for (uint32_t j = 0; j < SMMU_MAX_DOMAINS; j++) {
+                if (s->domains[j].in_use && j != i &&
+                    s->domains[j].vmid == v) {
+                    used = 1;
+                    break;
+                }
+            }
+            if (!used) {
+                break;
+            }
+            v = (uint16_t)(v + 1u);
+            if (v == 0) {
+                v = 1u;
+            }
+        }
+        if (v == 0) {
+            v = 1u;
+        }
+        d->vmid = v;
+        s->next_vmid = (uint16_t)(v == 0xFFFFu ? 1u : v + 1u);
         return d;
     }
     return NULL;
@@ -419,101 +521,122 @@ static uint64_t *smmu_table(uint64_t phys)
     return (uint64_t *)(uintptr_t)phys;
 }
 
-static void smmu_domain_clear_tables(smmu_domain_t *d)
+static void smmu_domain_free_tables(smmu_domain_t *d)
 {
     if (!d || !d->root_phys) {
         return;
     }
-    finte_memset(smmu_table(d->root_phys), 0, 4096u);
-    for (uint32_t i = 0; i < SMMU_MAX_L2; i++) {
-        if (d->l2_phys[i]) {
-            finte_memset(smmu_table(d->l2_phys[i]), 0, 4096u);
+    uint64_t *root = smmu_table(d->root_phys);
+    for (uint32_t i = 0; i < SMMU_L1_ENTRIES; i++) {
+        uint64_t l2e = root[i];
+        if (!l2e) {
+            continue;
         }
-    }
-    for (uint32_t i = 0; i < d->l3_count; i++) {
-        if (d->l3[i].phys) {
-            finte_memset(smmu_table(d->l3[i].phys), 0, 4096u);
+        uint64_t l2_phys = l2e & SMMU_ADDR_MASK;
+        if (l2_phys) {
+            uint64_t *l2 = smmu_table(l2_phys);
+            for (uint32_t j = 0; j < SMMU_L1_ENTRIES; j++) {
+                uint64_t l3e = l2[j];
+                if (!l3e) {
+                    continue;
+                }
+                uint64_t l3_phys = l3e & SMMU_ADDR_MASK;
+                if (l3_phys) {
+                    hal_pages_free((void *)(uintptr_t)l3_phys, 4096u);
+                }
+            }
+            hal_pages_free((void *)(uintptr_t)l2_phys, 4096u);
         }
+        root[i] = 0;
     }
+    hal_pages_free((void *)(uintptr_t)d->root_phys, 4096u);
+    d->root_phys = 0;
+    d->l2_count = 0;
+    d->l3_count = 0;
 }
 
-static int smmu_map_page(smmu_domain_t *d, uint64_t pa)
+static int smmu_map_page(smmu_dev_t *s, smmu_domain_t *d, uint64_t ipa,
+                         uint64_t pa)
 {
-    if (!d || pa >= 0x100000000ull) {
+    (void)s;
+    if (!d || !d->root_phys || (ipa & 0xFFFull) || (pa & 0xFFFull)) {
         return -1;
     }
-    pa &= ~0xFFFull;
-    uint32_t l1i = (uint32_t)((pa >> 30) & 0x3u);
-    if (!d->l2_phys[l1i]) {
-        uint64_t p = smmu_alloc_page();
-        if (!p) {
-            return -1;
-        }
-        d->l2_phys[l1i] = p;
+    if (ipa >= SMMU_IPA_LIMIT || pa >= SMMU_PA_LIMIT) {
+        return -1;
     }
-    smmu_table(d->root_phys)[l1i] = d->l2_phys[l1i] | 3ull;
-    uint64_t *l2 = smmu_table(d->l2_phys[l1i]);
-    uint32_t l2i = (uint32_t)((pa >> 21) & 0x1FFu);
-    uint64_t l3p = 0;
-    for (uint32_t i = 0; i < d->l3_count; i++) {
-        if (d->l3[i].l1_idx == l1i && d->l3[i].l2_idx == l2i) {
-            l3p = d->l3[i].phys;
-            break;
+    uint64_t *root = smmu_table(d->root_phys);
+    uint32_t l1i = (uint32_t)((ipa >> 30) & 0x1FFu);
+    uint64_t l2_phys = root[l1i] & SMMU_ADDR_MASK;
+    if (!l2_phys) {
+        if (d->l2_count >= SMMU_MAX_L2_PER_DOMAIN) {
+            return -1;
         }
+        l2_phys = smmu_alloc_page();
+        if (!l2_phys) {
+            return -1;
+        }
+        root[l1i] = l2_phys | 3ull;
+        d->l2_count++;
     }
-    if (!l3p) {
-        if (d->l3_count >= SMMU_MAX_L3) {
+    uint64_t *l2 = smmu_table(l2_phys);
+    uint32_t l2i = (uint32_t)((ipa >> 21) & 0x1FFu);
+    uint64_t l3_phys = l2[l2i] & SMMU_ADDR_MASK;
+    if (!l3_phys) {
+        if (d->l3_count >= SMMU_MAX_L3_PER_DOMAIN) {
             return -1;
         }
-        l3p = smmu_alloc_page();
-        if (!l3p) {
+        l3_phys = smmu_alloc_page();
+        if (!l3_phys) {
             return -1;
         }
-        d->l3[d->l3_count].l1_idx = (uint8_t)l1i;
-        d->l3[d->l3_count].l2_idx = (uint8_t)l2i;
-        d->l3[d->l3_count].phys = l3p;
+        l2[l2i] = l3_phys | 3ull;
         d->l3_count++;
     }
-    l2[l2i] = l3p | 3ull;
-    uint64_t *l3t = smmu_table(l3p);
+    uint64_t *l3 = smmu_table(l3_phys);
+    uint32_t l3i = (uint32_t)((ipa >> 12) & 0x1FFu);
     /* Stage-2 page descriptor: valid page, Normal WB (MemAttr=0xF),
      * inner-shareable, AF=1, S2AP=read/write. */
-    l3t[(pa >> 12) & 0x1FFu] = (pa & ~0xFFFull) | 0x7FFull;
+    l3[l3i] = (pa & ~0xFFFull) | 0x7FFull;
     return 0;
 }
 
-static int smmu_map_region(smmu_domain_t *d, uint64_t phys, uint64_t size)
+static int smmu_map_region(smmu_dev_t *s, smmu_domain_t *d, uint64_t phys,
+                           uint64_t size)
 {
     if (!phys || !size) {
         return 0;
     }
+    if (phys >= SMMU_IPA_LIMIT || size > SMMU_IPA_LIMIT - phys) {
+        return -1;
+    }
     uint64_t start = phys & ~0xFFFull;
     uint64_t end = (phys + size + 0xFFFull) & ~0xFFFull;
-    if (end < start || end > 0x100000000ull) {
+    if (end < start || end > SMMU_IPA_LIMIT) {
         return -1;
     }
     for (uint64_t pa = start; pa < end; pa += 4096u) {
-        if (smmu_map_page(d, pa) != 0) {
+        if (smmu_map_page(s, d, pa, pa) != 0) {
             return -1;
         }
     }
     return 0;
 }
 
-static void smmu_drain_events(void)
+static void smmu_drain_events_locked(smmu_dev_t *s)
 {
-    if (!g_smmu.active) {
+    if (!s->active || !s->evtq_phys) {
         return;
     }
     for (uint32_t guard = 0; guard < 64u; guard++) {
-        uint32_t prod = smmu_rd32(SMMU_EVENTQ_PROD);
+        uint32_t prod = smmu_rd32(s, SMMU_EVENTQ_PROD);
         if ((prod & SMMU_QUEUE_POS_MASK) ==
-            (g_smmu.evt_cons & SMMU_QUEUE_POS_MASK)) {
+            (s->evt_cons & SMMU_QUEUE_POS_MASK)) {
             break;
         }
-        uint32_t idx = g_smmu.evt_cons & SMMU_QUEUE_MASK;
+        uint32_t idx = s->evt_cons & SMMU_QUEUE_MASK;
         volatile uint64_t *ev =
-            (volatile uint64_t *)(uintptr_t)(g_smmu.evtq_phys +
+            (volatile uint64_t *)(uintptr_t)(s->evtq_phys +
                                              (uint64_t)idx * 32u);
         smmu_dsb();
         uint64_t q0 = ev[0];
@@ -522,11 +645,12 @@ static void smmu_drain_events(void)
         ev[1] = 0;
         ev[2] = 0;
         ev[3] = 0;
-        g_smmu.evt_cons++;
-        smmu_wr32(SMMU_EVENTQ_CONS, g_smmu.evt_cons & SMMU_QUEUE_POS_MASK);
+        s->evt_cons++;
+        smmu_wr32(s, SMMU_EVENTQ_CONS, s->evt_cons & SMMU_QUEUE_POS_MASK);
+        smmu_dsb();
         uint32_t type = (uint32_t)(q0 & 0xFFu);
         uint32_t sid = (uint32_t)(q0 >> 32);
-        smmu_domain_t *d = smmu_domain_find(sid);
+        smmu_domain_t *d = smmu_domain_find(s, sid);
         if (d && type) {
             d->fault_addr = q2;
             d->fault_reason = type;
@@ -546,58 +670,109 @@ static void smmu_drain_events(void)
     }
 }
 
-int finte_smmu_arm64_assign_window(uint32_t stream_id, uint64_t phys1,
-                                   uint64_t size1, uint64_t phys2,
-                                   uint64_t size2)
+int finte_smmu_arm64_assign_window(uint32_t smmu_index, uint32_t stream_id,
+                                   uint64_t phys1, uint64_t size1,
+                                   uint64_t phys2, uint64_t size2)
 {
-    if (smmu_hw_init() != 0) {
+    if (smmu_index >= FPLATFORM_MAX_SMMUS) {
         return -1;
     }
-    smmu_drain_events();
-    smmu_domain_t *d = smmu_domain_get(stream_id);
+    smmu_dev_t *s = &g_smmus[smmu_index];
+    if (!s->probed) {
+        return -1;
+    }
+    uint64_t flags = hal_irq_save();
+    hal_spin_lock(&s->lock);
+    if (!s->active && smmu_hw_init(s) != 0) {
+        hal_spin_unlock(&s->lock);
+        hal_irq_restore(flags);
+        return -1;
+    }
+    smmu_drain_events_locked(s);
+    if (stream_id >= (1u << s->sid_bits)) {
+        hal_spin_unlock(&s->lock);
+        hal_irq_restore(flags);
+        return -1;
+    }
+    smmu_domain_t *d = smmu_domain_find(s, stream_id);
+    if (d) {
+        if (d->attached) {
+            d->attached = 0;
+            if (smmu_write_ste(s, d) != 0) {
+                hal_spin_unlock(&s->lock);
+                hal_irq_restore(flags);
+                return -1;
+            }
+        }
+        smmu_domain_free_tables(d);
+        d->fault_addr = 0;
+        d->fault_reason = 0;
+        d->fault_valid = 0;
+        d->in_use = 0;
+    }
+    d = smmu_domain_get(s, stream_id);
     if (!d) {
+        hal_spin_unlock(&s->lock);
+        hal_irq_restore(flags);
         return -1;
     }
-    smmu_domain_clear_tables(d);
     d->fault_addr = 0;
     d->fault_reason = 0;
     d->fault_valid = 0;
-    if (smmu_map_region(d, phys1, size1) != 0 ||
-        smmu_map_region(d, phys2, size2) != 0) {
-        smmu_domain_clear_tables(d);
+    if (smmu_map_region(s, d, phys1, size1) != 0 ||
+        smmu_map_region(s, d, phys2, size2) != 0) {
+        smmu_domain_free_tables(d);
+        d->in_use = 0;
+        hal_spin_unlock(&s->lock);
+        hal_irq_restore(flags);
         return -1;
     }
     smmu_dsb();
     d->attached = 1;
-    if (smmu_write_ste(d) != 0) {
+    if (smmu_write_ste(s, d) != 0) {
         d->attached = 0;
-        (void)smmu_write_ste(d);
+        (void)smmu_write_ste(s, d);
+        smmu_domain_free_tables(d);
+        d->in_use = 0;
+        hal_spin_unlock(&s->lock);
+        hal_irq_restore(flags);
         return -1;
     }
+    hal_spin_unlock(&s->lock);
+    hal_irq_restore(flags);
     return 0;
 }
 
-void finte_smmu_arm64_revoke(uint32_t stream_id)
+void finte_smmu_arm64_revoke(uint32_t smmu_index, uint32_t stream_id)
 {
-    if (!g_smmu.active) {
+    if (smmu_index >= FPLATFORM_MAX_SMMUS) {
         return;
     }
-    smmu_drain_events();
-    smmu_domain_t *d = smmu_domain_find(stream_id);
-    if (!d) {
+    smmu_dev_t *s = &g_smmus[smmu_index];
+    if (!s->active) {
         return;
     }
-    smmu_domain_clear_tables(d);
-    d->attached = 0;
-    d->fault_addr = 0;
-    d->fault_reason = 0;
-    d->fault_valid = 0;
-    smmu_dsb();
-    (void)smmu_write_ste(d);
+    uint64_t flags = hal_irq_save();
+    hal_spin_lock(&s->lock);
+    if (s->active) {
+        smmu_drain_events_locked(s);
+        smmu_domain_t *d = smmu_domain_find(s, stream_id);
+        if (d) {
+            d->attached = 0;
+            (void)smmu_write_ste(s, d);
+            smmu_domain_free_tables(d);
+            d->fault_addr = 0;
+            d->fault_reason = 0;
+            d->fault_valid = 0;
+            d->in_use = 0;
+        }
+    }
+    hal_spin_unlock(&s->lock);
+    hal_irq_restore(flags);
 }
 
-int finte_smmu_arm64_fault_status(uint32_t stream_id, uint64_t *addr,
-                                  uint32_t *reason)
+int finte_smmu_arm64_fault_status(uint32_t smmu_index, uint32_t stream_id,
+                                  uint64_t *addr, uint32_t *reason)
 {
     if (addr) {
         *addr = 0;
@@ -605,12 +780,25 @@ int finte_smmu_arm64_fault_status(uint32_t stream_id, uint64_t *addr,
     if (reason) {
         *reason = 0;
     }
-    if (!g_smmu.active) {
+    if (smmu_index >= FPLATFORM_MAX_SMMUS) {
         return -1;
     }
-    smmu_drain_events();
-    smmu_domain_t *d = smmu_domain_find(stream_id);
+    smmu_dev_t *s = &g_smmus[smmu_index];
+    if (!s->active) {
+        return -1;
+    }
+    uint64_t flags = hal_irq_save();
+    hal_spin_lock(&s->lock);
+    if (!s->active) {
+        hal_spin_unlock(&s->lock);
+        hal_irq_restore(flags);
+        return -1;
+    }
+    smmu_drain_events_locked(s);
+    smmu_domain_t *d = smmu_domain_find(s, stream_id);
     if (!d) {
+        hal_spin_unlock(&s->lock);
+        hal_irq_restore(flags);
         return -1;
     }
     if (d->fault_valid) {
@@ -621,5 +809,7 @@ int finte_smmu_arm64_fault_status(uint32_t stream_id, uint64_t *addr,
             *reason = d->fault_reason;
         }
     }
+    hal_spin_unlock(&s->lock);
+    hal_irq_restore(flags);
     return 0;
 }

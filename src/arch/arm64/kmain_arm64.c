@@ -303,9 +303,12 @@ static void pmm_boot_reserve(const fboot_info_t *bi)
     uint64_t ram_base = (pi && pi->initialized && pi->ram_base)
                             ? pi->ram_base
                             : finte_platform_default_ram_base_arm64();
-    /* The arm64 identity map covers 4 GiB (ARM64_MAP_GB); PMM stays inside
-     * that mapped window even on machines with memory above 4 GiB. */
-    if (pmm_init(bi, ram_base, 0x100000000ull) != 0) {
+    /* The arm64 identity map covers 8 GiB (ARM64_MAP_GB). PMM manages up to
+     * FINTE_PMM_MAX_PAGES (4 GiB worth) starting at the discovered RAM base,
+     * which includes QEMU high RAM above 4 GiB when present. */
+    uint64_t pmm_max = ram_base +
+                       (uint64_t)FINTE_PMM_MAX_PAGES * FINTE_PAGE_SIZE;
+    if (pmm_init(bi, ram_base, pmm_max) != 0) {
         return;
     }
     uint64_t kbase = 0x40200000ull;
@@ -441,24 +444,36 @@ void kmain_arm64(uint64_t boot_arg, uint64_t magic)
         const char *src = (pi->sources & FPLATFORM_SRC_FDT) ? "dtb"
                           : (pi->sources & FPLATFORM_SRC_ACPI) ? "acpi"
                           : "default";
-        const char *smmu = pi->smmu_probed ? "probed"
-                           : pi->has_smmu ? "discovered" : "absent";
+        uint32_t probed = 0;
+        for (uint32_t i = 0; i < pi->smmu_count; i++) {
+            if (pi->smmus[i].probed) {
+                probed++;
+            }
+        }
+        const char *smmu = pi->smmu_count == 0 ? "absent"
+                           : probed == pi->smmu_count ? "probed"
+                                                      : "discovered";
         const char *psci = pi->psci_method == FPLATFORM_PSCI_SMC ? "smc"
                            : pi->psci_method == FPLATFORM_PSCI_HVC ? "hvc"
                            : "unknown";
-        char pbuf[320];
+        char pbuf[400];
         int n = finte_format(pbuf, sizeof(pbuf),
                              "arm64 platform: source=%s model=%s gic=v%u "
                              "cpus=%u timer_irq=%u uart=0x%llx "
                              "gicd=0x%llx gicc=0x%llx gicr=0x%llx "
-                             "smmu=%s psci=%s virtio=%u\n",
+                             "smmu=%s psci=%s virtio=%u "
+                             "ecam=0x%llx/0x%llx mmio=0x%llx/0x%llx\n",
                              src, pi->model, pi->gic_version, pi->cpu_count,
                              pi->timer_irq,
                              (unsigned long long)pi->uart_base,
                              (unsigned long long)pi->gicd_base,
                              (unsigned long long)pi->gicc_base,
                              (unsigned long long)pi->gicr_base,
-                             smmu, psci, pi->virtio_mmio_count);
+                             smmu, psci, pi->virtio_mmio_count,
+                             (unsigned long long)pi->pcie_ecam_base,
+                             (unsigned long long)pi->pcie_ecam_size,
+                             (unsigned long long)pi->pcie_mmio_base,
+                             (unsigned long long)pi->pcie_mmio_size);
         if (n > 0) {
             hal_console_write(pbuf, (size_t)n);
         }

@@ -27,13 +27,21 @@ static int arm64_pcie_ready(const fplatform_info_t *pi)
     return 1;
 }
 
+static int pci_bus_in_range(const fplatform_info_t *pi, uint8_t bus)
+{
+    return bus >= pi->pcie_bus_start && bus <= pi->pcie_bus_end &&
+           (uint64_t)(bus - pi->pcie_bus_start) <
+               (pi->pcie_ecam_size >> 20);
+}
+
 static uint32_t pci_cfg_read(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t off)
 {
     const fplatform_info_t *pi = arm64_platform();
-    if (!arm64_pcie_ready(pi) || bus >= (pi->pcie_ecam_size >> 20)) {
+    if (!arm64_pcie_ready(pi) || !pci_bus_in_range(pi, bus)) {
         return 0xFFFFFFFFu;
     }
-    uint64_t addr = pi->pcie_ecam_base + ((uint64_t)bus << 20) +
+    uint64_t addr = pi->pcie_ecam_base +
+                    ((uint64_t)(bus - pi->pcie_bus_start) << 20) +
                     ((uint64_t)dev << 15) + ((uint64_t)fn << 12) +
                     (uint64_t)(off & 0xFCu);
     if (addr + 4u > pi->pcie_ecam_base + pi->pcie_ecam_size) {
@@ -46,10 +54,11 @@ static void pci_cfg_write(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t off,
                           uint32_t value)
 {
     const fplatform_info_t *pi = arm64_platform();
-    if (!arm64_pcie_ready(pi) || bus >= (pi->pcie_ecam_size >> 20)) {
+    if (!arm64_pcie_ready(pi) || !pci_bus_in_range(pi, bus)) {
         return;
     }
-    uint64_t addr = pi->pcie_ecam_base + ((uint64_t)bus << 20) +
+    uint64_t addr = pi->pcie_ecam_base +
+                    ((uint64_t)(bus - pi->pcie_bus_start) << 20) +
                     ((uint64_t)dev << 15) + ((uint64_t)fn << 12) +
                     (uint64_t)(off & 0xFCu);
     if (addr + 4u > pi->pcie_ecam_base + pi->pcie_ecam_size) {
@@ -67,31 +76,53 @@ static void pci_command_bits(uint8_t bus, uint8_t dev, uint8_t fn,
 }
 
 static int arm64_has_iommu_stream(const fplatform_info_t *pi, uint8_t bus,
-                                  uint8_t dev, uint8_t fn, uint32_t *sid)
+                                  uint8_t dev, uint8_t fn,
+                                  uint32_t *smmu_index, uint32_t *sid)
 {
-    if (!pi || !pi->has_smmu) {
-        return 0;
-    }
-    if (!pi->smmu_probed) {
-        return -1; /* SMMU advertised but probe failed: fail closed */
-    }
-    if (!pi->pcie_iommu_map_present || pi->pcie_iommu_length == 0) {
-        return -1;
-    }
-    uint32_t rid = ((uint32_t)bus << 8) | ((uint32_t)dev << 3) | fn;
-    if (rid < pi->pcie_iommu_input_base ||
-        rid - pi->pcie_iommu_input_base >= pi->pcie_iommu_length) {
-        return -1;
-    }
-    uint64_t id = (uint64_t)pi->pcie_iommu_output_base +
-                  (rid - pi->pcie_iommu_input_base);
-    if (id > 0xFFFFu) {
-        return -1;
+    if (smmu_index) {
+        *smmu_index = 0;
     }
     if (sid) {
-        *sid = (uint32_t)id;
+        *sid = 0;
     }
-    return 1;
+    if (!pi || pi->smmu_count == 0) {
+        return 0; /* no SMMU on this platform */
+    }
+    if (pi->pcie_iommu_map_count == 0) {
+        return -1; /* SMMU advertised but no PCIe ID mapping: fail closed */
+    }
+    uint32_t rid = ((uint32_t)bus << 8) | ((uint32_t)dev << 3) | fn;
+    for (uint32_t i = 0; i < pi->pcie_iommu_map_count; i++) {
+        const fplatform_pcie_iommu_map_t *m = &pi->pcie_iommu_maps[i];
+        if (!m->length || m->smmu_index >= pi->smmu_count) {
+            continue;
+        }
+        if (rid < m->input_base || rid - m->input_base >= m->length) {
+            continue;
+        }
+        const fplatform_smmu_t *si = &pi->smmus[m->smmu_index];
+        if (!si->probed) {
+            return -1; /* target SMMU probe failed: fail closed */
+        }
+        uint32_t sid_bits = si->idr1 & 0x3Fu;
+        if (sid_bits < FPLATFORM_SMMU_SID_MIN ||
+            sid_bits > FPLATFORM_SMMU_SID_MAX) {
+            return -1;
+        }
+        uint64_t id = (uint64_t)m->output_base +
+                      (uint64_t)(rid - m->input_base);
+        if (id >= (1ull << sid_bits)) {
+            return -1;
+        }
+        if (smmu_index) {
+            *smmu_index = m->smmu_index;
+        }
+        if (sid) {
+            *sid = (uint32_t)id;
+        }
+        return 1;
+    }
+    return -1;
 }
 
 int finte_platform_device_scan(void)
@@ -100,11 +131,21 @@ int finte_platform_device_scan(void)
     if (!arm64_pcie_ready(pi) || !pi->pcie_mmio_base || !pi->pcie_mmio_size) {
         return 0;
     }
-    uint32_t max_bus = (uint32_t)(pi->pcie_ecam_size >> 20);
-    if (max_bus > 16u) {
-        max_bus = 16u;
+    uint32_t bus_lo = pi->pcie_bus_start;
+    uint32_t bus_hi = pi->pcie_bus_end;
+    if (bus_hi < bus_lo) {
+        bus_hi = bus_lo;
     }
-    for (uint32_t bus = 0; bus < max_bus; bus++) {
+    uint32_t bus_count = bus_hi - bus_lo + 1u;
+    uint64_t ecam_buses = pi->pcie_ecam_size >> 20;
+    if (ecam_buses < bus_count) {
+        bus_count = (uint32_t)ecam_buses;
+    }
+    if (bus_count > 64u) {
+        bus_count = 64u;
+    }
+    for (uint32_t bi = 0; bi < bus_count; bi++) {
+        uint32_t bus = bus_lo + bi;
         for (uint32_t dev = 0; dev < 32u; dev++) {
             uint32_t id0 = pci_cfg_read((uint8_t)bus, (uint8_t)dev, 0, 0);
             if ((id0 & 0xFFFFu) == 0xFFFFu) {
@@ -160,9 +201,10 @@ int finte_platform_device_scan(void)
 int finte_platform_device_claim(uint8_t bus, uint8_t dev, uint8_t fn)
 {
     const fplatform_info_t *pi = arm64_platform();
-    if (pi && pi->has_smmu) {
+    if (pi && pi->smmu_count) {
+        uint32_t smmu_idx = 0;
         uint32_t sid = 0;
-        if (arm64_has_iommu_stream(pi, bus, dev, fn, &sid) <= 0) {
+        if (arm64_has_iommu_stream(pi, bus, dev, fn, &smmu_idx, &sid) <= 0) {
             return -1;
         }
     }
@@ -188,15 +230,17 @@ int finte_platform_device_iommu_window(uint8_t bus, uint8_t dev, uint8_t fn,
                                        uint64_t phys2, uint64_t size2)
 {
     const fplatform_info_t *pi = arm64_platform();
-    if (!pi || !pi->has_smmu) {
+    if (!pi || pi->smmu_count == 0) {
         return 1; /* no SMMU on this platform */
     }
+    uint32_t smmu_idx = 0;
     uint32_t sid = 0;
-    int mapped = arm64_has_iommu_stream(pi, bus, dev, fn, &sid);
+    int mapped = arm64_has_iommu_stream(pi, bus, dev, fn, &smmu_idx, &sid);
     if (mapped <= 0) {
         return -1;
     }
-    return finte_smmu_arm64_assign_window(sid, phys1, size1, phys2, size2) == 0
+    return finte_smmu_arm64_assign_window(smmu_idx, sid, phys1, size1, phys2,
+                                          size2) == 0
                ? 0
                : -1;
 }
@@ -204,12 +248,13 @@ int finte_platform_device_iommu_window(uint8_t bus, uint8_t dev, uint8_t fn,
 void finte_platform_device_iommu_revoke(uint8_t bus, uint8_t dev, uint8_t fn)
 {
     const fplatform_info_t *pi = arm64_platform();
-    if (!pi || !pi->has_smmu) {
+    if (!pi || pi->smmu_count == 0) {
         return;
     }
+    uint32_t smmu_idx = 0;
     uint32_t sid = 0;
-    if (arm64_has_iommu_stream(pi, bus, dev, fn, &sid) == 1) {
-        finte_smmu_arm64_revoke(sid);
+    if (arm64_has_iommu_stream(pi, bus, dev, fn, &smmu_idx, &sid) == 1) {
+        finte_smmu_arm64_revoke(smmu_idx, sid);
     }
 }
 
@@ -217,12 +262,13 @@ int finte_platform_device_iommu_fault(uint8_t bus, uint8_t dev, uint8_t fn,
                                       uint64_t *addr, uint32_t *reason)
 {
     const fplatform_info_t *pi = arm64_platform();
-    if (!pi || !pi->has_smmu) {
+    if (!pi || pi->smmu_count == 0) {
         return -1;
     }
+    uint32_t smmu_idx = 0;
     uint32_t sid = 0;
-    if (arm64_has_iommu_stream(pi, bus, dev, fn, &sid) != 1) {
+    if (arm64_has_iommu_stream(pi, bus, dev, fn, &smmu_idx, &sid) != 1) {
         return -1;
     }
-    return finte_smmu_arm64_fault_status(sid, addr, reason);
+    return finte_smmu_arm64_fault_status(smmu_idx, sid, addr, reason);
 }

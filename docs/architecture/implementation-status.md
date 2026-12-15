@@ -9,9 +9,11 @@
   IPC endpoint/discovery improvements, and **Phase 5 T5.1-T5.2** native
   ABI v1.0/SDK stabilization, compatibility-runtime isolation, **T5.3**
   arm64 platform discovery/GICv3/SMMUv3 work, bounded arm64 SMMUv3/PCIe DMA
-  enforcement and **T5.4** governance ADRs/documentation consistency gate/CI
-  test-layer mapping. Unsupported architecture-specific behavior, wider SMMU
-  coverage (ACPI PCIe discovery/multi-SMMU/>4 GiB), physical arm64
+  enforcement, ACPI MCFG/DSDT/IORT PCIe discovery, multi-SMMU/wider-SID
+  geometry, dynamic 39-bit stage-2 tables, domain teardown and wired SPI
+  event interrupts, and **T5.4** governance ADRs/documentation consistency
+  gate/CI test-layer mapping. Unsupported architecture-specific behavior,
+  live >4 GiB/multi-SMMU/wider-SID/MSI validation, physical arm64
   qualification and partial user-ABI exposure remain documented as limits.
 
 ## Implemented in this pass — Phase 3 Flow execution model
@@ -111,6 +113,15 @@
 | SMMUv3 driver and stage-2 domains | Extended `src/platform/arm64/smmu.c` from probe to active driver: disables/enables `CR0` with `CR0ACK`, programs two-level stream table (`STRTAB_BASE_CFG` split 8, 16-bit SID, on-demand 16 KiB L2 tables), 16-entry command/event queues, `CR1=0` bring-up attributes, `GBPA.ABORT`, STEs with S2 translation (39-bit IPA, start level 1, 4 KiB granule, 44-bit PA, `S2AA64`, `S2R`), stage-2 L1/L2/L3 page tables (valid WB/shared/AF/S2AP RW pages), `CFGI_STE` + `TLBI_S12_VMALL` + `SYNC`, event-queue polling fault capture and window revoke/replacement. | `src/platform/arm64/smmu.c`, `src/platform/arm64/smmu.h` | Host build/test; `make arm64-driver-test`: `arm64 smmu: active sid_bits=16 queue_log2=4`, mapped DMA succeeds, unmapped DMA fault `arm64 smmu: fault type=0x10 sid=0x10 addr=0x3f000000`. |
 | DTB PCIe discovery and arm64 device hooks | Extended FDT parser/platform snapshot with `pci-host-ecam-generic` ECAM reg, PCIe memory `ranges` and `iommu-map` fields plus SMMU/PCIe phandle match (fail-closed). Added `src/platform/arm64/device_platform.c`: allowlisted PCIe `edu` scan through ECAM, BAR assignment in the PCIe MMIO window, claim/release/reset command control, StreamID resolution via `iommu-map`, and DMA-window/revoke/fault hooks into SMMUv3. MMU maps PCIe ECAM/MMIO as Device-nGnRnE; arm64 user MMIO maps use new `FPROC_PROT_DEVICE` (MAIR Attr1, non-shareable). | `src/platform/fdt.c`, `src/include/finte/platform.h`, `src/platform/arm64/device_platform.c`, `src/arch/arm64/mmu.c`, `src/arch/arm64/process.c`, `src/core/device.c` | Synthetic FDT host test covers PCIe ECAM/ranges/iommu-map; `make arm64-driver-test` claims `edu0` from PCIe config, maps MMIO, performs mapped DMA, faults unmapped DMA, releases and re-attaches after kill/restart. |
 | Driver-host enforcement/restart test and init fallback | Added dedicated arm64 driver-policy initrd/kernel (`build/arm64/initrd-driver.bin`, `build/finte-arm64-driver.elf`) and `make arm64-driver-test`/`tools/qemu_arm64_driver_test.sh` using `virt,highmem=off,gic-version=3,iommu=smmuv3 -device edu,dma_mask=0xFFFFFFFF` plus disks. Init only selects `/init.driver.policy` when the bootstrap device-manager capability is present, so the exec ABI probe (`init.elf`) still runs the ordinary service policy. CI and docs updated. | `Makefile`, `tools/qemu_arm64_driver_test.sh`, `src/user/init.c`, `.github/workflows/build.yml`, `docs/**`, `README.md` | `make arm64-driver-test`: `[init] driver edu0 probe OK`, `driver edu0 iommu=OK`, `resources granted OK`, `resources released OK`, `restart #1 OK`, `[init] PASS`, full `procs`/ABI suite PASS. |
+
+## Implemented in this pass — arm64 ACPI PCIe discovery and wider SMMUv3
+
+| Area | Change | Key files | Verification |
+| --- | --- | --- | --- |
+| ACPI MCFG/DSDT PCIe and IORT ID-mapping wiring | Added bounded MCFG parsing (segment 0 ECAM base/size/bus range, entry-length validation), FADT/DSDT lookup and a bounded AML resource-template scan of `PCI0` `_CRS` for DWord memory (PCIe MMIO window) and QWord memory (ECAM fallback), and IORT root-complex ID-mapping resolution to discovered SMMU instances with event GSIV extraction. FDT now captures SMMU event SPIs and a bounded list of PCIe `iommu-map` tuples, resolving phandles to SMMU indices after the tree walk. `device_platform.c` routes claims/windows/revokes/faults using the resolved SMMU index and StreamID and fails closed on missing/unprobed/out-of-range mappings. Synthetic host tests cover MCFG/DSDT/IORT multi-node tables, DSDT ECAM fallback, malformed table atomicity, and two-SMMU mappings. | `src/platform/acpi.c`, `src/platform/fdt.c`, `src/include/finte/platform.h`, `src/platform/arm64/device_platform.c`, `src/tests/test_main.c` | Host `platform discovery` PASS; `make arm64-uefi-driver-test` reports `source=acpi ... ecam=0x3f000000/0x1000000 mmio=0x10000000/0x2eff0000` and full SMMU/PCIe edu enforcement. |
+| Multi-SMMU snapshot, wider SID and domain teardown | Extended `fplatform_info_t` with up to four `fplatform_smmu_t` instances (base/size/event IRQ/probed IDRs) and up to eight resolved PCIe `iommu_map` entries. SMMUv3 driver now probes every discovered instance, sizes sparse 2-level stream-table L1 tables from IDR1.SIDSIZE for 8..20-bit StreamIDs with fixed split 8 (host-tested 16→256 and 20→4096 entries), allocates stage-2 L2/L3 tables dynamically up to 512/1024 pages per domain over the full 39-bit IPA range, uses 16-bit unique VMIDs, serializes per-SMMU state with IRQ-safe spinlocks, and frees all tables on revoke/window replacement (domain teardown). Kernel identity map expanded to 8 GiB and arm64 PMM range covers a 4 GiB window from discovered RAM base (high RAM support; live QEMU edu tests remain below 4 GiB). | `src/include/finte/platform.h`, `src/platform/platform.c`, `src/platform/arm64/smmu.c`, `src/platform/arm64/smmu.h`, `src/arch/arm64/mmu.c`, `src/arch/arm64/kmain_arm64.c` | Host geometry and multi-SMMU parser tests; `make arm64-driver-test`/`arm64-uefi-driver-test`: `active sid_bits=16 queue_log2=4 irq=106`, fault/revoke/free/restart PASS. |
+| Wired SPI SMMU event interrupts with polling fallback | Added `src/platform/arm64/gic.h` and GIC IRQ registration/dispatch: up to eight wired SPIs configured Group 1 NS, edge-triggered, priority `0xA0`, GICv3 boot-CPU affinity routing, GICv2 target path, distributor enable and RWP wait; SMMUv3 registers its discovered DTB event SPI / ACPI IORT event GSIV before enabling `IRQ_CTRL.EVENTQ_IRQEN` and drains/acknowledges in the handler before EOI. Polling remains the fallback when no interrupt is advertised or registration fails. | `src/platform/arm64/gic.c`, `src/platform/arm64/gic.h`, `src/platform/arm64/smmu.c` | Both arm64 driver tests log `arm64 smmu: event irq intid=106` followed by the translation fault and `driver edu0 iommu=OK`; DTB and AAVMF ACPI both PASS. |
+| UEFI/ACPI driver test and CI | Added arm64 driver ESP/ISO (`build/finte-arm64-driver.iso`), `make arm64-uefi-driver-test` using AAVMF + `virt,highmem=off,gic-version=3,iommu=smmuv3 -device edu,dma_mask=0xFFFFFFFF`, extended `tools/qemu_arm64_uefi_test.sh` with driver/ISO/extra-arg switches and assertions, asserted wired event IRQ in DTB driver script, and added the CI step. Docs updated across SMMU/DMA/driver/device/arm64/security/threat/testing/boot/interrupt/memory/README/UPDATE. | `Makefile`, `tools/qemu_arm64_uefi_test.sh`, `tools/qemu_arm64_driver_test.sh`, `.github/workflows/build.yml`, `docs/**`, `README.md`, `docs/UPDATE.md` | `make arm64-uefi-driver-test`: `arm64 UEFI test: OK`; full self-check/init/ABI/procs suite PASS; no shell. |
 
 ## Previously implemented (retained)
 
@@ -229,8 +240,9 @@ make arm64-smmu-test
 
 make arm64-driver-test
   arm64 SMMUv3 driver host test: OK
-  arm64 platform: source=dtb ... smmu=probed psci=hvc virtio=32
-  arm64 smmu: active sid_bits=16 queue_log2=4
+  arm64 platform: source=dtb ... smmu=probed psci=hvc virtio=32 ecam=0x3f000000/0x1000000 mmio=0x10000000/0x2eff0000
+  arm64 smmu: active sid_bits=16 queue_log2=4 irq=106
+  arm64 smmu: event irq intid=106
   arm64 smmu: fault type=0x10 sid=0x10 addr=0x3f000000
   [init] driver edu0 probe OK / driver edu0 iommu=OK
   [init] driver edu0 resources granted OK / resources released OK
@@ -248,12 +260,29 @@ make arm64-uefi-smmu-test
   arm64 platform: source=acpi ... gic=v3 ... gicr=0x80a0000 smmu=probed psci=hvc virtio=32
   arm64 timer: gic=v3 ticks=9
 
+make arm64-uefi-driver-test
+  arm64 UEFI test: OK
+  arm64 platform: source=acpi ... gic=v3 ... smmu=probed psci=hvc virtio=32 ecam=0x3f000000/0x1000000 mmio=0x10000000/0x2eff0000
+  arm64 smmu: active sid_bits=16 queue_log2=4 irq=106
+  arm64 smmu: event irq intid=106
+  arm64 smmu: fault type=0x10 sid=0x10 addr=0x3f000000
+  [init] driver edu0 probe OK / driver edu0 iommu=OK
+  [init] driver edu0 resources granted OK / resources released OK
+  [init] driver edu0 restart #1 OK / [init] PASS
+  arm64 self-check: PASS (9 sections, 422 checks, 0 failures)
+  arm64 user: init.elf PASS / arm64 procs: PASS / arm64 abi: PASS
+
 make account-test
   account isolation test: OK
 
 make docs-check
   docs consistency check: OK
 ```
+
+Host `platform discovery` now additionally covers MCFG/DSDT PCIe ECAM/MMIO
+parsing, DSDT ECAM fallback, IORT root-complex mappings to multiple SMMU
+nodes, two-SMMU DTB iommu-map resolution, event SPI/GSIV extraction, malformed
+table atomicity, and stream-table geometry bounds (8..20-bit SID).
 
 ## Still open / planned (not claimed complete)
 
@@ -320,19 +349,27 @@ make docs-check
   arm64 MMU/HAL/GICv2/GICv3/PSCI/virtio-mmio/SMMUv3 and PCIe discovery; host
   and QEMU GICv2/GICv3/SMMUv3 tests pass. The SMMUv3 follow-up adds two-level
   stream tables, stage-2 translation domains, event-queue fault readback,
-  revoke/re-attach and DTB PCIe edu enforcement (`arm64-driver-test`). Bounded
-  scope (single SMMU, 16-bit SID, 39-bit/<4 GiB IPA, polled queues), ACPI
-  MCFG/DSDT PCIe discovery, multi-SMMU/>4 GiB domains and physical arm64/RPi5
-  validation remain open (`docs/fnka/drivers/arm64-smmu.md`).
+  revoke/re-attach and PCIe edu enforcement under DTB (`arm64-driver-test`)
+  and AAVMF ACPI (`arm64-uefi-driver-test`). ACPI MCFG/DSDT/IORT PCIe
+  discovery, multi-SMMU/wider-SID geometry (8..20-bit), dynamic 39-bit IPA
+  tables, explicit domain teardown and wired SPI event interrupts with polling
+  fallback are implemented and host/QEMU tested. Live QEMU coverage remains
+  one 16-bit SMMU below 4 GiB; >4 GiB device DMA validation, MSI/ITS,
+  multi-SMMU/wider-SID hardware and physical arm64/RPi5 validation remain open
+  (`docs/fnka/drivers/arm64-smmu.md`).
 - **Drivers/platform:** kernel-critical drivers remain kernel-resident (ATA/
   AHCI/NVMe/xHCI/virtio/console/input/network/filesystems); x86 VT-d protects
   driver windows and the user-space edu driver is tested under QEMU VT-d.
-  arm64 has ACPI/DTB platform discovery, GICv2/GICv3, SMMUv3 discovery/probe
-  and bounded DTB PCIe SMMUv3 DMA confinement for the same edu ring-3 driver
-  host (`make arm64-driver-test`: mapped DMA, unmapped fault, release/revoke,
-  restart re-attach); virtio-mmio and other devices remain pass-through.
-  ACPI PCIe discovery, multi-SMMU/>4 GiB domains, hotplug/bus matching,
-  wired SPI/MSI, and a user-space device-manager service remain future work.
+  arm64 has ACPI/DTB platform discovery (including MCFG/DSDT PCIe resources and
+  IORT mappings), GICv2/GICv3 with minimal wired SPI registration, SMMUv3
+  multi-instance discovery/probe, wider-SID dynamic stage-2 domains, domain
+  teardown, wired event interrupts with polling fallback and PCIe SMMUv3 DMA
+  confinement for the same edu ring-3 driver host under DTB
+  (`make arm64-driver-test`) and AAVMF ACPI (`make arm64-uefi-driver-test`):
+  mapped DMA, unmapped fault, release/revoke/table free and restart re-attach;
+  virtio-mmio and other devices remain pass-through. Live >4 GiB/multi-SMMU/
+  wider-SID hardware validation, hotplug/bus matching, MSI/ITS and a
+  user-space device-manager service remain future work.
   Physical arm64 validation is pending; Linux compatibility is x86_64-only for
   ELF/a.out and still partly separate from Flow capability accounting. The
   default interactive image keeps the kernel shell as recovery/debug CLI; the

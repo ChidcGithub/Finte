@@ -122,10 +122,14 @@ duplicated device caps fail even if the same process later reclaims the
 device, and marks the device stopped/faulted, allowing a restarted driver to
 claim it cleanly without duplicated authority. On x86 the platform hook discovers the QEMU `edu` PCI device (BAR,
 IRQ line, 4 DMA pages max); other device classes remain kernel-resident in
-this stage; arm64 now has SMMUv3 discovery and stage-2/stream-table DMA
-enforcement for the QEMU DTB PCIe edu driver path (`make arm64-driver-test`),
-bounded to single-SMMU/<4 GiB/polled-queue scope with ACPI PCIe discovery and
-other devices still open (see `docs/fnka/drivers/arm64-smmu.md`).
+this stage; arm64 has SMMUv3 and PCIe ECAM/MMIO/ID-mapping discovery from DTB
+or ACPI (MCFG/DSDT/IORT), stage-2/stream-table DMA enforcement with dynamic
+domain tables, explicit teardown and wired SPI event interrupts with polling
+fallback for the QEMU PCIe edu driver path under both DTB
+(`make arm64-driver-test`) and UEFI/ACPI (`make arm64-uefi-driver-test`).
+Live tests cover one 16-bit SMMU below 4 GiB; multi-SMMU/wider SID geometry is
+parsed and host-tested, while other devices, live >4 GiB DMA, MSI/ITS and
+physical hardware remain open (see `docs/fnka/drivers/arm64-smmu.md`).
 
 `src/user/drvhost.c` (`drvhost.elf`) is the first isolated user-space driver
 host/driver. It holds the device-manager cap and narrowed endpoint capabilities,
@@ -133,11 +137,11 @@ drops filesystem namespace authority after exec, claims `edu0`, maps MMIO,
 allocates 2 DMA pages and an 8-entry queue page, binds/acks IRQ, and drives the
 edu DMA engine entirely from ring 3: the device copies a pattern from the
 granted queue page through its internal buffer into the granted DMA page, then
-attempts DMA to the unmapped address `0x3F000000`, which must raise a VT-d
-translation fault (`DEV_FAULT_INFO`). A forked restricted child claims only
-`MMIO` and proves DMA/queue allocation and IRQ bind fail, while its exit
-returns the device to the manager. Init kills and restarts the driver host,
-verifies the device grants were released (`owner_pid=0`, `dma_pages=0`,
+attempts DMA to the unmapped address `0x3F000000`, which must raise a VT-d or
+SMMUv3 stage-2 translation fault (`DEV_FAULT_INFO`). A forked restricted child
+claims only `MMIO` and proves DMA/queue allocation and IRQ bind fail, while its
+exit returns the device to the manager. Init kills and restarts the driver
+host, verifies the device grants were released (`owner_pid=0`, `dma_pages=0`,
 `queue_pages=0`, `irq_bound=0`) and that a fresh claim/probe succeeds.
 
 `make driver-test` boots a dedicated Q35 + Intel VT-d + `-device edu` UEFI
@@ -146,6 +150,13 @@ image directly into init (no kernel shell), with policy
 `driver edu0 probe OK`, `driver edu0 iommu=OK`,
 `driver edu0 resources granted OK`, `driver edu0 resources released OK`,
 `driver edu0 restart #1 OK`, `[init] PASS`, `[boot] init SUCCESS`.
+`make arm64-driver-test` and `make arm64-uefi-driver-test` run the same driver
+host under QEMU virt + SMMUv3 + PCIe `edu` with DTB and AAVMF ACPI discovery,
+checking wired event IRQ delivery, mapped DMA, unmapped fault, revoke/domain
+teardown and restart re-attach; SMMU domain scope/limits are documented in
+`docs/fnka/drivers/arm64-smmu.md` (live one 16-bit SMMU below 4 GiB, with
+multi-SMMU/wider SID parsing and tables implemented; ACPI PCIe is no longer a
+gap).
 
 ## Channel endpoints, tags and peer death
 

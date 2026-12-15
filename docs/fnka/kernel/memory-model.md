@@ -185,7 +185,9 @@ The target contract requires:
 ## 9. Current limitations
 
 - PMM is a bitmap allocator with no per-page database, reclaim or swap.
-- PMM ranges are bounded: x86 to the 1 GiB identity map, arm64 to 4 GiB.
+- PMM ranges are bounded: x86 to the 1 GiB identity map; arm64's identity map
+  covers 8 GiB and PMM can manage a 4 GiB window starting at the discovered
+  RAM base (including QEMU high RAM above 4 GiB when present).
 - arm64 has an 8-bit ASID allocator and per-ASID broadcast invalidation;
   x86_64 relies on non-global PTEs and CR3 reloads, not an IPI shootdown, under
   the one-thread-per-space invariant.
@@ -198,14 +200,17 @@ The target contract requires:
   reclaim under PMM pressure yet.
 - x86 VT-d provides per-device DMA windows for claimed user-space devices
   (QEMU edu) and selected kernel DMA devices; arm64 SMMUv3 stage-2 domains
-  enforce claimed DTB PCIe edu DMA windows (single-SMMU/16-bit SID/39-bit
-  IPA/polled-queue bounds), while virtio-mmio and other pass-through devices
-  still have no DMA address-space isolation.
+  enforce claimed PCIe edu DMA windows discovered from DTB or ACPI
+  (multi-SMMU/wider-SID geometry and 39-bit IPA dynamic tables implemented;
+  live QEMU tests cover one 16-bit SMMU below 4 GiB with wired event IRQ and
+  polling fallback), while virtio-mmio and other pass-through devices still
+  have no DMA address-space isolation.
 - The x86 user low identity map covers 4 GiB supervisor, not a minimal kernel
   window.
 - ACPI/DTB are parsed by the bounded platform layer (`src/platform/`) into a
-  fixed snapshot for RAM/device/GIC/UART/PSCI/SMMU discovery; the arm64 MMU
-  uses that snapshot. UEFI ACPI/DTB ranges remain boot tables (reserved by the
+  fixed snapshot for RAM/device/GIC/UART/PSCI/SMMU/PCIe discovery (including
+  ACPI MCFG and bounded DSDT PCI0 resource templates); the arm64 MMU uses that
+  snapshot. UEFI ACPI/DTB ranges remain boot tables (reserved by the
   boot memory map/loader); direct-boot DTB lives in the low 2 MiB gap.
 
 ## 10. Open questions

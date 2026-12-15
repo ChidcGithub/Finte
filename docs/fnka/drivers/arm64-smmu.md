@@ -1,13 +1,17 @@
 # arm64 SMMUv3 implementation and plan
 
-> **Status:** Partial/implemented core — SMMUv3 discovery (DTB
-> `arm,smmu-v3`, ACPI IORT SMMUv3 node), ID-register probing, command/event
-> queues, a two-level stream table, stage-2 translation domains (39-bit IPA,
-> 4 KiB granule, identity-mapped granted pages), and device-manager DMA-window
-> hooks are implemented. The QEMU `virt,highmem=off,iommu=smmuv3` + PCIe
-> `edu` ring-3 driver test passes mapped DMA, unmapped-DMA translation fault
-> readback and revoke/re-attach across kill/restart. ACPI MCFG/DSDT PCIe
-> discovery, multiple SMMUs, >4 GiB windows, wired/MSI event delivery and
+> **Status:** Partial/implemented core — SMMUv3 discovery from DTB and ACPI
+> (IORT SMMUv3 nodes + root-complex ID mappings, MCFG ECAM and bounded DSDT
+> PCIe resource templates), multi-instance ID probing, sparse two-level stream
+> tables for 8..20-bit StreamIDs, stage-2 translation domains over the full
+> 39-bit IPA range with dynamic L2/L3 tables and explicit teardown, wired SPI
+> event-queue fault interrupts with polling fallback, and fail-closed
+> device-manager DMA-window hooks are implemented. Both the QEMU DTB
+> (`arm64-driver-test`) and AAVMF UEFI/ACPI (`arm64-uefi-driver-test`) PCIe
+> `edu` ring-3 driver paths pass mapped DMA, unmapped-DMA translation fault,
+> and revoke/re-attach across kill/restart. MSI/ITS event delivery, PRI/GERROR
+> handling, shared/combined interrupt lines, hardware DMA above 4 GiB
+> (stage-2 tables support it; QEMU `edu` has 32-bit DMA registers), and
 > physical hardware validation remain open.
 >
 > **Normative for:** the arm64 IOMMU contract, discovery data, translation
@@ -17,61 +21,97 @@
 > [Device model](device-model.md), [arm64 port](../architecture/arm64.md),
 > [Security model](../security/security-model.md).
 
-## 1. Implemented (T5.3 + SMMU enforcement follow-up)
+## 1. Implemented (T5.3, SMMU enforcement and ACPI/multi-SMMU follow-up)
 
-- **Discovery:** `src/platform/fdt.c` recognizes `arm,smmu-v3` (base/size,
->   phandle) and `pci-host-ecam-generic` (ECAM base/size, memory `ranges`
->   window, `iommu-map` input/output/length/phandle), and validates that the
->   PCIe `iommu-map` points at the discovered SMMU phandle. `src/platform/acpi.c`
->   validates the ACPI IORT table and walks bounded nodes for SMMUv3 nodes
->   (type 4, base at node offset 16). An IORT without an SMMUv3 node does not
->   claim an SMMU.
+- **Discovery:** `src/platform/fdt.c` recognizes `arm,smmu-v3` nodes
+  (base/size, phandle, wired event SPI and per-instance discovery bitmap) and
+  `pci-host-ecam-generic` (ECAM base/size, memory `ranges` window and a
+  bounded list of `iommu-map` tuples). `iommu-map` phandles are resolved to
+  discovered SMMU indices after the full tree walk; mappings with unknown
+  phandles are dropped so affected RIDs fail closed. `src/platform/acpi.c`
+  parses:
+  - MCFG configuration-space allocation entries (segment 0 ECAM base/size
+    and bus range, with length/entry validation);
+  - IORT SMMUv3 nodes (type 4, base at offset 16, event GSIV at offset 44)
+    and root-complex ID mappings (type 2, mapping count/offset, 20-byte
+    input/output entries resolved by IORT node offset);
+  - FADT/DSDT via the 64-bit or 32-bit DSDT pointer and a bounded AML scan
+    for the `PCI0` `_CRS` buffer resource descriptors: DWord memory windows
+    populate the PCIe MMIO range and QWord memory entries provide an ECAM
+    fallback when MCFG is absent. No general ACPI/AML interpreter is used.
+  All parsers are bounded, validate checksums/lengths, and commit atomically.
+  `fplatform_info_t` holds up to four `fplatform_smmu_t` instances with
+  `event_irq`, IDR probe state and up to eight
+  `fplatform_pcie_iommu_map_t` entries with `smmu_index`.
 - **Probe:** `src/platform/arm64/smmu.c` validates `SMMU_IDR0`, `IDR1` and
->   `IDR5` at the discovered MMIO base and records `smmu_probed`/IDR values in
->   `fplatform_info_t`.
-- **Driver initialization:** on first DMA-window assignment the driver
-  disables `CR0`, configures:
-  - a two-level stream table (`STRTAB_BASE_CFG`: 2-level format, split 8,
-    `LOG2SIZE = IDR1.SIDSIZE`, 16-bit StreamID, 256-entry L1 table and
-    256-STE 16 KiB L2 tables allocated on demand with 16 KiB alignment);
+  `IDR5` at every discovered MMIO base and records per-instance
+  `probed`/IDR values. Degenerate bus reads are not accepted as SMMUs.
+  `device_platform.c` rejects claims when a discovered SMMU failed probe, a
+  RID mapping is missing, or a mapped StreamID is outside the instance's
+  `IDR1.SIDSIZE`.
+- **Driver initialization:** on first DMA-window assignment for an SMMU the
+  driver disables `CR0`, configures:
+  - a sparse two-level stream table (`STRTAB_BASE_CFG`: 2-level format, split
+    8, `LOG2SIZE = IDR1.SIDSIZE`, 8..20-bit StreamID, L1 table sized and
+    aligned to `2^(SIDSIZE-8) * 8` bytes, on-demand 256-STE 16 KiB L2 tables
+    aligned to 16 KiB);
   - a 16-entry command queue and 16-entry event queue (`LOG2SIZE = 4`) in
-    page-allocated memory; `CR1 = 0` bring-up attributes, interrupts masked;
+    page-allocated memory; `CR1 = 0` bring-up attributes;
   - `GBPA.ABORT` so unmatched streams abort instead of bypassing;
-  - `CR0 = SMMUEN | EVENTQEN | CMDQEN` with `CR0ACK` polling.
+  - `CR0 = SMMUEN | EVENTQEN | CMDQEN` with `CR0ACK` polling;
+  - optional wired event interrupt registration through
+    `gic_irq_register(event_irq, ...)` and `IRQ_CTRL.EVENTQ_IRQEN` when a
+    non-zero SPI GSIV/INTID was discovered (polling remains the fallback).
 - **Stage-2 domains:** each StreamID gets a bounded domain with a stage-2
-  root table, L2/L3 tables allocated on demand, and identity IPA→PA mappings
-  for each granted 4 KiB page. STE configuration:
+  root table, dynamic L2/L3 tables (per-domain caps: 512 L2 and 1024 L3
+  pages), and identity IPA→PA mappings for each granted 4 KiB page. STE
+  configuration:
   - `V=1`, `CONFIG=S2_TRANS (6)`;
-  - `S2VMID` allocated per domain;
-  - `S2T0SZ=25` (39-bit IPA), `S2SL0=1` (start level 1), `S2TG=0` (4 KiB),
-    `S2PS=4` (44-bit PA), `S2AA64=1`, `S2R=1` (record faults);
+  - `S2VMID` allocated per domain (16-bit VMIDs, unique among live domains);
+  - `S2T0SZ=25` (39-bit IPA, 512 GiB range), `S2SL0=1` (start level 1),
+    `S2TG=0` (4 KiB), `S2PS=4` (44-bit PA format), `S2AA64=1`, `S2R=1`
+    (record faults);
   - `S2TTB` root table; stage-2 page descriptors are valid pages with
     Normal WB MemAttr, inner-shareable, AF=1 and S2AP read/write.
-- **Invalidation/attachment:** STE updates are followed by `CFGI_STE`,
-  `TLBI_S12_VMALL` and `CMD_SYNC` commands. Window replacement clears all
-  tables and re-maps only the newly granted regions; revoke clears the tables,
-  writes an invalid STE (`V=0`) and invalidates.
-- **Fault reporting:** event-queue records are drained by polling
-  `EVENTQ_PROD`/`EVENTQ_CONS` (no wired interrupt dependency). Type, StreamID
-  and input address are recorded per domain and returned through
-  `DEV_FAULT_INFO` (`finte_platform_device_iommu_fault`); a concise
-  `arm64 smmu: fault type=... sid=... addr=...` line is printed.
+- **Invalidation, replacement and teardown:** STE updates are followed by
+  `CFGI_STE`, `TLBI_S12_VMALL` and `CMD_SYNC` commands. Window replacement
+  invalidates the STE first, frees old root/L2/L3 tables, maps only the new
+  granted regions and re-attaches; revoke invalidates the STE, walks and frees
+  every table page, clears fault state and releases the domain slot so a
+  restart allocates a fresh VMID/domain. Per-SMMU spinlocks with IRQ masking
+  serialize queue/domain operations across CPUs.
+- **Fault reporting and interrupts:** event-queue records are drained either
+  asynchronously by the registered wired SPI handler (first delivery logs
+  `arm64 smmu: event irq intid=...`) or by polling `EVENTQ_PROD`/
+  `EVENTQ_CONS` when interrupts are absent/masked. Type, StreamID and input
+  address are recorded per domain and returned through `DEV_FAULT_INFO`
+  (`finte_platform_device_iommu_fault`); a concise
+  `arm64 smmu: fault type=... sid=... addr=...` line is printed. The GIC
+  driver configures SPI Group 1 NS, edge trigger, priority, CPU affinity and
+  enablement via `gic_irq_register`.
 - **Device-manager integration:** `src/platform/arm64/device_platform.c`
-  discovers the allowlisted QEMU PCIe `edu` device through ECAM, assigns its
-  BAR from the DTB PCIe memory window, enables memory/bus-master at claim,
-  disables bus-master at release/reset, and routes
-  `finte_platform_device_iommu_{window,revoke,fault}` through the SMMUv3
-  driver using the `iommu-map` StreamID. If firmware advertises an SMMU but
-  probe/map resolution fails, claims fail closed rather than falling back to
-  pass-through.
-- **MMU/user mapping:** discovered PCIe ECAM/MMIO ranges are mapped as
-  Device-nGnRnE in the kernel identity map; user MMIO grants use
-  `FPROC_PROT_DEVICE` (MAIR Attr1, non-shareable) on arm64.
-- **Tests:** `make arm64-driver-test` boots the dedicated driver-policy initrd
-  under `qemu-system-aarch64 -M virt,highmem=off,gic-version=3,iommu=smmuv3
-  -device edu,dma_mask=0xFFFFFFFF`. It verifies:
-  - `arm64 platform: source=dtb ... smmu=probed`;
-  - `arm64 smmu: active sid_bits=16 queue_log2=4`;
+  discovers the allowlisted QEMU PCIe `edu` device through the discovered
+  ECAM (DTB or ACPI MCFG/DSDT), assigns its BAR from the PCIe memory window,
+  enables memory/bus-master at claim, disables bus-master at
+  release/reset, and routes `finte_platform_device_iommu_{window,revoke,fault}`
+  through the SMMUv3 driver using the resolved SMMU index and StreamID. If
+  firmware advertises an SMMU but probe/map resolution fails, claims fail
+  closed rather than falling back to pass-through.
+- **MMU/user mapping:** discovered PCIe ECAM/MMIO ranges and every discovered
+  SMMU MMIO block are mapped as Device-nGnRnE in the kernel identity map; the
+  arm64 identity map covers 8 GiB and PMM can manage a 4 GiB window starting
+  at the discovered RAM base, so physical RAM above 4 GiB is addressable when
+  firmware exposes it. User MMIO grants use `FPROC_PROT_DEVICE` (MAIR Attr1,
+  non-shareable) on arm64.
+- **Tests:** both `make arm64-driver-test` (DTB) and
+  `make arm64-uefi-driver-test` (AAVMF ACPI) boot the dedicated driver-policy
+  initrd under QEMU with
+  `-M virt,highmem=off,gic-version=3,iommu=smmuv3 -device edu,dma_mask=0xFFFFFFFF`.
+  They verify:
+  - `arm64 platform: source=dtb|acpi ... smmu=probed` and
+    `ecam=0x3f000000/0x1000000 mmio=0x10000000/0x2eff0000`;
+  - `arm64 smmu: active sid_bits=16 queue_log2=4 irq=106`;
+  - `arm64 smmu: event irq intid=106` proving wired SPI event delivery;
   - ring-3 driver host claims `edu0`, maps MMIO, allocates DMA/queue pages,
     completes mapped DMA through the SMMU, and reports
     `arm64 smmu: fault type=0x10 sid=0x10 addr=0x3f000000` for the requested
@@ -80,54 +120,70 @@
     fresh process re-attaches a new window and passes the probe again
     (`restart #1 OK`);
   - the full arm64 core/ELF/ABI/procs suite still passes.
+  Host `platform discovery` covers synthetic two-SMMU DTB/ACPI tables,
+  MCFG/DSDT resource parsing, IORT root-complex mappings, malformed-table
+  rejection without snapshot mutation, and stream-table geometry helpers
+  (16-bit → 256 L1 entries, 20-bit → 4096 L1 entries, bounds rejection).
 
 ## 2. Bounds and current limitations
 
-- Single discovered SMMUv3 block; multiple SMMUs and IORT multi-node stream
-  topology are not supported yet.
-- StreamID width is bounded to 16 bits with split 8 and up to four domains;
-  IPA identity window is bounded to 4 GiB (39-bit IPA, PA<4 GiB), and each
-  domain has bounded L2/L3 table pools (4 L2, 16 L3 tables) with no dynamic
-  domain teardown/free beyond table clearing/reuse.
-- PCIe ECAM/MMIO/`iommu-map` discovery is implemented for DTB
-  (`pci-host-ecam-generic`). ACPI MCFG/DSDT PCIe resource discovery and IORT
-  PCI root-complex/ID-mapping parsing are still future work; the UEFI test
-  proves ACPI IORT SMMU discovery/probe only.
-- Event/command queues are polled synchronously with interrupts masked;
-  wired event/error interrupts and MSI/ITS delivery are not implemented.
+- Up to four discovered SMMUv3 instances are supported and probed; live QEMU
+  tests exercise one machine-wide SMMU, while multi-SMMU discovery/mapping is
+  covered by synthetic host tests (QEMU `virt` exposes one legacy SMMU).
+- StreamID width is 8..20 bits with fixed split 8 and up to four domains per
+  SMMU; QEMU `arm64-smmuv3` reports SIDSIZE 16, so widths above 16 are
+  implemented from IDR1 geometry and host-tested but need hardware validation.
+  Each domain has bounded dynamic L2/L3 pools (512/1024 table pages).
+- Stage-2 supports the full 39-bit IPA range and up to 44-bit output address
+  format, with identity IPA→PA mappings. The kernel identity map covers 8 GiB
+  and PMM includes high RAM inside its 4 GiB window, but the tested QEMU
+  `edu` DMA path stays below 4 GiB because QEMU `edu` exposes 32-bit DMA
+  registers and device DMA grants remain low pages; actual >4 GiB device DMA
+  validation remains open.
+- Event delivery supports one wired SPI per SMMU via the GIC; shared/combined
+  SMMU interrupt lines (where event/PRI/GERR share an INTID) and
+  GERROR/PRI/SYNC interrupt handling are not implemented. MSI/ITS event
+  delivery and integrations with `DEV_IRQ_BIND` remain open; no interrupts
+  or a registration failure falls back to polling.
 - Table/queue memory accesses use simple non-cacheable `CR1 = 0` bring-up
   attributes; cache coherency relies on SMMU `COHACC`/coherent DMA, and
   non-coherent hardware cache maintenance is not implemented.
-- QEMU `edu` defaults to a 28-bit DMA mask; the test explicitly uses
-  `dma_mask=0xFFFFFFFF`, and the driver host still requires DMA addresses
-  below 4 GiB. Other PCIe devices, ACPI DSDT binding, user-space devmgr
-  service and physical arm64 validation (including a Raspberry Pi 5 plan)
-  remain open.
+- ACPI discovery extracts ECAM from MCFG and the PCIe MMIO window from
+  bounded DSDT resource templates; it is not a general AML interpreter and
+  does not bind arbitrary device `_DSM`/`_PRT`/power resources or support
+  multiple PCI segments/ECAM windows beyond segment 0.
+- Only the allowlisted QEMU `edu` device is enumerated; other PCIe devices,
+  hotplug/bus matching, a user-space device-manager service, non-coherent
+  hardware and physical arm64 validation (including a Raspberry Pi 5 plan)
+  remain open. QEMU `edu` defaults to a 28-bit DMA mask; tests explicitly use
+  `dma_mask=0xFFFFFFFF`, and the driver host still rejects DMA addresses
+  above 4 GiB.
 
 ## 3. Target/next steps
 
-1. Parse ACPI MCFG + IORT ID mappings/root complexes (and DSDT/PCIe memory
-   windows or platform PCIe defaults) so UEFI/ACPI platforms get the same
-   PCIe/SMMU path without DTB.
-2. Generalize stream-table/domain management to multiple SMMUs, >4 GiB IPA
-   windows, wider SID sizes, and explicit domain destruction.
-3. Add wired SPI/ITS event-queue fault delivery and asynchronous fault
-   handling instead of polling; integrate with `DEV_IRQ_BIND`.
+1. Validate wider SID (17..20 bit) and multiple SMMU instances on hardware or
+   a QEMU configuration that exposes them; add per-SMMU fault isolation tests.
+2. Add >4 GiB device DMA coverage (64-bit PCIe device or IOMMU translation
+   test) and non-coherent table/queue cache maintenance policy.
+3. Add MSI/ITS event delivery, GERROR/PRI/SYNC handling and shared/combined
+   interrupt support, and integrate fault events with `DEV_IRQ_BIND`.
 4. Validate on physical arm64 hardware (stream IDs, coherency, SMMU firmware
-   configuration) per `docs/hardware-validation.md`.
+   configuration, ACPI MCFG/DSDT geometry) per
+   `docs/hardware-validation.md`.
 5. Extend the ring-3 driver framework beyond the allowlisted QEMU edu test
    device once PCIe enumeration and more drivers exist.
 
 ## 4. Security invariants
 
 1. A DMA-capable claimed device cannot access memory outside its granted
-   domain window (QEMU `arm64-driver-test` proves mapped transfer and
-   unmapped-DMA translation fault).
-2. A stream-table entry or translation is revoked before granted pages are
-   freed or reused; restart requires a fresh claim/attach (`restart #1 OK`).
-3. An SMMU-advertised device with failed probe or unresolved StreamID mapping
-   fails closed rather than using pass-through.
-4. Fault/event and command queue storage is kernel-owned, bounded and polled
-   without allocating in the fault path.
+   domain window (QEMU `arm64-driver-test` and `arm64-uefi-driver-test` prove
+   mapped transfer and unmapped-DMA translation fault).
+2. A stream-table entry or translation is revoked and its page tables are
+   freed before granted pages are freed or reused; restart requires a fresh
+   claim/attach (`restart #1 OK`).
+3. An SMMU-advertised device with failed probe, missing ID mapping or
+   out-of-range StreamID fails closed rather than using pass-through.
+4. Fault/event and command queue storage is kernel-owned, bounded and
+   serialized; the fault path does not allocate memory.
 5. Discovery uses bounded DT/ACPI parsing; MMIO ranges are mapped
    Device-nGnRnE before access.

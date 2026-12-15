@@ -8,6 +8,9 @@ QEMU=${QEMU_ARM64:-qemu-system-aarch64}
 MACHINE=${QEMU_ARM64_MACHINE:-virt}
 EXPECT_SMMU=${EXPECT_SMMU:-absent}
 EXPECT_GIC=${EXPECT_GIC:-v2}
+EXPECT_DRIVER=${EXPECT_DRIVER:-0}
+ISO=${QEMU_ARM64_ISO:-build/finte-arm64.iso}
+EXTRA_ARGS=${QEMU_ARM64_EXTRA_ARGS:-}
 CODE=${AAVMF_CODE:-/usr/share/AAVMF/AAVMF_CODE.fd}
 VARS_SRC=${AAVMF_VARS:-/usr/share/AAVMF/AAVMF_VARS.fd}
 if [ ! -f "$CODE" ] || [ ! -f "$VARS_SRC" ]; then
@@ -22,11 +25,12 @@ timeout 60 "$QEMU" -M "$MACHINE" -cpu cortex-a57 -m 512M -smp 4 \
     -nographic -monitor none -no-reboot -snapshot \
     -drive if=pflash,format=raw,unit=0,file="$CODE",readonly=on \
     -drive if=pflash,format=raw,unit=1,file=build/AAVMF_VARS_TEST.fd \
+    $EXTRA_ARGS \
     -drive if=none,id=hd1,format=raw,file=build/swap.img \
     -device virtio-blk-device,drive=hd1 \
     -drive if=none,id=hd0,format=raw,file=build/disk-test.img \
     -device virtio-blk-device,drive=hd0 \
-    -cdrom build/finte-arm64.iso > "$LOG" 2>&1 || true
+    -cdrom "$ISO" > "$LOG" 2>&1 || true
 
 ok=1
 for pat in \
@@ -46,6 +50,30 @@ for pat in \
         ok=0
     fi
 done
+if [ "$EXPECT_DRIVER" = "1" ]; then
+    for pat in \
+        '\[init\] policy mode=selftest services=3' \
+        'arm64 smmu: active sid_bits=16 queue_log2=4 irq=106' \
+        'arm64 smmu: event irq intid=106' \
+        'arm64 smmu: fault type=0x10 sid=0x10 addr=0x3f000000' \
+        '\[init\] driver edu0 probe OK' \
+        '\[init\] driver edu0 iommu=OK' \
+        '\[init\] driver edu0 resources granted OK' \
+        '\[init\] driver edu0 resources released OK' \
+        '\[init\] driver edu0 restart #1 OK' \
+        '\[init\] stopped services OK' \
+        '\[init\] PASS'; do
+        if ! grep -Eq "$pat" "$LOG"; then
+            echo "missing (driver): $pat"
+            ok=0
+        fi
+    done
+fi
+if [ "$EXPECT_DRIVER" = "1" ] && \
+   ! grep -Eq 'arm64 platform: source=acpi .* ecam=0x3f000000/0x1000000 mmio=0x10000000/0x2eff0000' "$LOG"; then
+    echo "missing: ACPI MCFG/DSDT PCIe discovery (ECAM + MMIO window)"
+    ok=0
+fi
 if ! grep -Eq 'arm64 platform: source=acpi .* gic='"$EXPECT_GIC"' cpus=4 timer_irq=[0-9]+ uart=0x[1-9a-f].* gicd=0x[1-9a-f].* gicr=0x[0-9a-f]+ smmu='"$EXPECT_SMMU"' psci=hvc virtio=32' "$LOG"; then
     echo "missing: ACPI platform discovery (gic=$EXPECT_GIC smmu=$EXPECT_SMMU)"
     ok=0

@@ -2340,11 +2340,30 @@ static void test_platform_discovery(void)
     fdt_be64(reg_smmu, 0x08080000ull);
     fdt_be64(reg_smmu + 8, 0x20000ull);
     fdt_prop(fdt, &p, n_reg, reg_smmu, 16);
+    uint8_t smmu_intr[12];
+    size_t sip = 0;
+    fdt_w32(smmu_intr, &sip, 0); fdt_w32(smmu_intr, &sip, 0x4a);
+    fdt_w32(smmu_intr, &sip, 1);
+    fdt_prop(fdt, &p, n_intr, smmu_intr, 12);
     const char c_smmu[] = "arm,smmu-v3";
     fdt_prop(fdt, &p, n_compat, c_smmu, sizeof(c_smmu));
     uint8_t phandle_buf[4];
     size_t php = 0;
     fdt_w32(phandle_buf, &php, 0x55u);
+    fdt_prop(fdt, &p, n_phandle, phandle_buf, 4);
+    fdt_end_node(fdt, &p);
+    fdt_node(fdt, &p, "smmu@80c0000");
+    uint8_t reg_smmu2[16];
+    fdt_be64(reg_smmu2, 0x080C0000ull);
+    fdt_be64(reg_smmu2 + 8, 0x20000ull);
+    fdt_prop(fdt, &p, n_reg, reg_smmu2, 16);
+    size_t sip2 = 0;
+    fdt_w32(smmu_intr, &sip2, 0); fdt_w32(smmu_intr, &sip2, 0x4b);
+    fdt_w32(smmu_intr, &sip2, 1);
+    fdt_prop(fdt, &p, n_intr, smmu_intr, 12);
+    fdt_prop(fdt, &p, n_compat, c_smmu, sizeof(c_smmu));
+    size_t php2 = 0;
+    fdt_w32(phandle_buf, &php2, 0x56u);
     fdt_prop(fdt, &p, n_phandle, phandle_buf, 4);
     fdt_end_node(fdt, &p);
     fdt_node(fdt, &p, "pcie@10000000");
@@ -2362,13 +2381,17 @@ static void test_platform_discovery(void)
     fdt_w32(ranges_pcie, &rp, 0x00000000u);
     fdt_w32(ranges_pcie, &rp, 0x2eff0000u);
     fdt_prop(fdt, &p, n_ranges, ranges_pcie, 28);
-    uint8_t iommu_map[16];
+    uint8_t iommu_map[32];
     size_t mp = 0;
     fdt_w32(iommu_map, &mp, 0x00000000u);
     fdt_w32(iommu_map, &mp, 0x00000055u);
     fdt_w32(iommu_map, &mp, 0x00000000u);
-    fdt_w32(iommu_map, &mp, 0x00010000u);
-    fdt_prop(fdt, &p, n_iommu_map, iommu_map, 16);
+    fdt_w32(iommu_map, &mp, 0x00000008u);
+    fdt_w32(iommu_map, &mp, 0x00000010u);
+    fdt_w32(iommu_map, &mp, 0x00000056u);
+    fdt_w32(iommu_map, &mp, 0x00000100u);
+    fdt_w32(iommu_map, &mp, 0x00000010u);
+    fdt_prop(fdt, &p, n_iommu_map, iommu_map, 32);
     const char c_pcie[] = "pci-host-ecam-generic";
     fdt_prop(fdt, &p, n_compat, c_pcie, sizeof(c_pcie));
     fdt_end_node(fdt, &p);
@@ -2452,16 +2475,31 @@ static void test_platform_discovery(void)
     CHECK(pi.virtio_mmio_count == 1 &&
           pi.virtio_mmio[0].base == 0x0A000000ull &&
           pi.virtio_mmio[0].size == 0x200ull);
-    CHECK(pi.has_smmu == 1 && pi.smmu_base == 0x08080000ull &&
-          (pi.smmu_discovery & FPLATFORM_SMMU_DTB) != 0);
+    CHECK(pi.smmu_count == 2 &&
+          pi.smmus[0].base == 0x08080000ull &&
+          pi.smmus[0].size == 0x20000ull &&
+          (pi.smmus[0].discovery & FPLATFORM_SMMU_DTB) != 0 &&
+          pi.smmus[0].event_irq == 0x4a + 32u &&
+          pi.smmus[1].base == 0x080C0000ull &&
+          pi.smmus[1].event_irq == 0x4b + 32u);
     CHECK(pi.pcie_ecam_base == 0x3f000000ull &&
           pi.pcie_ecam_size == 0x1000000ull);
     CHECK(pi.pcie_mmio_base == 0x10000000ull &&
           pi.pcie_mmio_size == 0x2eff0000ull);
-    CHECK(pi.pcie_iommu_map_present == 1 &&
-          pi.pcie_iommu_input_base == 0 &&
-          pi.pcie_iommu_output_base == 0 &&
-          pi.pcie_iommu_length == 0x10000u);
+    CHECK(pi.pcie_iommu_map_count == 2 &&
+          pi.pcie_iommu_maps[0].input_base == 0 &&
+          pi.pcie_iommu_maps[0].output_base == 0 &&
+          pi.pcie_iommu_maps[0].length == 8u &&
+          pi.pcie_iommu_maps[0].smmu_index == 0 &&
+          pi.pcie_iommu_maps[1].input_base == 0x10u &&
+          pi.pcie_iommu_maps[1].output_base == 0x100u &&
+          pi.pcie_iommu_maps[1].length == 0x10u &&
+          pi.pcie_iommu_maps[1].smmu_index == 1);
+    CHECK(finte_platform_smmu_stream_split(16) == 8 &&
+          finte_platform_smmu_stream_l1_entries(16) == 256u &&
+          finte_platform_smmu_stream_l1_entries(20) == 4096u &&
+          finte_platform_smmu_stream_split(7) == 0 &&
+          finte_platform_smmu_stream_l1_entries(21) == 0);
     CHECK(finte_strcmp(pi.model, "test,board") == 0);
     CHECK(finte_platform_parse_fdt(fdt, totalsize - 8u, &pi) < 0);
     /* Failed parses leave the committed snapshot untouched. */
@@ -2512,28 +2550,119 @@ static void test_platform_discovery(void)
     spcr[44] = 0x00; spcr[45] = 0x00; spcr[46] = 0x00; spcr[47] = 0x09;
     spcr[48] = 0; spcr[49] = 0; spcr[50] = 0; spcr[51] = 0;
     acpi_fix_checksum(spcr, sizeof(spcr), 9);
-    uint8_t iort[128];
+    /* MCFG: segment 0 ECAM at 0x3f000000 covering buses 0..15 (16 MiB). */
+    uint8_t mcfg[60];
+    finte_memset(mcfg, 0, sizeof(mcfg));
+    finte_memcpy(mcfg, "MCFG", 4);
+    mcfg[4] = 60; mcfg[8] = 1;
+    mcfg[44] = 0x00; mcfg[45] = 0x00; mcfg[46] = 0x00; mcfg[47] = 0x3f;
+    mcfg[48] = 0x00; mcfg[49] = 0x00; mcfg[50] = 0x00; mcfg[51] = 0x00;
+    mcfg[52] = 0; mcfg[53] = 0; /* segment 0 */
+    mcfg[54] = 0; mcfg[55] = 15; /* start/end bus */
+    acpi_fix_checksum(mcfg, sizeof(mcfg), 9);
+    /* DSDT with Device(PCI0) -> Name(_CRS, ResourceTemplate(){ DWordMemory
+     * MMIO window, QWordMemory ECAM window }) to exercise the bounded AML
+     * resource scan for the PCIe MMIO window and ECAM fallback. */
+    uint8_t res[73];
+    finte_memset(res, 0, sizeof(res));
+    res[0] = 0x87; res[1] = 23; res[2] = 0; /* DWord Address Space */
+    res[4] = 0x0C; res[5] = 0x03;
+    res[13] = 0x10; /* min 0x10000000 */
+    res[14] = 0xFF; res[15] = 0xFF; res[16] = 0xEF; res[17] = 0x3E;
+    res[22] = 0x00; res[23] = 0x00; res[24] = 0xFF; res[25] = 0x2E;
+    uint8_t *q = res + 26;
+    q[0] = 0x8A; q[1] = 43; q[2] = 0; /* QWord Address Space */
+    q[4] = 0x0C; q[5] = 0x03;
+    q[17] = 0x3F; /* min 0x3f000000 */
+    q[22] = 0xFF; q[23] = 0xFF; q[24] = 0xFF; q[25] = 0x3F;
+    q[38] = 0x00; q[39] = 0x00; q[40] = 0x00; q[41] = 0x01;
+    res[72] = 0x79; /* EndTag */
+    uint8_t dsdt[160];
+    finte_memset(dsdt, 0, sizeof(dsdt));
+    finte_memcpy(dsdt, "DSDT", 4);
+    uint32_t dlen = 36u + 2u + 2u + 4u + 5u + 1u + 2u + 2u + sizeof(res);
+    dsdt[4] = (uint8_t)dlen; dsdt[5] = (uint8_t)(dlen >> 8);
+    dsdt[8] = 2;
+    uint8_t *aml = dsdt + 36;
+    size_t ao = 0;
+    /* Device package length 89 = 2 length bytes + name(4) + NameOp(5) +
+     * BufferOp(1 + 2 length bytes + 2 size bytes + 73 resource bytes). */
+    aml[ao++] = 0x5B; aml[ao++] = 0x82;
+    aml[ao++] = 0x49; aml[ao++] = 0x05;
+    finte_memcpy(aml + ao, "PCI0", 4); ao += 4;
+    aml[ao++] = 0x08;
+    finte_memcpy(aml + ao, "_CRS", 4); ao += 4;
+    /* Buffer package length 77 = 2 length bytes + 2 size bytes + 73 data. */
+    aml[ao++] = 0x11; aml[ao++] = 0x4D; aml[ao++] = 0x04;
+    aml[ao++] = 0x0A; aml[ao++] = (uint8_t)sizeof(res);
+    finte_memcpy(aml + ao, res, sizeof(res)); ao += sizeof(res);
+    CHECK(ao == dlen - 36u);
+    acpi_fix_checksum(dsdt, dlen, 9);
+    /* FADT pointing at the DSDT through X_DSDT. */
+    uint8_t fadt[148];
+    finte_memset(fadt, 0, sizeof(fadt));
+    finte_memcpy(fadt, "FACP", 4);
+    fadt[4] = 148; fadt[8] = 5;
+    uint64_t daddr = (uint64_t)(uintptr_t)dsdt;
+    for (int j = 0; j < 4; j++) {
+        fadt[40 + j] = (uint8_t)(daddr >> (j * 8));
+    }
+    for (int j = 0; j < 8; j++) {
+        fadt[140 + j] = (uint8_t)(daddr >> (j * 8));
+    }
+    acpi_fix_checksum(fadt, sizeof(fadt), 9);
+    uint8_t iort[320];
     finte_memset(iort, 0, sizeof(iort));
     finte_memcpy(iort, "IORT", 4);
-    uint32_t ilen = 48u + 68u;
+    uint32_t ilen = 48u + 68u + 68u + 76u;
     iort[4] = (uint8_t)ilen; iort[5] = (uint8_t)(ilen >> 8);
     iort[8] = 1;
-    iort[36] = 1;             /* one IORT node */
+    iort[36] = 3;             /* two SMMUv3 + root-complex nodes */
     iort[40] = 48;            /* node array offset */
-    /* SMMUv3 node (type 4, 68 bytes) at offset 48, base at node+16. */
+    /* SMMUv3 node 0 (type 4, 68 bytes) at offset 48, base at node+16. */
     iort[48] = 4;
     iort[49] = 68; iort[50] = 0;
     iort[51] = 4;
     iort[64] = 0x00; iort[65] = 0x00; iort[66] = 0x05; iort[67] = 0x09;
     iort[68] = 0x00; iort[69] = 0x00; iort[70] = 0x00; iort[71] = 0x00;
+    iort[48 + 44] = 106;      /* event GSIV 106 */
+    /* SMMUv3 node 1 at offset 116, base 0x09060000, event GSIV 107. */
+    size_t smmu1 = 48 + 68;
+    iort[smmu1] = 4;
+    iort[smmu1 + 1] = 68; iort[smmu1 + 2] = 0;
+    iort[smmu1 + 3] = 4;
+    iort[smmu1 + 16] = 0x00; iort[smmu1 + 17] = 0x00;
+    iort[smmu1 + 18] = 0x06; iort[smmu1 + 19] = 0x09;
+    iort[smmu1 + 20] = 0x00; iort[smmu1 + 21] = 0x00;
+    iort[smmu1 + 22] = 0x00; iort[smmu1 + 23] = 0x00;
+    iort[smmu1 + 44] = 107;
+    /* Root-complex node (type 2, 76 bytes) at offset 184 with two ID
+     * mappings: RIDs 0..0x7fff -> StreamIDs 0..0x7fff on SMMU0, and
+     * RIDs 0x8000..0xffff -> StreamIDs 0x8000..0xffff on SMMU1. */
+    size_t rc = smmu1 + 68;
+    iort[rc] = 2;
+    iort[rc + 1] = 76; iort[rc + 2] = 0;
+    iort[rc + 3] = 2;
+    iort[rc + 8] = 2;         /* mapping count */
+    iort[rc + 12] = 36;       /* mapping offset */
+    uint8_t *iomap = iort + rc + 36;
+    iomap[4] = 0xFF; iomap[5] = 0x7F; /* input count - 1 = 0x7FFF */
+    iomap[12] = 48;           /* output reference: SMMU0 */
+    uint8_t *iomap1 = iomap + 20;
+    iomap1[1] = 0x80;         /* input base 0x8000 */
+    iomap1[4] = 0xFF; iomap1[5] = 0x7F;
+    iomap1[9] = 0x80;         /* output base 0x8000 */
+    iomap1[12] = (uint8_t)smmu1; /* output reference: SMMU1 */
     acpi_fix_checksum(iort, ilen, 9);
-    uint8_t xsdt[64];
+    uint8_t xsdt[96];
     finte_memset(xsdt, 0, sizeof(xsdt));
     finte_memcpy(xsdt, "XSDT", 4);
-    uint32_t xlen = 36 + 3 * 8;
+    uint32_t xlen = 36 + 5 * 8;
     xsdt[4] = (uint8_t)xlen; xsdt[8] = 1;
-    uintptr_t tbls[3] = { (uintptr_t)madt, (uintptr_t)spcr, (uintptr_t)iort };
-    for (int i = 0; i < 3; i++) {
+    uintptr_t tbls[5] = { (uintptr_t)madt, (uintptr_t)spcr,
+                          (uintptr_t)mcfg, (uintptr_t)fadt,
+                          (uintptr_t)iort };
+    for (int i = 0; i < 5; i++) {
         uint64_t v = (uint64_t)tbls[i];
         for (int j = 0; j < 8; j++) {
             xsdt[36 + i * 8 + j] = (uint8_t)(v >> (j * 8));
@@ -2557,16 +2686,64 @@ static void test_platform_discovery(void)
     CHECK(pi.gic_version == 3 && pi.gicd_base == 0x08000000ull &&
           pi.gicr_base == 0x080A0000ull && pi.cpu_count == 2);
     CHECK(pi.uart_base == 0x09000000ull);
-    CHECK(pi.has_smmu == 1 && pi.smmu_base == 0x09050000ull &&
-          pi.smmu_size == 0x20000ull &&
-          (pi.smmu_discovery & FPLATFORM_SMMU_IORT) != 0);
+    CHECK(pi.smmu_count == 2 &&
+          pi.smmus[0].base == 0x09050000ull &&
+          pi.smmus[0].size == 0x20000ull &&
+          (pi.smmus[0].discovery & FPLATFORM_SMMU_IORT) != 0 &&
+          pi.smmus[0].event_irq == 106 &&
+          pi.smmus[1].base == 0x09060000ull &&
+          pi.smmus[1].event_irq == 107 &&
+          (pi.smmus[1].discovery & FPLATFORM_SMMU_IORT) != 0);
+    CHECK(pi.pcie_ecam_base == 0x3f000000ull &&
+          pi.pcie_ecam_size == 0x1000000ull &&
+          pi.pcie_bus_start == 0 && pi.pcie_bus_end == 15);
+    CHECK(pi.pcie_mmio_base == 0x10000000ull &&
+          pi.pcie_mmio_size == 0x2eff0000ull);
+    CHECK(pi.pcie_iommu_map_count == 2 &&
+          pi.pcie_iommu_maps[0].input_base == 0 &&
+          pi.pcie_iommu_maps[0].output_base == 0 &&
+          pi.pcie_iommu_maps[0].length == 0x8000u &&
+          pi.pcie_iommu_maps[0].smmu_index == 0 &&
+          pi.pcie_iommu_maps[1].input_base == 0x8000u &&
+          pi.pcie_iommu_maps[1].output_base == 0x8000u &&
+          pi.pcie_iommu_maps[1].length == 0x8000u &&
+          pi.pcie_iommu_maps[1].smmu_index == 1);
+    /* Without MCFG, the DSDT PCI0 QWordMemory ECAM window is used. */
+    uint8_t mcfg_entry[8];
+    for (int j = 0; j < 8; j++) {
+        mcfg_entry[j] = xsdt[36 + 2 * 8 + j];
+        xsdt[36 + 2 * 8 + j] = 0;
+    }
+    acpi_fix_checksum(xsdt, xlen, 9);
+    fplatform_info_t pi2;
+    finte_platform_defaults_arm64(&pi2);
+    CHECK(finte_platform_parse_acpi(rsdp, sizeof(rsdp), &pi2) == 0);
+    CHECK(pi2.pcie_ecam_base == 0x3f000000ull &&
+          pi2.pcie_ecam_size == 0x1000000ull &&
+          pi2.pcie_bus_start == 0 && pi2.pcie_bus_end == 15);
+    CHECK(pi2.pcie_mmio_base == 0x10000000ull &&
+          pi2.pcie_mmio_size == 0x2eff0000ull);
+    for (int j = 0; j < 8; j++) {
+        xsdt[36 + 2 * 8 + j] = mcfg_entry[j];
+    }
+    acpi_fix_checksum(xsdt, xlen, 9);
     /* Malformed IORT node length fails the whole parse and leaves the
      * previous snapshot untouched. */
     iort[49] = 0; iort[50] = 0;
     acpi_fix_checksum(iort, ilen, 9);
     CHECK(finte_platform_parse_acpi(rsdp, sizeof(rsdp), &pi) < 0);
-    CHECK(pi.smmu_base == 0x09050000ull);
+    CHECK(pi.smmus[0].base == 0x09050000ull &&
+          pi.pcie_iommu_map_count == 2);
     iort[49] = 68; acpi_fix_checksum(iort, ilen, 9);
+    /* Malformed MCFG bus range fails without mutating the snapshot. */
+    mcfg[54] = 5; mcfg[55] = 2;
+    acpi_fix_checksum(mcfg, sizeof(mcfg), 9);
+    CHECK(finte_platform_parse_acpi(rsdp, sizeof(rsdp), &pi) < 0);
+    CHECK(pi.pcie_ecam_base == 0x3f000000ull &&
+          pi.pcie_iommu_map_count == 2 &&
+          pi.pcie_iommu_maps[0].length == 0x8000u);
+    mcfg[54] = 0; mcfg[55] = 15;
+    acpi_fix_checksum(mcfg, sizeof(mcfg), 9);
 
     /* Platform init selection: DTB > ACPI > QEMU virt defaults. */
     fboot_info_t bi;
@@ -2583,7 +2760,11 @@ static void test_platform_discovery(void)
     CHECK(gpi->dtb_addr == bi.dtb_addr && gpi->acpi_addr == 0);
     CHECK(finte_strcmp(gpi->model, "test,board") == 0);
     CHECK(gpi->gic_version == 3 && gpi->gicr_base == 0x080A0000ull);
-    CHECK(gpi->has_smmu == 1 && gpi->smmu_base == 0x08080000ull);
+    CHECK(gpi->smmu_count == 2 &&
+          gpi->smmus[0].base == 0x08080000ull &&
+          gpi->smmus[1].base == 0x080C0000ull &&
+          gpi->pcie_iommu_map_count == 2 &&
+          gpi->pcie_iommu_maps[1].smmu_index == 1);
 
     bi.flags = FINTE_BOOT_FLAG_ACPI;
     finte_platform_init_arm64(&bi, 0);
@@ -2592,7 +2773,16 @@ static void test_platform_discovery(void)
     CHECK((gpi->sources & FPLATFORM_SRC_FDT) == 0);
     CHECK(gpi->acpi_addr == bi.acpi_addr && gpi->dtb_addr == 0);
     CHECK(gpi->gic_version == 3 && gpi->gicr_base == 0x080A0000ull);
-    CHECK(gpi->has_smmu == 1 && gpi->smmu_base == 0x09050000ull);
+    CHECK(gpi->smmu_count == 2 &&
+          gpi->smmus[0].base == 0x09050000ull &&
+          gpi->smmus[1].base == 0x09060000ull &&
+          gpi->smmus[0].event_irq == 106);
+    CHECK(gpi->pcie_ecam_base == 0x3f000000ull &&
+          gpi->pcie_mmio_base == 0x10000000ull &&
+          gpi->pcie_mmio_size == 0x2eff0000ull &&
+          gpi->pcie_iommu_map_count == 2 &&
+          gpi->pcie_iommu_maps[0].length == 0x8000u &&
+          gpi->pcie_iommu_maps[1].smmu_index == 1);
     CHECK(finte_strcmp(gpi->model, "qemu-virt-default") == 0);
 
     bi.flags = 0; bi.dtb_addr = 0; bi.acpi_addr = 0;
@@ -2601,6 +2791,7 @@ static void test_platform_discovery(void)
     CHECK((gpi->sources & FPLATFORM_SRC_DEFAULT) != 0);
     CHECK((gpi->sources & (FPLATFORM_SRC_FDT | FPLATFORM_SRC_ACPI)) == 0);
     CHECK(gpi->gic_version == 2 && gpi->uart_base == 0x09000000ull);
+    CHECK(gpi->smmu_count == 0 && gpi->pcie_iommu_map_count == 0);
     CHECK(gpi->virtio_mmio_count == FPLATFORM_MAX_VIRTIO_MMIO);
 
     rsdp[8] ^= 0xFF;
