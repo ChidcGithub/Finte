@@ -19,7 +19,10 @@
 #include "syscall.h"
 
 #define INIT_MAX_SERVICES 4
+#define INIT_NS_CAP 0
+#define INIT_CONSOLE_CAP 1
 #define INIT_DEVMGR_CAP 2
+#define INIT_FS_WRITE_NS_CAP 3
 #define SYS_SLEEP_NS 201
 
 struct service {
@@ -27,6 +30,7 @@ struct service {
     char program[24];
     char device[16];
     int is_driver;
+    int writable_ns;
     int restart_limit;
     int restarts;
     int pid;
@@ -38,6 +42,7 @@ struct service {
 static struct service g_services[INIT_MAX_SERVICES];
 static int g_service_count;
 static int g_selftest;
+static int g_fs_write_ns;
 static unsigned g_rpc_seq = 1;
 
 static void fmt_uint(unsigned v, char *out)
@@ -122,6 +127,7 @@ static int parse_policy(const char *path)
             strncpy(s->name, tok[1], sizeof(s->name) - 1);
             strncpy(s->program, tok[2], sizeof(s->program) - 1);
             s->restart_limit = n >= 4 ? atoi(tok[3]) : 1;
+            s->writable_ns = n >= 5 && strcmp(tok[4], "writable") == 0;
             s->pid = 0;
             s->req_cap = -1;
             s->rep_cap = -1;
@@ -228,15 +234,20 @@ static int spawn_service(struct service *s)
          * (cap 2) explicitly; all other capabilities (including the
          * supervisor's client-side endpoints) are dropped. */
         for (int i = 0; i < CAP_MAX_SLOTS; i++) {
-            if (i == 0 || i == srv_req || i == srv_rep) {
+            if (i == INIT_NS_CAP || i == srv_req || i == srv_rep) {
                 continue;
             }
             if (s->is_driver && i == INIT_DEVMGR_CAP) {
                 continue;
             }
+            if (s->writable_ns && i == INIT_FS_WRITE_NS_CAP) {
+                continue;
+            }
             (void)cap_drop(i);
         }
-        (void)cap_mask_type(CAP_TYPE_NAMESPACE, CAP_RIGHT_READ);
+        (void)cap_mask_type(CAP_TYPE_NAMESPACE,
+                            CAP_RIGHT_READ |
+                                (s->writable_ns ? CAP_RIGHT_WRITE : 0));
         (void)cap_mask_type(CAP_TYPE_CHANNEL,
                             CAP_RIGHT_SEND | CAP_RIGHT_RECV);
         (void)cap_mask_type(CAP_TYPE_ENDPOINT,
@@ -470,6 +481,85 @@ static int fs_stat_rpc(const char *name, const char *path, fs_stat_t *out)
                  : -1;
     (void)cap_drop(rep_slot);
     return n == (long)sizeof(*out) && rtag == tag ? 0 : -1;
+}
+
+static int fs_write_rpc(const char *name, const char *path, const char *data)
+{
+    char req[32];
+    size_t plen = strlen(path);
+    size_t dlen = strlen(data);
+    if (plen == 0 || dlen == 0 || 3u + plen + dlen >= sizeof(req)) {
+        return -1;
+    }
+    req[0] = 'D';
+    req[1] = ':';
+    memcpy(req + 2, path, plen);
+    req[2 + plen] = '|';
+    memcpy(req + 3 + plen, data, dlen);
+    char reply[8];
+    long rlen = 0;
+    if (rpc_call(name, req, (long)(3u + plen + dlen), reply,
+                 sizeof(reply), &rlen) != 0) {
+        return -1;
+    }
+    return reply_is(reply, rlen, "OK") ? 0 : -1;
+}
+
+static int fs_rename_rpc(const char *name, const char *from, const char *to)
+{
+    char req[32];
+    size_t flen = strlen(from);
+    size_t tlen = strlen(to);
+    if (flen == 0 || tlen == 0 || 3u + flen + tlen >= sizeof(req)) {
+        return -1;
+    }
+    req[0] = 'R';
+    req[1] = ':';
+    memcpy(req + 2, from, flen);
+    req[2 + flen] = '|';
+    memcpy(req + 3 + flen, to, tlen);
+    char reply[8];
+    long rlen = 0;
+    if (rpc_call(name, req, (long)(3u + flen + tlen), reply,
+                 sizeof(reply), &rlen) != 0) {
+        return -1;
+    }
+    return reply_is(reply, rlen, "OK") ? 0 : -1;
+}
+
+static int fs_unlink_rpc(const char *name, const char *path)
+{
+    char req[32];
+    size_t plen = strlen(path);
+    if (plen == 0 || 2u + plen >= sizeof(req)) {
+        return -1;
+    }
+    req[0] = 'U';
+    req[1] = ':';
+    memcpy(req + 2, path, plen);
+    char reply[8];
+    long rlen = 0;
+    if (rpc_call(name, req, (long)(2u + plen), reply, sizeof(reply),
+                 &rlen) != 0) {
+        return -1;
+    }
+    return reply_is(reply, rlen, "OK") ? 0 : -1;
+}
+
+static long fs_read_file_rpc(const char *name, const char *path, char *out,
+                             size_t cap)
+{
+    int fcap = fs_open_rpc(name, 'R', path);
+    if (fcap < 0) {
+        return -1;
+    }
+    int fd = fd_from_cap(fcap);
+    long n = fd >= 0 ? read(fd, out, cap) : -1;
+    if (fd >= 0) {
+        close(fd);
+    }
+    (void)cap_drop(fcap);
+    return n;
 }
 
 static int run_auth_probe(void)
@@ -810,6 +900,56 @@ static int selftest_run(void)
         failed = 1;
     }
 
+    static const char wpath[] = "/tmp/fs-svc-w";
+    static const char rpath[] = "/tmp/fs-svc-r";
+    static const char wdata[] = "hello-fs";
+    static const char epath[] = "/tmp/fs-svc-e";
+    char wbuf[16];
+    fs_stat_t wst;
+    if (g_fs_write_ns && fs->writable_ns) {
+        int wr = fs_write_rpc("fs", wpath, wdata);
+        long wread = wr == 0 ? fs_read_file_rpc("fs", wpath, wbuf,
+                                               sizeof(wbuf))
+                             : -1;
+        if (wr == 0 && wread == (long)strlen(wdata) &&
+            memcmp(wbuf, wdata, strlen(wdata)) == 0 &&
+            fs_stat_rpc("fs", wpath, &wst) == 0 &&
+            wst.size == strlen(wdata)) {
+            printf("[init] fs write RPC OK\n");
+        } else {
+            printf("[init] FAIL fs write RPC\n");
+            failed = 1;
+        }
+        if (fs_rename_rpc("fs", wpath, rpath) == 0 &&
+            fs_stat_rpc("fs", wpath, &wst) != 0 &&
+            fs_stat_rpc("fs", rpath, &wst) == 0 &&
+            fs_read_file_rpc("fs", rpath, wbuf, sizeof(wbuf)) ==
+                (long)strlen(wdata) &&
+            memcmp(wbuf, wdata, strlen(wdata)) == 0) {
+            printf("[init] fs rename RPC OK\n");
+        } else {
+            printf("[init] FAIL fs rename RPC\n");
+            failed = 1;
+        }
+        if (fs_unlink_rpc("fs", rpath) == 0 &&
+            fs_stat_rpc("fs", rpath, &wst) != 0) {
+            printf("[init] fs unlink RPC OK\n");
+        } else {
+            printf("[init] FAIL fs unlink RPC\n");
+            failed = 1;
+        }
+        int escape_ok = fs_write_rpc("fs", epath, "x") == 0 &&
+                        fs_rename_rpc("fs", epath, "/hello.txt") != 0 &&
+                        fs_unlink_rpc("fs", epath) == 0 &&
+                        fs_write_rpc("fs", "/hello.txt", "x") != 0;
+        if (escape_ok) {
+            printf("[init] fs write-escape-denial=OK\n");
+        } else {
+            printf("[init] FAIL fs write-escape-denial\n");
+            failed = 1;
+        }
+    }
+
     int old_fs_pid = fs->pid;
     (void)kill(old_fs_pid, SIGKILL);
     reap_child(old_fs_pid);
@@ -863,8 +1003,11 @@ static int selftest_run(void)
         int ncap = fs_open_rpc("fs", 'R', "/hello.txt");
         int nfd = ncap >= 0 ? fd_from_cap(ncap) : -1;
         long nread = nfd >= 0 ? read(nfd, capbuf, sizeof(capbuf)) : -1;
+        int rw_ok = !(g_fs_write_ns && fs->writable_ns) ||
+                    (fs_write_rpc("fs", "/tmp/fs-svc-r2", "ok") == 0 &&
+                     fs_unlink_rpc("fs", "/tmp/fs-svc-r2") == 0);
         if (ncap >= 0 && nfd >= 0 && nread == local_len &&
-            memcmp(capbuf, local, (size_t)local_len) == 0) {
+            memcmp(capbuf, local, (size_t)local_len) == 0 && rw_ok) {
             printf("[init] fs restart #%d OK\n", fs->restarts);
         } else {
             printf("[init] FAIL fs restart RPC\n");
@@ -1066,9 +1209,25 @@ int main(int argc, char **argv)
         return 1;
     }
     close(fd);
-    int wfd = open("/init-write-test", O_WRONLY | O_CREAT | O_TRUNC);
-    if (wfd >= 0) {
-        close(wfd);
+    /* The bootstrap root namespace must remain read-only, and the scoped
+     * writable namespace (present only for the init supervisor role) may only
+     * reach its delegated subtree (/tmp). */
+    char write_probe[96];
+    g_fs_write_ns = fs_ns_root(INIT_FS_WRITE_NS_CAP, write_probe,
+                               sizeof(write_probe)) >= 0;
+    int root_w = fs_open_cap(INIT_NS_CAP, "/hello.txt",
+                             O_WRONLY | O_CREAT | O_TRUNC);
+    int escaped_w = fs_open_cap(INIT_FS_WRITE_NS_CAP, "/hello.txt",
+                                O_WRONLY | O_CREAT | O_TRUNC);
+    if (root_w >= 0) {
+        (void)cap_drop(root_w);
+        root_w = 0;
+    }
+    if (escaped_w >= 0) {
+        (void)cap_drop(escaped_w);
+        escaped_w = 0;
+    }
+    if (root_w == 0 || escaped_w == 0) {
         printf("[init] FAIL bootstrap namespace writable\n");
         return 1;
     }

@@ -157,6 +157,84 @@ static void test_handles(void)
                                 0, 1) < 0);
 }
 
+static void test_fs_service_primitives(void)
+{
+    CHECK(finte_disk_mount("ramfs", "/fs-test", "ramfs") == 0);
+    fflow_t *f = flow_with_handle("fs-primitives", NULL, 1024);
+    CHECK(f != NULL);
+    if (!f) {
+        (void)finte_disk_umount("/fs-test");
+        return;
+    }
+    fhandle_t ns_rw = finte_namespace_create_at("fs-rw", "/fs-test");
+    fhandle_t ns_ro = finte_namespace_create_at("fs-ro", "/fs-test");
+    CHECK(ns_rw != FINTE_HANDLE_NONE && ns_ro != FINTE_HANDLE_NONE);
+    int rwcap = finte_cap_install(f, ns_rw,
+                                  FINTE_R_READ | FINTE_R_WRITE);
+    int rocap = finte_cap_install(f, ns_ro, FINTE_R_READ);
+    CHECK(rwcap >= 0 && rocap >= 0);
+
+    int slot = -1;
+    CHECK(finte_path_service_open(f, (uint16_t)rocap, "/fs-test/deny",
+                                  FINTE_OPEN_WRITE | FINTE_OPEN_CREATE |
+                                      FINTE_OPEN_TRUNC,
+                                  &slot) < 0);
+    CHECK(slot < 0);
+    CHECK(finte_path_service_open(f, (uint16_t)rwcap, "/fs-test/item",
+                                  FINTE_OPEN_WRITE | FINTE_OPEN_CREATE |
+                                      FINTE_OPEN_TRUNC,
+                                  &slot) == 0);
+    fcap_t wcap;
+    CHECK(slot >= 0 && finte_cap_check(f, (uint16_t)slot, 0, &wcap) == 0);
+    if (slot >= 0) {
+        CHECK(finte_file_handle_write(wcap.handle, "hello", 5) == 5);
+    }
+    fdfs_stat_t st;
+    CHECK(finte_path_service_stat(f, (uint16_t)rwcap, "/fs-test/item", &st) ==
+              0 &&
+          st.size == 5);
+    int rslot = -1;
+    CHECK(finte_path_service_open(f, (uint16_t)rwcap, "/fs-test/item",
+                                  FINTE_OPEN_READ, &rslot) == 0);
+    fcap_t rcap;
+    char buf[8];
+    finte_memset(buf, 0, sizeof(buf));
+    CHECK(rslot >= 0 && finte_cap_check(f, (uint16_t)rslot, 0, &rcap) == 0);
+    if (rslot >= 0) {
+        CHECK(finte_file_handle_read_at(rcap.handle, 0, buf, 5) == 5 &&
+              finte_memcmp(buf, "hello", 5) == 0);
+    }
+    CHECK(finte_path_service_rename(f, (uint16_t)rwcap, "/fs-test/item",
+                                    "/fs-test/renamed") == 0);
+    CHECK(finte_path_service_stat(f, (uint16_t)rwcap, "/fs-test/item", &st) !=
+          0);
+    CHECK(finte_path_service_stat(f, (uint16_t)rwcap, "/fs-test/renamed",
+                                  &st) == 0);
+    if (rslot >= 0) {
+        CHECK(finte_file_handle_read_at(rcap.handle, 0, buf, 5) == 5 &&
+              finte_memcmp(buf, "hello", 5) == 0);
+    }
+    CHECK(finte_path_service_rename(f, (uint16_t)rwcap, "/fs-test/renamed",
+                                    "/outside") != 0);
+    CHECK(finte_path_service_unlink(f, (uint16_t)rwcap, "/fs-test/renamed") ==
+          0);
+    if (rslot >= 0) {
+        CHECK(finte_file_handle_read_at(rcap.handle, 0, buf, 5) ==
+              FINTE_ERR_NOENT);
+    }
+    CHECK(finte_path_service_stat(f, (uint16_t)rwcap, "/fs-test/renamed",
+                                  &st) != 0);
+    if (rslot >= 0) {
+        (void)finte_cap_drop_index(f, (uint16_t)rslot);
+    }
+    if (slot >= 0) {
+        (void)finte_cap_drop_index(f, (uint16_t)slot);
+    }
+    (void)finte_cap_drop_index(f, (uint16_t)rwcap);
+    (void)finte_cap_drop_index(f, (uint16_t)rocap);
+    CHECK(finte_disk_umount("/fs-test") == 0);
+}
+
 static void test_cap_rights(void)
 {
     fhandle_t console = finte_console_create("console");
@@ -2928,6 +3006,8 @@ static void test_abi_contract(void)
     SYS_MATCH(FS_OPEN);
     SYS_MATCH(FS_STAT);
     SYS_MATCH(FD_FROM_CAP);
+    SYS_MATCH(FS_RENAME);
+    SYS_MATCH(FS_UNLINK);
     SYS_MATCH(DEV_COUNT);
     SYS_MATCH(DEV_INFO);
     SYS_MATCH(DEV_CLAIM);
@@ -3103,6 +3183,7 @@ struct testcase {
 
 static const struct testcase g_tests[] = {
     { "handles/generation", test_handles },
+    { "filesystem service primitives", test_fs_service_primitives },
     { "capability rights", test_cap_rights },
     { "capability grant", test_cap_grant },
     { "channel FIFO", test_channel_fifo },

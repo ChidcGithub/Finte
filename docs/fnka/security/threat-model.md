@@ -34,6 +34,14 @@
 | Capability lifetime bug | Node refcounts; drop on Flow exit; endpoint release marks peer dead and Channel destruction releases queued caps | No transitive revocation or revocation domain |
 | Stale/dead service endpoint | Service lookup checks namespace scope and endpoint liveness (peer dead -> fail closed); owner exit unregisters/closes before reap; audit counters track denials | Supervisor in mode supervise can still race policy restart; no preemptive endpoint revoke while owner alive |
 
+### Filesystem and namespace policy
+
+| Threat | Current mitigation | Gap |
+| --- | --- | --- |
+| Client escapes a namespace view | Ring-3 `fs_svc` rejects `..` while normalizing; kernel `FS_OPEN`/`FS_STAT`/`FS_RENAME`/`FS_UNLINK` verify canonical paths, namespace root containment and `READ`/`WRITE` rights; host/init tests cover read, write, rename and unlink escape denials | Legacy native/Linux callers still use the isolated `pathsvc.c` compatibility adapter; policy-driven arbitrary mount view composition is future work |
+| Compromised filesystem service writes outside its delegated view | Init bootstrap owns a read-only root namespace (cap 0) plus a scoped writable namespace rooted at `/tmp` (cap 3); init preserves cap 3 only for services with the policy `writable` flag; root/subtree mutations require `READ|WRITE` on the scoped cap and refuse the namespace root; root stays read-only | Policy parser and init remain trusted supervisor code; ramfs `/tmp` view is a fixed bootstrap composition |
+| Writable in-memory filesystem exhausts memory | Bounded `ramfs`: 24 nodes, 64 KiB per file, 192 KiB total; out-of-range writes/truncates fail closed; payload pages and per-mount context are freed on truncate/unlink/unmount | A client with valid write authority can still consume its bounded quota until cleaned up |
+
 ### Memory and isolation
 
 | Threat | Current mitigation | Gap |

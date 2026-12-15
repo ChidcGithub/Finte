@@ -175,7 +175,7 @@ own controller discovery and configuration:
 - arm64 `make arm64-test` / `make arm64-uefi-test`: exception vectors, GICv2,
   PPI 30 timer ticks, SGI IPIs, 4-CPU PSCI startup, per-CPU flow hits, EL0
   `svc #0` syscalls, the IPC/time/preemption `procs` demo and the expected
-  user-fault kill, in addition to the 422 core checks.
+  user-fault kill, in addition to the 435 core checks.
 - `make arm64-driver-test` / `make arm64-uefi-driver-test`: GICv3 wired SPI
   event interrupt registration/enable/route/EOI on `intid=106`
   (`arm64 smmu: event irq intid=106`) draining the SMMUv3 event queue and

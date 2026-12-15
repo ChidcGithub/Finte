@@ -105,6 +105,8 @@ The native syscall numbers are defined in `src/include/finte/process.h` and
 | 251 | `FS_OPEN` open normalized backend path into object-bound file capability |
 | 252 | `FS_STAT` stat normalized backend path inside namespace view |
 | 253 | `FD_FROM_CAP` bind a file capability to a process descriptor |
+| 254 | `FS_RENAME` rename canonical paths inside writable namespace view |
+| 255 | `FS_UNLINK` unlink canonical path inside writable namespace view |
 | 260/261 | `DEV_COUNT`/`DEV_INFO` enumerate kernel device registry (devmgr cap) |
 | 262 | `DEV_CLAIM` claim device with explicit MMIO/IRQ/DMA/queue/reset rights |
 | 263 | `DEV_MMIO_MAP` map granted device window into user address space |
@@ -124,9 +126,12 @@ in `docs/sdk.md`.
 Native startup roles (`fproc_role_t`) grant explicit namespace/console
 capabilities: apps get read-only root namespace + read/write console, shell
 gets writable root + console, admin adds namespace control, Linux uses its
-explicit policy, and `init` gets read-only namespace + write-only console plus
-cap 2 device-manager capability (CONTROL|GRANT) for delegating device resource
-grants to a user-space driver host.
+explicit policy, and `init` gets read-only root namespace + write-only console
+plus cap 2 device-manager capability (CONTROL|GRANT) for delegating device
+resource grants to a user-space driver host and cap 3 scoped writable
+namespace rooted at `/tmp` for delegating write/rename/unlink to the
+policy-marked `writable` filesystem service. The root namespace remains
+read-only; fs-service write paths are restricted to the delegated view.
 The user-space init/service supervisor (`src/user/init.c`) uses syscalls 15/16/
 17/34/35/215/216/217/218/219 plus fork/exec/waitpid/kill to create paired
 endpoint channels, exchange tagged RPC request/replies, observe peer death and
@@ -218,7 +223,7 @@ GRANT`.
 
 Native operations: `CAP_DROP` (34), `CAP_MASK_TYPE` (35), verb `CAP_REVOKE`
 (node-wide epoch advance), service discovery (`15/16/17/221`), paired
-endpoint/Channel ops (`210-219`), filesystem service (`250-253`) and device
+endpoint/Channel ops (`210-219`), filesystem service (`250-255`) and device
 manager (`260-270`). Fork copies the Flow cap table with node references; exec
 preserves Flow caps and closes `FD_CLOEXEC` descriptors; no ambient grants are
 added by exec. Owner exit before reap removes services, closes endpoints
@@ -305,7 +310,7 @@ signals, threads, file descriptors, synchronization and networking semantics.
 
 ## 11. Test evidence
 
-- Host `src/tests/test_main.c` (`ABI contract`): 31 host tests pass; verifies
+- Host `src/tests/test_main.c` (`ABI contract`): 32 host tests pass; verifies
   frozen constants, structure size/feature mask and every published `FINTE_SYS_*`
   number against the kernel `FPROC_SYS_*` definitions.
 - `make sdk-test`: assembles `build/finte-sdk`, compiles
@@ -317,7 +322,7 @@ signals, threads, file descriptors, synchronization and networking semantics.
   `service audit=OK`, `[sdk] PASS`, `[boot] init SUCCESS`.
 - `make init-test` / `make driver-test`: `[init] abi=OK` plus tagged RPC,
   endpoints and services; `make arm64-test`: arm64 `[init] abi=OK` and
-  `arm64 self-check: PASS (9 sections, 422 checks)`.
+  `arm64 self-check: PASS (9 sections, 435 checks)`.
 - `make qemu-test`, `make qemu-uefi-test`, `make abi-test`, `make usersh-test`,
   `make linux-test`, `make arm64-uefi-test`: native process/ELF/libc/register
   paths and compatibility regression gates.

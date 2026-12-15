@@ -70,7 +70,7 @@ hwtest
 Expected tail:
 
 ```
-[hw] selfcheck=OK sections=9 checks=422 failures=0
+[hw] selfcheck=OK sections=9 checks=435 failures=0
 [hw] procs=OK
 [hw] user=OK
 [hw] PASS

@@ -39,6 +39,10 @@ int finte_path_service_open(fflow_t *f, uint16_t ns_cap, const char *full,
                             uint32_t flags, int *out_slot);
 int finte_path_service_stat(fflow_t *f, uint16_t ns_cap, const char *full,
                             fdfs_stat_t *out);
+int finte_path_service_rename(fflow_t *f, uint16_t ns_cap,
+                              const char *from_full, const char *to_full);
+int finte_path_service_unlink(fflow_t *f, uint16_t ns_cap,
+                              const char *full);
 int finte_path_ns_changes(fflow_t *f, uint16_t ns_cap, uint32_t need);
 
 #endif /* FINTE_PATHSVC_H */

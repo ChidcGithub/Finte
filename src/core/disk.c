@@ -432,6 +432,9 @@ const fdfs_ops_t *fdfs_find(const char *name)
     if (!name || !name[0]) {
         return NULL;
     }
+    if (finte_strcmp(name, "ramfs") == 0) {
+        return &fdfs_ramfs;
+    }
     for (size_t i = 0; i < sizeof(g_fs) / sizeof(g_fs[0]); i++) {
         if (finte_strcmp(g_fs[i]->name, name) == 0) {
             return g_fs[i];
@@ -692,33 +695,38 @@ int finte_disk_mount(const char *source, const char *target,
     if (!source || !target || target[0] != '/') {
         return FINTE_ERR_INVAL;
     }
+    int is_ramfs = finte_strcmp(source, "ramfs") == 0;
     int disk = 0, part = -1;
-    int rc = split_device(source, &disk, &part);
-    if (rc != 0) {
-        return rc;
-    }
-    const fdisk_dev_t *d = finte_disk_get(disk);
-    if (!d) {
-        return FINTE_ERR_NOENT;
-    }
+    int rc = 0;
+    const fdisk_dev_t *d = NULL;
     const fdisk_part_t *p = NULL;
-    if (part >= 0) {
-        /* Match the visible partition number (GPT slots and MBR primary
-         * numbers can have gaps). */
-        for (int j = 0; j < d->part_count; j++) {
-            if (d->parts[j].number == (uint8_t)(part + 1)) {
-                p = &d->parts[j];
-                break;
+    if (!is_ramfs) {
+        rc = split_device(source, &disk, &part);
+        if (rc != 0) {
+            return rc;
+        }
+        d = finte_disk_get(disk);
+        if (!d) {
+            return FINTE_ERR_NOENT;
+        }
+        if (part >= 0) {
+            /* Match the visible partition number (GPT slots and MBR primary
+             * numbers can have gaps). */
+            for (int j = 0; j < d->part_count; j++) {
+                if (d->parts[j].number == (uint8_t)(part + 1)) {
+                    p = &d->parts[j];
+                    break;
+                }
             }
+            if (!p) {
+                p = finte_disk_part(disk, part);
+            }
+        } else if (d->part_count == 1 && d->parts[0].number == 0) {
+            p = &d->parts[0];
         }
         if (!p) {
-            p = finte_disk_part(disk, part);
+            return FINTE_ERR_NOENT;
         }
-    } else if (d->part_count == 1 && d->parts[0].number == 0) {
-        p = &d->parts[0];
-    }
-    if (!p) {
-        return FINTE_ERR_NOENT;
     }
 
     char tgt[FDISK_PATH_MAX];
@@ -746,14 +754,22 @@ int finte_disk_mount(const char *source, const char *target,
 
     fmount_t *m = &g_mounts[slot];
     finte_memset(m, 0, sizeof(*m));
-    m->fs.disk = d->hal_index;
-    m->fs.start = p->start;
-    m->fs.sectors = p->sectors;
-    m->fs.sector_size = d->sector_size;
-    if (fstype && fstype[0]) {
-        rc = fdfs_mount_as(&m->fs, fstype);
+    if (is_ramfs) {
+        m->fs.disk = -1;
+        m->fs.start = 0;
+        m->fs.sectors = 0;
+        m->fs.sector_size = 4096;
+        rc = fdfs_mount_as(&m->fs, "ramfs");
     } else {
-        rc = fdfs_probe(&m->fs);
+        m->fs.disk = d->hal_index;
+        m->fs.start = p->start;
+        m->fs.sectors = p->sectors;
+        m->fs.sector_size = d->sector_size;
+        if (fstype && fstype[0]) {
+            rc = fdfs_mount_as(&m->fs, fstype);
+        } else {
+            rc = fdfs_probe(&m->fs);
+        }
     }
     if (rc != 0) {
         finte_memset(m, 0, sizeof(*m));

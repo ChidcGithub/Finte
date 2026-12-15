@@ -155,15 +155,18 @@ validate obvious null pointers and cast sizes on the caller side.
    Images must be W^X native ELF linked with the packaged linker script.
 2. **Capabilities are explicit.** A new process has only the capabilities
    installed by its launcher/role or inherited from fork/exec. `init` receives
-   read-only namespace cap 0, write-only console cap 1, and device-manager cap
-   2; ordinary apps receive read-only namespace + read/write console; shell
-   gets writable namespace. No ambient hardware, path, or service authority
+   read-only root namespace cap 0, write-only console cap 1, device-manager cap
+   2, and scoped `/tmp` writable namespace cap 3 for explicit filesystem-service
+   delegation; ordinary apps receive read-only namespace + read/write console;
+   shell gets writable namespace. No ambient hardware, path, or service authority
    exists. Operations take capability-table indices, never raw handles as
    authority. Capability attachments and service registration require
    `FINTE_R_GRANT`; duplicates/grants may only narrow rights.
 3. **Paths are namespace-scoped.** `open`, `exec_args`, and filesystem service
    calls require a readable/writable `FINTE_NODE_NAMESPACE` capability; `..`
-   escapes are rejected. File descriptors refer to object-bound open files;
+   escapes are rejected. Filesystem-service write/rename/unlink RPCs
+   (`FS_RENAME` 254, `FS_UNLINK` 255) require the delegated scoped writable
+   namespace view. File descriptors refer to object-bound open files;
    rename/unlink behavior follows the file-capability contract.
 4. **Services and IPC.** Use `service_register_rights`/`service_lookup` with a
    readable namespace scope; use `channel_create_pair` for paired endpoints

@@ -163,6 +163,8 @@ void kmain(uint64_t boot_arg, uint64_t magic)
     }
 
     finte_kernel_post(boot_arg, magic);
+    finte_disk_init();
+    (void)finte_disk_mount("ramfs", "/tmp", "ramfs");
 
     int aps = smp_init();
     kprintf("smp: %d application processor(s) online, %u cpu(s) total\n",

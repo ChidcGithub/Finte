@@ -222,4 +222,4 @@ different call and IPC mechanisms.
   restart re-attach.
 - `make iommu-test`: VT-d mapped/unmapped DMA self-test regression.
 - Host/core self-check: device registry/register/info/rights checks on x86_64
-  and arm64 (9 sections / 422 checks).
+  and arm64 (9 sections / 435 checks).

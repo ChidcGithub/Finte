@@ -175,5 +175,5 @@ user-space service.
   re-attach and full arm64 ABI/procs suite. The UEFI run also proves ACPI
   MCFG/DSDT PCIe ECAM/MMIO discovery and IORT root-complex/SMMU mapping.
 - Host/core self-check: device registry register/info/invalid-register checks
-  on x86_64 and arm64 (9 sections / 422 checks).
+  on x86_64 and arm64 (9 sections / 435 checks).
 - No hotplug or surprise-removal test yet.

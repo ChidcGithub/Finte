@@ -39,6 +39,10 @@ for pat in \
     '\[init\] fs cap-readonly=OK' \
     '\[init\] fs escape-denial=OK' \
     '\[init\] fs cap-write-denial=OK' \
+    '\[init\] fs write RPC OK' \
+    '\[init\] fs rename RPC OK' \
+    '\[init\] fs unlink RPC OK' \
+    '\[init\] fs write-escape-denial=OK' \
     '\[init\] fs failure-recovery=OK' \
     '\[init\] fs restart #1 OK' \
     '\[init\] echo service killed pid=[0-9]' \

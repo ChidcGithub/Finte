@@ -229,10 +229,10 @@ Remaining target work:
 
 ## 13. Test evidence
 
-- `src/tests/test_main.c`: 31 host tests including Flow/Thread split,
+- `src/tests/test_main.c`: 32 host tests including Flow/Thread split,
   lifecycle, Serial/Parallel Threads, shared Fuel/throttle, suspend/cancel and
   Flow Groups.
-- `src/core/selftest.c`: 9 sections, 422 core checks (shared x86_64/arm64).
+- `src/core/selftest.c`: 9 sections, 435 core checks (shared x86_64/arm64).
 - `preempt`: timer preemption against a spinning Flow.
 - `smp`: per-CPU ticks, IPIs, switches, steals and migrations.
 - `arm64 smp flow: serial=OK parallel=OK fuel=OK status=OK max=4 cpus=f`:

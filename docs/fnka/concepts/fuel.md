@@ -174,7 +174,7 @@ future classes impossible.
 - `src/tests/test_main.c`: Fuel accounting, throttling and shared Parallel Flow
   budget/epoch paths (`flow threads/fuel`).
 - `src/core/selftest.c`: scheduler, Fuel and shared-Fuel checks (9 sections,
-  422 checks).
+  435 checks).
 - `preempt` shell command: measures preemption while a Flow spins.
 - `smp` command: reports per-CPU switches, steals and migrations.
 - `arm64 smp flow`: 4-CPU arm64 Parallel Flow shared-Fuel accounting check.

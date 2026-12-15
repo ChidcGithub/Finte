@@ -50,6 +50,7 @@ extern const fdfs_ops_t fdfs_lfc1;
 extern const fdfs_ops_t fdfs_ext4;
 extern const fdfs_ops_t fdfs_ntfs;
 extern const fdfs_ops_t fdfs_fat32;
+extern const fdfs_ops_t fdfs_ramfs;
 
 /* Shared path helpers. */
 int fdfs_split_next(const char **path, char *name, size_t name_size);

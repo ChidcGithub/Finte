@@ -2,8 +2,8 @@
  *
  * Built only against the packaged SDK headers and libfinte archive. It
  * negotiates ABI v1.0, exercises endpoint/tag IPC with explicit rights, and
- * verifies the read-only namespace contract. Runs as init.elf in the
- * dedicated SDK QEMU image. */
+ * verifies the read-only root namespace and scoped writable-view contract.
+ * Runs as init.elf in the dedicated SDK QEMU image. */
 #include <finte_abi.h>
 #include <service.h>
 #include <stdio.h>
@@ -108,11 +108,21 @@ int main(void)
     if (fd >= 0) {
         close(fd);
     }
-    int write_fd = open("/sdk-write-test", O_WRONLY | O_CREAT | O_TRUNC);
-    if (write_fd >= 0) {
-        close(write_fd);
+    /* Init's bootstrap bundle holds a read-only root namespace (cap 0) plus
+     * a scoped writable namespace rooted at /tmp (cap 3); writes through the
+     * root cap must fail and the scoped cap must reject paths outside /tmp. */
+    int root_write = fs_open_cap(0, "/sdk-write-test",
+                                 O_WRONLY | O_CREAT | O_TRUNC);
+    if (root_write >= 0) {
+        close(root_write);
     }
-    if (n >= 5 && memcmp(fbuf, "Hello", 5) == 0 && write_fd < 0) {
+    int scoped_escape = fs_open_cap(3, "/hello.txt",
+                                    O_WRONLY | O_CREAT | O_TRUNC);
+    if (scoped_escape >= 0) {
+        close(scoped_escape);
+    }
+    if (n >= 5 && memcmp(fbuf, "Hello", 5) == 0 && root_write < 0 &&
+        scoped_escape < 0) {
         printf("[sdk] namespace=OK\n");
     } else {
         printf("[sdk] FAIL namespace contract\n");

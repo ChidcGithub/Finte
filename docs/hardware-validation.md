@@ -39,14 +39,14 @@ Expected report:
 
 ```
 [hw] validation start
-[hw] selfcheck=OK sections=9 checks=422 failures=0
+[hw] selfcheck=OK sections=9 checks=435 failures=0
 [hw] procs=OK
 [hw] user=OK
 [hw] cpus=N disks=N mounts=N
 [hw] PASS
 ```
 
-`hwtest` runs the 422 core checks (9 sections), the four-process IPC/arena/preemption/fault
+`hwtest` runs the 435 core checks (9 sections), the four-process IPC/arena/preemption/fault
 demo, and `init.elf` at ring 3. `disks`/`mounts` report the detected storage.
 The shell `abi` command additionally runs the full process ABI (fd table,
 demand paging, swap, fork/exec, signals, timers) but requires a second raw block
@@ -119,6 +119,6 @@ because its memory/UART/PSCI topology differs from QEMU virt defaults):
 | QEMU virt (AAVMF, ACPI GICv2) | AAVMF | PASS | `make arm64-uefi-test`: ACPI MADT discovery, PMM/MMU/4-CPU/ABI |
 | QEMU virt,gic-version=3,iommu=smmuv3 (AAVMF) | AAVMF | PASS | `make arm64-uefi-smmu-test`: ACPI GICv3 MADT + IORT SMMUv3 probe, full suite |
 | QEMU virt,highmem=off,gic-version=3,iommu=smmuv3 + PCIe edu (AAVMF ACPI) | AAVMF | PASS | `make arm64-uefi-driver-test`: ACPI MCFG/DSDT PCIe ECAM/MMIO, IORT root-complex/event GSIV mapping, wired event IRQ, mapped DMA/fault/revoke/restart, full suite |
-| VMware Workstation, 2 vCPU | VMware UEFI | PASS | `Finte-UEFI.vmx`: `[hw] PASS`, 422 checks, procs/user OK |
+| VMware Workstation, 2 vCPU | VMware UEFI | PASS | `Finte-UEFI.vmx`: `[hw] PASS`, 435 checks, procs/user OK |
 | Physical x86_64 | user hardware | PASS | `hwtest` passed on real hardware (user-reported) |
 | Physical arm64 / Raspberry Pi 5 | | pending | Checklist above; discovery/GICv3/SMMUv3 DTB+ACPI enforcement implemented on QEMU, physical hardware not yet executed |

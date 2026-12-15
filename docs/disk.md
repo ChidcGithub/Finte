@@ -446,6 +446,10 @@ partitions and deterministic file contents. A GPT image can be made with
 
 ## Limits and next steps
 
+- The bounded in-memory `ramfs` backend backs the kernel-boot `/tmp` view used
+  by the user-space filesystem service for scoped writable namespace tests; it
+  supports files/directories up to 64 KiB/file and 192 KiB total, with data
+  pages freed on truncate/unlink/unmount and no persistence across reboot.
 - **lfc1**, **ext4** and **FAT32** are writable; **NTFS** is writable for
   files (resident or multiple allocated runs) and directories, but does not
   allocate new index blocks or rename/unlink directories.

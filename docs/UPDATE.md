@@ -2,6 +2,40 @@
 
 Short notes only. GitHub releases carry the per-commit changes.
 
+## 2026-12-16 — Writable filesystem-service delegation
+- Added bounded in-memory `ramfs` backend (`src/core/ramfs.c`, 24 nodes,
+  64 KiB/file, 192 KiB total, page-backed payloads, mount/stat/read/write/
+  truncate/create/rename/unlink/chmod/chown/sync) and mounted it at `/tmp`
+  during x86 and arm64 kernel boot after disk initialization; `disk.c` accepts
+  the `ramfs` source without block-device probing.
+- Added native filesystem-service syscalls 254 `FS_RENAME` and 255
+  `FS_UNLINK` with `pathsvc` canonical-path/root/rights enforcement
+  (`READ|WRITE`, namespace root protected) and userlib `fs_rename_cap`/
+  `fs_unlink_cap`; updated frozen syscall constants and ABI contract checks.
+- Kernel `FPROC_ROLE_INIT` now installs cap 3 as a scoped writable namespace
+  rooted at `/tmp` alongside read-only root cap 0, write-only console cap 1
+  and devmgr cap 2; the root remains read-only and bootstrap verifies both
+  root write denial and `/tmp` scope. Init policy supports
+  `service <name> <program> <limit> [writable]` and preserves cap 3 only for
+  the marked service; policies mark `fs` as writable. The exec-ABI init probe
+  running without cap 3 skips writable expectations and still passes.
+- `src/user/fs_svc.c` now serves write/create over the writable view and adds
+  bounded write (`D:<path>|<data>`), rename (`R:<from>|<to>`), unlink
+  (`U:<path>`) and scoped write-probe (`W:<path>`) RPCs; mutations outside the
+  delegated namespace fail closed. Init selftest verifies `fs write RPC OK`,
+  `fs rename RPC OK`, `fs unlink RPC OK`, `fs write-escape-denial=OK` and
+  write/unlink after service restart.
+- Added host test `filesystem service primitives` (32 host tests total),
+  kernel self-check writable path-service checks (9 sections/435 checks),
+  updated the SDK ABI probe to check read-only root cap 0 denial and scoped
+  cap 3 `/tmp` escape denial, and updated `tools/qemu_init_test.sh` markers;
+  fixed arm64 initrd Makefile
+  dependencies on `src/ramdisk/*` and added `-Os` rules for `ramfs.c`/`disk.c`
+  so the x86 BIOS kernel stays below 0x60000 (391,232 bytes). Updated
+  services/ABI/syscall/architecture/status/README/testing/security/threat/
+  ADR-004 docs. Remaining follow-ups: general policy-driven mount view composition and
+  moving legacy native/Linux callers fully onto the filesystem service.
+
 ## 2026-12-16 — arm64 ACPI PCIe discovery and wider SMMUv3
 - Added bounded ACPI MCFG parsing (segment-0 ECAM base/size/bus range), direct
   FADT/DSDT handling with a bounded AML scan of `PCI0` `_CRS` resource

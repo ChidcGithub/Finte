@@ -1,6 +1,6 @@
 # Finte user-space init policy: driver-host QEMU test
 mode selftest
 service echo echo_svc.elf 2
-service fs fs_svc.elf 1
+service fs fs_svc.elf 1 writable
 # driver <service-name> <device-name> <program> <restart-limit>
 driver edu edu0 drvhost.elf 1

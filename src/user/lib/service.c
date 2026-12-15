@@ -20,6 +20,8 @@
 #define SYS_FS_OPEN       251
 #define SYS_FS_STAT       252
 #define SYS_FD_FROM_CAP   253
+#define SYS_FS_RENAME     254
+#define SYS_FS_UNLINK     255
 #define SYS_CAP_DROP      34
 #define SYS_CAP_MASK_TYPE 35
 
@@ -117,6 +119,35 @@ int fs_stat_cap(int ns_cap, const char *path, fs_stat_t *out)
     long r = fuser_syscall6(SYS_FS_STAT, ns_cap, (long)path, plen,
                             (long)out, 0, 0);
     return (int)r;
+}
+
+int fs_rename_cap(int ns_cap, const char *from, const char *to)
+{
+    if (!from || !to) {
+        return -1;
+    }
+    long flen = (long)strlen(from);
+    long tlen = (long)strlen(to);
+    if (flen <= 0 || flen >= 96 || tlen <= 0 || tlen >= 96) {
+        return -1;
+    }
+    long r = fuser_syscall6(SYS_FS_RENAME, ns_cap, (long)from, flen,
+                            (long)to, tlen, 0);
+    return r < 0 ? -1 : 0;
+}
+
+int fs_unlink_cap(int ns_cap, const char *path)
+{
+    if (!path) {
+        return -1;
+    }
+    long plen = (long)strlen(path);
+    if (plen <= 0 || plen >= 96) {
+        return -1;
+    }
+    long r = fuser_syscall6(SYS_FS_UNLINK, ns_cap, (long)path, plen,
+                            0, 0, 0);
+    return r < 0 ? -1 : 0;
 }
 
 int fd_from_cap(int cap)

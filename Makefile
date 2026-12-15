@@ -64,7 +64,8 @@ CORE_SRC := src/core/util.c src/core/object.c src/core/cap.c src/core/arena.c sr
             src/core/flow.c src/core/sched.c src/core/pathsvc.c src/core/device.c src/core/verb.c \
             src/compat/compat_runtime.c src/compat/linux_persona.c \
             src/core/demo.c src/compat/linux_guest.c src/core/selftest.c src/core/initrd.c \
-            src/core/disk.c src/core/lfc1.c src/core/ext4.c src/core/ntfs.c src/core/file.c \
+            src/core/disk.c src/core/lfc1.c src/core/ext4.c src/core/ntfs.c \
+            src/core/ramfs.c src/core/file.c \
             src/core/lock.c src/core/cas.c src/core/ansi.c src/core/watchdog.c \
             src/core/bootinfo.c src/core/pmm.c src/core/process.c src/core/service.c \
             src/core/net.c src/core/fat.c src/core/account.c
@@ -158,8 +159,8 @@ $(BUILD)/arm64/libsvc.so: src/user/libsvc.c src/user/libsvc_arm64.ld
 	$(ARM64_LD) -shared -nostdlib -T src/user/libsvc_arm64.ld \
 	  -o $@ $(BUILD)/arm64/libsvc.o
 
-$(BUILD)/arm64/initrd.bin: $(ARM64_USER_ELF) $(BUILD)/arm64/libsvc.so \
-                           tools/mkinitrd.py
+$(BUILD)/arm64/initrd.bin: $(wildcard src/ramdisk/*) $(ARM64_USER_ELF) \
+                           $(BUILD)/arm64/libsvc.so tools/mkinitrd.py
 	$(PYTHON) tools/mkinitrd.py --dir src/ramdisk --out $@ \
 	  $(foreach p,$(USER_PROGS),--extra $(p).elf=$(BUILD)/arm64/$(p).elf) \
 	  --extra libsvc.so=$(BUILD)/arm64/libsvc.so
@@ -176,7 +177,8 @@ $(BUILD)/finte-arm64.elf: $(ARM64_OBJ) src/arch/arm64/kernel.ld
 
 # Dedicated arm64 SMMUv3 driver-host kernel: embed the driver policy marker so
 # init runs the ring-3 edu driver host under QEMU virt,highmem=off,iommu=smmuv3.
-$(BUILD)/arm64/initrd-driver.bin: $(ARM64_USER_ELF) $(BUILD)/arm64/libsvc.so \
+$(BUILD)/arm64/initrd-driver.bin: $(wildcard src/ramdisk/*) $(ARM64_USER_ELF) \
+                                  $(BUILD)/arm64/libsvc.so \
                                   $(BUILD)/use-driver-policy.marker tools/mkinitrd.py
 	$(PYTHON) tools/mkinitrd.py --dir src/ramdisk --out $@ \
 	  $(foreach p,$(USER_PROGS),--extra $(p).elf=$(BUILD)/arm64/$(p).elf) \
@@ -344,6 +346,14 @@ $(BUILD)/kobj/src/core/channel.o: src/core/channel.c $(HEADERS) $(VERSION_HEADER
 	$(CC) $(KCFLAGS) -Os -c $< -o $@
 
 $(BUILD)/kobj/src/core/service.o: src/core/service.c $(HEADERS) $(VERSION_HEADER)
+	@mkdir -p $(dir $@)
+	$(CC) $(KCFLAGS) -Os -c $< -o $@
+
+$(BUILD)/kobj/src/core/ramfs.o: src/core/ramfs.c $(HEADERS) $(VERSION_HEADER)
+	@mkdir -p $(dir $@)
+	$(CC) $(KCFLAGS) -Os -c $< -o $@
+
+$(BUILD)/kobj/src/core/disk.o: src/core/disk.c $(HEADERS) $(VERSION_HEADER)
 	@mkdir -p $(dir $@)
 	$(CC) $(KCFLAGS) -Os -c $< -o $@
 

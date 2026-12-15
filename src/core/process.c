@@ -5841,6 +5841,38 @@ uint64_t finte_proc_syscall(fproc_t *p, uint64_t nr, uint64_t a0,
         }
         return 0;
     }
+    if (nr == FPROC_SYS_FS_RENAME) {
+        if (!p || !p->space || !f || a1 == 0 || a2 == 0 ||
+            a2 >= FDISK_PATH_MAX || a3 == 0 || a4 == 0 ||
+            a4 >= FDISK_PATH_MAX) {
+            return (uint64_t)-1;
+        }
+        char from[FDISK_PATH_MAX];
+        char to[FDISK_PATH_MAX];
+        if (proc_copy_in(p, from, a1, (size_t)a2) != 0 ||
+            proc_copy_in(p, to, a3, (size_t)a4) != 0) {
+            return (uint64_t)-1;
+        }
+        from[a2] = 0;
+        to[a4] = 0;
+        return finte_path_service_rename(f, (uint16_t)a0, from, to) == 0
+                   ? 0
+                   : (uint64_t)-1;
+    }
+    if (nr == FPROC_SYS_FS_UNLINK) {
+        if (!p || !p->space || !f || a1 == 0 || a2 == 0 ||
+            a2 >= FDISK_PATH_MAX) {
+            return (uint64_t)-1;
+        }
+        char path[FDISK_PATH_MAX];
+        if (proc_copy_in(p, path, a1, (size_t)a2) != 0) {
+            return (uint64_t)-1;
+        }
+        path[a2] = 0;
+        return finte_path_service_unlink(f, (uint16_t)a0, path) == 0
+                   ? 0
+                   : (uint64_t)-1;
+    }
     if (nr == FPROC_SYS_FD_FROM_CAP) {
         if (!p || !p->flow || !f || a0 >= FINTE_MAX_CAPS) {
             return (uint64_t)-1;
@@ -6832,6 +6864,15 @@ static int usermode_run_common(const char *name, int linux, uint32_t uid,
         if (!finte_handle_valid(devmgr) || !p->flow ||
             finte_cap_install(p->flow, devmgr,
                               FINTE_R_CONTROL | FINTE_R_GRANT) < 0) {
+            finte_proc_destroy(p);
+            return FINTE_ERR_NOMEM;
+        }
+        /* Cap 3 is a scoped writable namespace view rooted at the ramfs
+         * mounted at /tmp. Init delegates it only to the filesystem service
+         * selected by the policy `writable` flag; the root namespace (cap 0)
+         * remains read-only. */
+        if (proc_grant_namespace_view(p, "fs-write", "/tmp",
+                                      FINTE_R_READ | FINTE_R_WRITE) != 0) {
             finte_proc_destroy(p);
             return FINTE_ERR_NOMEM;
         }

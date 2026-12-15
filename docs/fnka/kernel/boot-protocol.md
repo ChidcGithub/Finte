@@ -186,16 +186,16 @@ entry. It is available for future allocator integration.
 
 - `src/tests/test_main.c`: `boot protocol` validates a good structure, rejects
   bad magic/version/map entries and checks usable-range lookup.
-- `make test`: 31 host tests pass (including `platform discovery` synthetic
+- `make test`: 32 host tests pass (including `platform discovery` synthetic
   FDT/ACPI parsing and DTB > ACPI > defaults selection).
-- `make qemu-test`: x86 BIOS, E820 map, ramdisk module, 422 core checks plus
+- `make qemu-test`: x86 BIOS, E820 map, ramdisk module, 435 core checks plus
   4-CPU `hwtest` rerun of the 9-section suite.
-- `make qemu-uefi-test`: x86 UEFI, memory map, modules, `fw=0`, 422 checks.
+- `make qemu-uefi-test`: x86 UEFI, memory map, modules, `fw=0`, 435 checks.
 - `make qemu-uefi-disk-test`: AHCI after `ExitBootServices`.
 - `make arm64-test`: direct ELF boot without a boot structure; DTB platform
   discovery, embedded arm64 initrd, MMU/timer/SMP probes, 4-CPU
   Parallel/Serial Flow and shared-Fuel checks, EL0 `init.elf`, the `procs`
-  demo and 422 core checks.
+  demo and 435 core checks.
 - `make arm64-gicv3-test` / `make arm64-smmu-test`: QEMU direct-boot DTB
   discovery for GICv3 and SMMUv3 probe.
 - `make arm64-uefi-test` / `make arm64-uefi-smmu-test`: UEFI boot protocol v1
@@ -204,6 +204,6 @@ entry. It is available for future allocator integration.
   PCIe ECAM/MMIO discovery, IORT root-complex ID mapping and SMMUv3 event
   GSIV, wired event IRQ delivery and PCIe `edu` DMA enforcement/restart.
 - arm64 AAVMF ISO/IMG: protocol v1, memory map, ACPI pointer, PMM counts,
-  MMU/GIC/timer/SMP, 4-CPU Flow execution, EL0 user/procs and 422 checks.
+  MMU/GIC/timer/SMP, 4-CPU Flow execution, EL0 user/procs and 435 checks.
 - x86_64 BIOS/UEFI ISO and arm64 ISO/IMG boot checks pass locally; arm64 also
   boots the virtio disk-test image in legacy, modern and UEFI modes.

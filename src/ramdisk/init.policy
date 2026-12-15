@@ -4,4 +4,4 @@
 # mode supervise keeps the services running and restarts failed ones.
 mode selftest
 service echo echo_svc.elf 2
-service fs fs_svc.elf 1
+service fs fs_svc.elf 1 writable

@@ -168,8 +168,9 @@ int finte_path_ns_changes(fflow_t *f, uint16_t ns_cap, uint32_t need)
     return n && n->type == FINTE_NODE_NAMESPACE;
 }
 
-static int path_service_check(fflow_t *f, uint16_t ns_cap, const char *full,
-                              uint32_t need)
+static int path_service_check_root(fflow_t *f, uint16_t ns_cap,
+                                   const char *full, uint32_t need,
+                                   const char **root_out)
 {
     if (!f || !full || !finte_path_is_canonical(full)) {
         return FINTE_ERR_INVAL;
@@ -188,7 +189,16 @@ static int path_service_check(fflow_t *f, uint16_t ns_cap, const char *full,
         !root || !path_within_root(full, root)) {
         return FINTE_ERR_PERM;
     }
+    if (root_out) {
+        *root_out = root;
+    }
     return 0;
+}
+
+static int path_service_check(fflow_t *f, uint16_t ns_cap, const char *full,
+                              uint32_t need)
+{
+    return path_service_check_root(f, ns_cap, full, need, NULL);
 }
 
 int finte_path_service_open(fflow_t *f, uint16_t ns_cap, const char *full,
@@ -269,4 +279,41 @@ int finte_path_service_stat(fflow_t *f, uint16_t ns_cap, const char *full,
         return rc;
     }
     return finte_path_stat_resolved(full, out) == 0 ? 0 : FINTE_ERR_NOENT;
+}
+
+int finte_path_service_rename(fflow_t *f, uint16_t ns_cap,
+                              const char *from_full, const char *to_full)
+{
+    const char *root = NULL;
+    uint32_t need = FINTE_R_READ | FINTE_R_WRITE;
+    int rc = path_service_check_root(f, ns_cap, from_full, need, &root);
+    if (rc < 0) {
+        return rc;
+    }
+    if (finte_strcmp(from_full, root) == 0) {
+        return FINTE_ERR_PERM;
+    }
+    const char *to_root = NULL;
+    rc = path_service_check_root(f, ns_cap, to_full, need, &to_root);
+    if (rc < 0) {
+        return rc;
+    }
+    if (finte_strcmp(to_full, to_root) == 0) {
+        return FINTE_ERR_PERM;
+    }
+    return finte_disk_rename(from_full, to_full);
+}
+
+int finte_path_service_unlink(fflow_t *f, uint16_t ns_cap, const char *full)
+{
+    const char *root = NULL;
+    int rc = path_service_check_root(f, ns_cap, full,
+                                     FINTE_R_READ | FINTE_R_WRITE, &root);
+    if (rc < 0) {
+        return rc;
+    }
+    if (finte_strcmp(full, root) == 0) {
+        return FINTE_ERR_PERM;
+    }
+    return finte_disk_unlink(full);
 }

@@ -299,7 +299,7 @@ Do not claim cross-architecture parity until the corresponding tests exist.
   ticks, SMP flow distribution, `init.elf` at EL0, the full `procs` demo and
   shared process ABI suite, compatibility policy marker
   `arm64 compat: persona=supported linux-elf=unsupported a.out32=unsupported
-  guard=OK`, 4-CPU Serial/Parallel/shared-Fuel Flow checks, 422 core checks
+  guard=OK`, 4-CPU Serial/Parallel/shared-Fuel Flow checks, 435 core checks
   (9 sections), and disk mounts, PASS.
 - `make arm64-gicv3-test`: QEMU `virt,gic-version=3`, DTB discovery
   `gic=v3 ... gicr=0x80a0000 ... smmu=absent`, GICv3 timer ticks, SMP, full

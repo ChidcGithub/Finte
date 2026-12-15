@@ -107,13 +107,20 @@ map arbitrary physical memory or program arbitrary device registers.
 - **Namespace-bound path views.** Namespace capabilities own a root view;
   paths normalize below that root, reject `..`, and require read/write rights.
   Startup roles grant read-only namespace to ordinary native apps, write to the
-  shell, and explicit control to admin/test launchers.
+  shell, and explicit control to admin/test launchers. Init gets a read-only
+  root namespace plus a scoped `/tmp` writable namespace for explicit
+  delegation to a policy-marked `writable` filesystem service; root/subtree
+  write/rename/unlink requires `READ|WRITE` on the matching namespace view,
+  and the root itself cannot be mutated.
 - **Resource-bound file operations.** Open file handles follow renames and are
   invalidated on unlink instead of retargeting a new pathname.
 - **Watchdog.** Three abnormal events lead to panic and power-off.
 - **No ambient path namespace in the core.** Paths are resolved by a helper
   layer through a resource-bound namespace capability, not by the core object
-  table.
+  table. The compatibility adapter `pathsvc.c` and the ring-3 `fs_svc` both
+  check canonical paths and namespace roots; `fs_svc` write/rename/unlink RPCs
+  only succeed inside its delegated scoped writable view (`/tmp` bounded ramfs
+  in the bootstrap policy).
 - **Endpoint-scoped IPC and fail-closed discovery.** Paired
   `FINTE_NODE_ENDPOINT` capabilities carry independent `SEND`/`RECV`/`CONTROL`
   authority and are released with node refs: explicit close marks the peer

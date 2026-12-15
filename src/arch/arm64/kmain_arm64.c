@@ -520,6 +520,7 @@ void kmain_arm64(uint64_t boot_arg, uint64_t magic)
     hal_console_write(buf, (size_t)n);
 
     arm64_disk_check();
+    (void)finte_disk_mount("ramfs", "/tmp", "ramfs");
 
     extern int gic_version(void);
     fcpu_t *cpu0 = hal_cpu_slot(0);

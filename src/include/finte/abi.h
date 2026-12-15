@@ -105,6 +105,8 @@
 #define FINTE_SYS_FS_OPEN               251
 #define FINTE_SYS_FS_STAT               252
 #define FINTE_SYS_FD_FROM_CAP           253
+#define FINTE_SYS_FS_RENAME             254
+#define FINTE_SYS_FS_UNLINK             255
 #define FINTE_SYS_DEV_COUNT             260
 #define FINTE_SYS_DEV_INFO              261
 #define FINTE_SYS_DEV_CLAIM             262

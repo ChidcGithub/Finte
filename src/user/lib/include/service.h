@@ -74,6 +74,8 @@ typedef struct fs_stat {
 int fs_ns_root(int ns_cap, char *buf, size_t len);
 int fs_open_cap(int ns_cap, const char *path, unsigned flags);
 int fs_stat_cap(int ns_cap, const char *path, fs_stat_t *out);
+int fs_rename_cap(int ns_cap, const char *from, const char *to);
+int fs_unlink_cap(int ns_cap, const char *path);
 int fd_from_cap(int cap);
 
 long ipc_send(int cap, const void *buf, size_t len);

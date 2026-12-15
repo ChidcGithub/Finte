@@ -58,8 +58,8 @@ Before merging a change:
   `finte.exe` (Windows host), and signed media when `SB_KEY`/`SB_CERT` secrets
   are configured.
 - Ensure CI covers all five test layers required by the architecture plan:
-  - **Unit:** `make test` (31 host tests, including PMM churn/fragmentation
-    and platform parser tests) and `./build/finte selfcheck` (422 core checks
+  - **Unit:** `make test` (32 host tests, including PMM churn/fragmentation
+    and platform parser tests) and `./build/finte selfcheck` (435 core checks
     in 9 sections on the host).
   - **Kernel/ABI:** `make abi-test`, `make usersh-test`, `make init-test`,
     `make sdk-test` (ABI negotiation/packaged SDK), and the arm64 kernel boot,

@@ -220,8 +220,10 @@ cannot allocate or free inside it.
 
 - **No ambient authority.** New Flows have empty capability tables; launcher
   roles install explicit bundles (apps: read-only namespace + RW console;
-  shell: writable namespace + console; init: read-only namespace + write-only
-  console + device-manager cap; Linux: its own explicit policy).
+  shell: writable namespace + console; init: read-only root namespace +
+  write-only console + device-manager cap + a scoped `/tmp` writable namespace
+  view used only for explicit filesystem-service delegation; Linux: its own
+  explicit policy).
 - **Indices are authority, handles are not.** Kernel objects have
   generation-checked `fhandle_t` identifiers, but user operations always take
   16-bit indices in the caller’s Flow capability table. Indices are local to
@@ -372,13 +374,16 @@ Native ring-3 additions for the user-space init/service manager:
   service register/update/unregister/lookup/denial/owner-exit counters to
   user space (`service_audit()`);
 - filesystem service primitives `250` (`FS_NS_ROOT`), `251` (`FS_OPEN`),
-  `252` (`FS_STAT`) and `253` (`FD_FROM_CAP`): a ring-3 filesystem service
-  holds a namespace capability, normalizes paths itself, and obtains
-  object-bound file capabilities for clients; `FS_OPEN` verifies the
-  canonical path remains inside the namespace root and checks capability
-  rights before returning a file cap. Initrd entries and mounted disk files
-  both use `FINTE_NODE_FILE` capability objects; file caps keep rename/unlink
-  identity rules;
+  `252` (`FS_STAT`), `253` (`FD_FROM_CAP`), `254` (`FS_RENAME`) and `255`
+  (`FS_UNLINK`): a ring-3 filesystem service holds a read-only root namespace
+  and, when delegated by policy, a scoped writable namespace; it normalizes
+  paths itself and obtains object-bound file capabilities or performs
+  mutations for clients. `FS_OPEN` verifies the canonical path remains inside
+  the namespace root and checks capability rights before returning a file cap;
+  `FS_RENAME`/`FS_UNLINK` require `READ|WRITE`, canonical paths within the
+  writable view, and cannot target the namespace root. Initrd entries, mounted
+  disk files and the bounded in-memory `/tmp` ramfs use `FINTE_NODE_FILE`
+  capability objects; file caps keep rename/unlink identity rules;
 - device manager/resource syscalls `260`-`270` (`DEV_COUNT`, `DEV_INFO`,
   `DEV_CLAIM`, `DEV_MMIO_MAP`, `DEV_DMA_ALLOC`, `DEV_QUEUE_ALLOC`,
   `DEV_IRQ_BIND`, `DEV_IRQ_ACK`, `DEV_FAULT_INFO`, `DEV_RELEASE`,
@@ -389,9 +394,12 @@ Native ring-3 additions for the user-space init/service manager:
   exposes the VT-d fault record for confinement checks;
 - `FPROC_ROLE_INIT` launches `init.elf` with the minimal bootstrap bundle:
   cap 0 read-only root namespace + cap 1 write-only console + cap 2 device
-  manager capability (CONTROL|GRANT, delegated only to driver-host services).
-  `make init-test` boots directly into `init.elf` with no kernel shell and
-  exercises service start/RPC/stat/authorization/file-capability/restart/stop.
+  manager capability (CONTROL|GRANT, delegated only to driver-host services)
+  + cap 3 scoped writable namespace rooted at `/tmp` (delegated only to
+  policy-marked `writable` services such as the filesystem service). `make
+  init-test` boots directly into `init.elf` with no kernel shell and exercises
+  service start/RPC/stat/authorization/file-capability/write/rename/unlink/
+  restart/stop.
 
 - Default quantum: `FINTE_FUEL_QUANTUM` (24), stored on each Thread.
 - `fuel_max` is the shared refill amount at the start of an epoch, stored on

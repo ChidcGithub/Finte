@@ -2,6 +2,15 @@
 
 - **Status:** Accepted architecture direction; implementation partial (v0.0.2, T4.1/T4.2)
 - **Date:** 2026-12-16
+- **Implementation note:** writable filesystem-service delegation is implemented:
+  the kernel bootstrap grants init a scoped writable namespace rooted at
+  `/tmp` (backed by the bounded `ramfs` backend), init preserves it only for a
+  policy `writable` service, and `fs_svc.elf` serves `O:W`, bounded write
+  (`D:`), rename (`R:` via `FS_RENAME` 254) and unlink (`U:` via `FS_UNLINK`
+  255) requests while the root namespace remains read-only. Host, kernel
+  self-check and init QEMU tests cover write/rename/unlink/escape denial and
+  restart re-delegation. Moving legacy native/Linux callers fully onto the
+  service and arbitrary policy-driven mount view composition remain follow-up.
 - **Related:** [Capability contract](../fnka/concepts/capability.md), [Kernel boundary](../fnka/kernel/kernel-boundary.md), [Services](../services.md), [Architecture assessment](../architecture/assessment-and-plan.md)
 
 ## Context
@@ -30,13 +39,15 @@ enforce and let path mutations (rename/replace/unlink) retarget open handles.
    path does not retarget an existing capability. Reads/writes/stats go through
    the bound object.
 4. **The filesystem service is an ordinary user-space service.** `fs_svc.elf`
-   receives a narrowed namespace capability plus paired endpoint channel
-   capabilities (no console, namespace `GRANT`/`CONTROL`, or ambient rights).
-   It normalizes/validates paths in ring 3 and serves capability/stat/read RPCs
-   (`FS_NS_ROOT`, `FS_OPEN`, `FS_STAT`, `FD_FROM_CAP` supporting syscalls).
-   Init's supervisor launches it from policy with a narrowed bundle and
-   supervises kill/reap/restart; a stale service name fails closed while
-   already-open file capabilities remain usable.
+   receives a narrowed read-only root namespace capability, a policy-delegated
+   scoped writable namespace capability where configured, and paired endpoint
+   channel capabilities (no console, namespace `GRANT`/`CONTROL`, or ambient
+   rights). It normalizes/validates paths in ring 3 and serves
+   capability/stat/read RPCs plus write/rename/unlink mutations
+   (`FS_NS_ROOT`, `FS_OPEN`, `FS_STAT`, `FD_FROM_CAP`, `FS_RENAME`,
+   `FS_UNLINK`). Init's supervisor launches it from policy with a narrowed
+   bundle and supervises kill/reap/restart; a stale service name fails closed
+   while already-open file capabilities remain usable.
 5. **Testable failure and recovery semantics.** Namespace alias isolation,
    escape/write denial, capability rename/replace/unlink identity, service
    restart and old-fd survival are part of the contract tests
@@ -47,8 +58,8 @@ enforce and let path mutations (rename/replace/unlink) retarget open handles.
 - Namespace and file authority can be delegated as explicit capabilities and
   clients cannot escape their view through paths.
 - The kernel-resident `pathsvc.c` adapter remains a documented compatibility
-  boundary; writable filesystem service RPCs (write/rename/unlink) and moving
-  legacy native/Linux callers fully onto the service are follow-up work.
+  boundary; moving legacy native/Linux callers fully onto the service and
+  general policy-driven mount namespace composition are follow-up work.
 - Directory/path operations still have limits (no general mount namespace
   composition, deleted-file data retention differs from a full inode model).
 - Ambient console/namespace defaults for kernel-created demo processes remain a

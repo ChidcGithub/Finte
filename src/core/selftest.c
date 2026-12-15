@@ -218,6 +218,55 @@ static void st_objects(void)
                                    sizeof(norm)) != 0);
     }
 
+    /* Writable namespace views and mutation primitives on the bounded
+     * in-memory ramfs used by the user-space filesystem service. */
+    ST(finte_disk_mount("ramfs", "/st-ramfs", "ramfs") == 0);
+    fflow_t *wf = finte_flow_lookup(
+        finte_flow_create("st-fs-svc", NULL, 1024, FINTE_PERSONA_NATIVE));
+    ST(wf != NULL);
+    if (wf) {
+        fhandle_t rw_ns = finte_namespace_create_at("st-fs-rw", "/st-ramfs");
+        fhandle_t ro_ns = finte_namespace_create_at("st-fs-ro", "/st-ramfs");
+        int rwc = finte_cap_install(wf, rw_ns,
+                                    FINTE_R_READ | FINTE_R_WRITE);
+        int roc = finte_cap_install(wf, ro_ns, FINTE_R_READ);
+        ST(rwc >= 0 && roc >= 0);
+        int deny_slot = -1;
+        ST(finte_path_service_open(wf, (uint16_t)roc, "/st-ramfs/deny",
+                                   FINTE_OPEN_WRITE | FINTE_OPEN_CREATE |
+                                       FINTE_OPEN_TRUNC,
+                                   &deny_slot) < 0);
+        int wslot = -1;
+        ST(finte_path_service_open(wf, (uint16_t)rwc, "/st-ramfs/item",
+                                   FINTE_OPEN_WRITE | FINTE_OPEN_CREATE |
+                                       FINTE_OPEN_TRUNC,
+                                   &wslot) == 0);
+        fcap_t wc;
+        ST(wslot >= 0 &&
+           finte_cap_check(wf, (uint16_t)wslot, 0, &wc) == 0);
+        if (wslot >= 0) {
+            ST(finte_file_handle_write(wc.handle, "ok", 2) == 2);
+        }
+        fdfs_stat_t bst;
+        ST(finte_path_service_stat(wf, (uint16_t)rwc, "/st-ramfs/item",
+                                   &bst) == 0 &&
+           bst.size == 2);
+        ST(finte_path_service_rename(wf, (uint16_t)rwc, "/st-ramfs/item",
+                                     "/st-ramfs/moved") == 0);
+        ST(finte_path_service_stat(wf, (uint16_t)rwc, "/st-ramfs/moved",
+                                   &bst) == 0);
+        ST(finte_path_service_unlink(wf, (uint16_t)rwc,
+                                     "/st-ramfs/moved") == 0);
+        ST(finte_path_service_stat(wf, (uint16_t)rwc, "/st-ramfs/moved",
+                                   &bst) != 0);
+        if (wslot >= 0) {
+            (void)finte_cap_drop_index(wf, (uint16_t)wslot);
+        }
+        (void)finte_cap_drop_index(wf, (uint16_t)rwc);
+        (void)finte_cap_drop_index(wf, (uint16_t)roc);
+    }
+    ST(finte_disk_umount("/st-ramfs") == 0);
+
     ffile_t *vf_file = NULL;
     for (uint32_t i = 0; i < FINTE_MAX_FILES; i++) {
         if (!finte_core.files[i].in_use) {

@@ -532,13 +532,15 @@ Finte does not use GRUB. One hybrid raw image contains two independent boot path
   gives each a per-CPU run queue, GS base, IDT/GDT and LAPIC timer, and parks
   idle CPUs in HLT until an IPI arrives.
 - startup POST: boot protocol, boot info, long mode, GDT/CS, IDT, 64 MiB mapping,
-  TSC, heap, then the shared core suite (**9 POST checks, 422 core checks**).
+  TSC, heap, then the shared core suite (**9 POST checks, 435 core checks**).
   If the initrd carries a `boot-init` marker, the kernel then launches the
   native user-space init/service supervisor as an ordinary ring-3 process with
   minimal bootstrap caps and powers off on success (no kernel shell); otherwise
   the shell remains the recovery/debug CLI. Init's filesystem service holds a
-  read-only namespace capability, performs path normalization in ring 3 and
-  returns object-bound file capabilities to clients over IPC.
+  read-only root namespace capability plus a policy-delegated scoped writable
+  namespace (`/tmp` ramfs view), performs path normalization in ring 3, and
+  returns object-bound file capabilities or performs write/rename/unlink
+  mutations for clients over IPC.
 - Console selection:
   - BIOS: 80x25 VGA text + COM1.
   - UEFI: GOP linear framebuffer + COM1. Console output never calls firmware.
@@ -614,8 +616,9 @@ The disk manager is a thin layer over block devices and filesystems:
 - **Mounts**: `mount hd1p2 /mnt` stores a filesystem instance and a target
   prefix. Absolute shell paths are resolved by longest-prefix match; relative
   names stay on the current disk directory or the ramdisk.
-- **Filesystems**: NTFS, ext4 and lfc1 implement `fdfs_ops_t` in
-  `src/core/fs_internal.h`. NTFS is writable for files and directories:
+- **Filesystems**: NTFS, ext4, lfc1, FAT32 and the bounded in-memory `ramfs`
+  backend (kernel-boot `/tmp` delegation view) implement `fdfs_ops_t` in
+  `src/core/fs_internal.h` / `src/core/ramfs.c`. NTFS is writable for files and directories:
   files can use multiple non-resident runs allocated through `$Bitmap`, new
   directories get a resident `$INDEX_ROOT`, and a full root grows into one
   `$INDEX_ALLOCATION` block. Directory rename and empty-directory unlink are
@@ -752,15 +755,17 @@ includes validated console I/O, `open/read/write/close/lseek`, `mmap`/`munmap`,
 `kill` with signal-capability/relationship checks, IPC/channel code, socket
 calls, capability drop/mask syscalls (34/35), namespace view resolution
 (isolated compatibility adapter `pathsvc.c`), filesystem service primitives
-(`FS_NS_ROOT` 250, `FS_OPEN` 251, `FS_STAT` 252, `FD_FROM_CAP` 253), shared
+(`FS_NS_ROOT` 250, `FS_OPEN` 251, `FS_STAT` 252, `FD_FROM_CAP` 253,
+`FS_RENAME` 254, `FS_UNLINK` 255 with a scoped writable namespace view), shared
 memory/arena mapping, time/sleep/yield, namespace-scoped fail-closed service
 registration/lookup with audit counters, and the init/service primitives
 (`CHAN_CREATE` 214, paired endpoints `CHAN_ENDPOINT_CREATE` 218, tagged
 messages 215/216/212/213, `CHAN_INFO` 217, `CHAN_CLOSE` 219, client-rights-
 narrowed service registration via syscall 15). `exec` replaces the user image
 with W^X validation; startup roles grant role-specific namespace and console
-capabilities, including `FPROC_ROLE_INIT` (read-only namespace + write-only
-console). The native user-space supervisor `src/user/init.c` reads
+capabilities, including `FPROC_ROLE_INIT` (read-only root namespace +
+write-only console + devmgr cap + scoped `/tmp` writable namespace for explicit
+filesystem-service delegation). The native user-space supervisor `src/user/init.c` reads
 `/init.policy`, starts services with narrowed capability bundles and paired
 server endpoint caps, owns client endpoint registration in its namespace
 scope, and supports tagged RPC, peer-death fail-closed lookup,
@@ -807,7 +812,7 @@ firmware-call window. Platform-specific boot data and UEFI hooks live in
   per-process TTBR0 roots, packed context switch, EL0 exception vectors and
   `svc #0` syscalls, GICv2 timer/IPI, and a polled legacy/modern virtio-mmio
   block driver.
-- `make arm64-test` boots the arm64 ELF, runs the same **422** core checks plus
+- `make arm64-test` boots the arm64 ELF, runs the same **435** core checks plus
   a 4-CPU SMP Flow test (`arm64 smp flow: serial=OK parallel=OK fuel=OK
   status=OK max=4 cpus=f`), runs the native user-space init/service supervisor
   (`arm64 user: init.elf PASS`, including service RPC/auth/kill/restart/stop

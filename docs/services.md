@@ -75,9 +75,11 @@ isolated compatibility adapter `src/core/pathsvc.c` (not spread across
 `src/core/process.c`), while general client path resolution/file capability
 requests go through the ring-3 filesystem service described above. Open file
 capabilities (new `FINTE_NODE_FILE` capabilities from `FS_OPEN`) are passable
-over IPC; legacy open-file descriptions remain process-local. Fully moving the
-legacy native/Linux callers onto the user-space filesystem service is a
-follow-up; the core stays path-free.
+over IPC; legacy open-file descriptions remain process-local. The filesystem
+service now also supports explicitly delegated writable namespace views
+(write/rename/unlink RPCs); fully moving legacy native/Linux callers onto the
+user-space filesystem service remains a follow-up, and the core stays
+path-free.
 
 ## User-space driver host and device manager
 
@@ -305,61 +307,92 @@ acceptance boundary; moving the remaining legacy callers onto the service is a
 follow-up.
 
 The isolated user-space filesystem service is `src/user/fs_svc.c` (`fs.elf` in
-the supervisor policy). It holds a namespace capability (cap 0 from the
-supervisor bundle), reads that namespace root with `FS_NS_ROOT` (syscall 250),
-and performs its own path normalization and escape rejection in ring 3 before
+the supervisor policy). It holds the read-only root namespace capability
+(cap 0 from the supervisor bundle) and, when the policy marks the service
+`writable`, a second scoped writable namespace capability (cap 3, rooted at
+`/tmp`). It reads each namespace root with `FS_NS_ROOT` (syscall 250) and
+performs its own path normalization and escape rejection in ring 3 before
 calling the low-level FS service primitives:
 
 | Syscall | Arguments | Result |
 | ---: | --- | --- |
-| 250 `FS_NS_ROOT` | `ns_cap`, `buf*`, `len` | copies the namespace view root |
+| 250 `FS_NS_ROOT` | `ns_cap`, `buf*`, `len` | copies the namespace view root (returns length) |
 | 251 `FS_OPEN` | `ns_cap`, `path*`, `len`, `flags` | returns a Flow file-capability slot |
 | 252 `FS_STAT` | `ns_cap`, `path*`, `len`, `out*` | fills `fdfs_stat_t` |
 | 253 `FD_FROM_CAP` | `file_cap` | binds a file capability to a process fd |
+| 254 `FS_RENAME` | `ns_cap`, `from*`, `from_len`, `to*`, `to_len` | renames within the namespace view |
+| 255 `FS_UNLINK` | `ns_cap`, `path*`, `len` | unlinks within the namespace view |
 
 `FS_OPEN` takes the service-normalized absolute path, verifies it is canonical
 and remains inside the supplied namespace capability's root view, checks the
 capability rights (read requires `READ`; write/create/truncate require
 `READ|WRITE`), and returns an object-bound `FINTE_NODE_FILE` capability. It
-unifies initrd/ramfs entries (immutable read-only backend) and mounted disk
-files (read/write backend), so a client receives the same capability object
-regardless of backing filesystem. The service exports the capability to the
-client over its reply channel (`cap_send`/`cap_recv`); the client binds it to a
-descriptor with `FD_FROM_CAP` and uses normal `read`/`write`/`lseek`/`mmap`
+unifies initrd entries (immutable read-only backend), mounted disk files and
+the kernel's bounded in-memory `ramfs` backend (used for `/tmp`), so a client
+receives the same capability object regardless of backing filesystem.
+`FS_RENAME` and `FS_UNLINK` require `READ|WRITE` on the supplied namespace
+capability and canonical paths inside its root view; they refuse to remove or
+rename the namespace root itself. The service exports file capabilities to the
+client over its reply channel (`cap_send`/`cap_recv`); the client binds them to
+a descriptor with `FD_FROM_CAP` and uses normal `read`/`write`/`lseek`/`mmap`
 paths. File capabilities retain the rename/unlink behavior from the file
 layer: open objects follow renames, a replacement at the old name does not
 retarget them, and unlink invalidates stale paths rather than retargeting.
 
+The kernel bootstrap bundle for `FPROC_ROLE_INIT` installs cap 3 as a scoped
+writable namespace view rooted at `/tmp`; init's root namespace cap 0 stays
+read-only. Init preserves cap 3 only for services whose policy entry has the
+`writable` flag (the shipped `fs` service), and masks the other services to
+read-only namespace rights. The `/tmp` view is backed by the `ramfs` filesystem
+backend mounted by the kernel boot path, so writable-service tests work on
+every boot without requiring a writable block device. The legacy root path
+remains read-only and mutations outside the scoped `/tmp` view fail closed.
+
 The `fs` service RPC contract over its request/reply channels is:
 
-- `O:R:<path>` / `O:W:<path>`: normalize `<path>` against the service namespace
-  and open a file capability (read-only or write/create). Success sends the
-  file capability as an attached message; failure sends `ERR` data.
-- `S:<path>`: namespace-normalized stat; replies with a 32-byte `fs_stat_t` or
-  `ERR`.
-- `<path>` (legacy read helper): reads file contents via the capability path
-  and replies with bytes (bounded by the 32-byte message payload).
-- `W:<path>`: attempts a write/create and replies `DENIED` when the namespace
-  lacks write rights.
+- `O:R:<path>` / `O:W:<path>`: normalize `<path>` against the service root and
+  open a file capability (read-only or write/create). `O:W` uses the writable
+  namespace capability and therefore succeeds only for paths inside the
+  delegated writable view; success sends the file capability as an attached
+  message, failure sends `ERR` data.
+- `S:<path>`: namespace-normalized stat through the read-only root; replies
+  with a 32-byte `fs_stat_t` or `ERR`.
+- `D:<path>|<data>`: write a small bounded payload to a file inside the
+  writable namespace view (create/truncate + write) and reply `OK`/`ERR`.
+- `R:<from>|<to>`: rename a path inside the writable namespace view; replies
+  `OK`/`ERR`.
+- `U:<path>`: unlink a path inside the writable namespace view; replies
+  `OK`/`ERR`.
+- `<path>` (legacy read helper): reads file contents via the read-only
+  capability path and replies with bytes (bounded by the 32-byte message
+  payload).
+- `W:<path>`: probe write/create through the writable namespace view; replies
+  `OK` when allowed and `DENIED` for paths outside the delegated view or when
+  the service has no writable namespace capability.
 
 Namespace/service security tests cover: client path escape (`../hello.txt`)
-denied by service normalization; write-open denied because the service holds
-a read-only namespace capability; read-only file capability rejects write;
-a forked capability-free auth probe cannot open paths; and a client's
-filesystem service lookup is scoped by namespace. Failure recovery is tested
-by killing the `fs` service while a client holds an open file capability/fd:
-the old descriptor continues to read the same object (capabilities are
-object-bound, not tied to the service process), the stale service names
-disappear, and after init restarts `fs` a fresh RPC opens a new capability and
-reads the same file. The service never runs in kernel mode and its failure
-does not corrupt kernel state or leak file references.
+denied by service normalization; write-open to read-only root paths and
+escapes denied; read-only file capability rejects write; a forked
+capability-free auth probe cannot open paths; and a client's filesystem
+service lookup is scoped by namespace. `make init-test` also exercises the
+writable path through `fs`: `fs write RPC OK`, `fs rename RPC OK`,
+`fs unlink RPC OK` and `fs write-escape-denial=OK`, followed by the existing
+write/escape denials. Failure recovery is tested by killing the `fs` service
+while a client holds an open file capability/fd: the old descriptor continues
+to read the same object (capabilities are object-bound, not tied to the
+service process), the stale service names disappear, and after init restarts
+`fs` a fresh RPC opens a new capability and reads the same file, including a
+fresh write/unlink after restart. The service never runs in kernel mode and
+its failure does not corrupt kernel state or leak file references.
 
 Rename/replace behavior is covered on both architectures by the shared core
-self-check (namespace view resolution plus file-capability rename/replace/
-unlink transitions) and the host suite; the init QEMU test exercises the
-service path on initrd files. A fully writable filesystem-service deployment
-(service granted a writable namespace plus rename/create/unlink RPC) remains a
-follow-up on top of the same `FS_OPEN`/`FS_STAT` primitives.
+self-check (namespace view resolution, writable path-service mutations and
+file-capability rename/replace/unlink transitions), the host `filesystem
+service primitives` test (including read-only denial and escaped rename), and
+the init QEMU tests. The legacy compatibility callers remain on `pathsvc.c`,
+and general policy-driven mount namespace composition (choosing arbitrary
+writable view roots rather than the kernel-bootstrap `/tmp` delegation) remains
+a follow-up.
 
 ## User-space init / service supervisor
 
@@ -369,7 +402,13 @@ capability-bounded process whose bootstrap bundle is deliberately minimal:
 
 - cap 0: read-only root namespace (policy and program loading/read-only data);
 - cap 1: write-only console (logging only; no console read, no namespace
-  write/control, no `GRANT`/`CONTROL` authority).
+  write/control, no `GRANT`/`CONTROL` authority);
+- cap 2: device-manager capability (CONTROL|GRANT) delegated only to
+  user-space driver hosts;
+- cap 3: scoped writable namespace rooted at `/tmp` for explicit delegation to
+  the policy-marked writable filesystem service (the root namespace cap 0
+  remains read-only; init verifies both root write denial and the `/tmp` scope
+  during bootstrap).
 
 Init reads a policy file (default `/init.policy`, or `argv[1]`) using a small
 line format:
@@ -378,18 +417,20 @@ line format:
 mode selftest            # run verifying start/RPC/auth/kill/restart/stop, then exit
 # mode supervise         # run forever, restarting failed services up to limit
 service echo echo_svc.elf 2
-service fs fs_svc.elf 1
+service fs fs_svc.elf 1 writable
 ```
 
-Each `service <name> <program> <restart-limit>` entry creates two paired
-endpoint channels: a request pair and a reply pair. Init registers `<name>`
-with client `SEND` rights and `<name>.reply` with client `RECV` rights in its
-own namespace/service scope using the client-facing endpoints (retaining
-`GRANT` locally). It forks a service child, drops all capabilities from the
-child except the read-only namespace capability (needed for exec/read-only
-filesystem work) and the two server-facing endpoint capabilities (request
-`RECV`, reply `SEND`), masks namespace rights to read-only and endpoint rights
-to `SEND|RECV`, and execs the program. Programs receive the two server
+Each `service <name> <program> <restart-limit> [writable]` entry creates two
+paired endpoint channels: a request pair and a reply pair. Init registers
+`<name>` with client `SEND` rights and `<name>.reply` with client `RECV`
+rights in its own namespace/service scope using the client-facing endpoints
+(retaining `GRANT` locally). It forks a service child, drops all capabilities
+from the child except the read-only namespace capability (needed for exec and
+read-only filesystem work), the two server-facing endpoint capabilities
+(request `RECV`, reply `SEND`), and the scoped writable namespace capability
+only for a `writable` service, masks namespace rights to read-only (or
+`READ|WRITE` for the writable view; the root cap stays read-only) and endpoint
+rights to `SEND|RECV`, and execs the program. Programs receive the two server
 endpoint cap indices as `argv[1]`/`argv[2]`. Service processes therefore have
 no console capability, no client-facing endpoint copies, no `GRANT`/`CONTROL`
 authority and only the authority their role needs:
@@ -397,10 +438,13 @@ authority and only the authority their role needs:
 - `echo_svc.elf` drops the namespace capability after exec, keeps only its
   narrowed endpoint capabilities, echoes request tags, and answers `ping`/echo
   requests; its sandbox checks confirm `open` and console writes fail.
-- `fs_svc.elf` keeps the read-only namespace capability and serves tagged
-  file-stat/read/stat/file-capability requests over its endpoints (tagged cap
-  replies via `cap_send_tag`); write/create requests are denied by the
-  read-only namespace rights.
+- `fs_svc.elf` keeps the read-only root namespace and, with the `writable`
+  policy flag, cap 3; it serves tagged file-stat/read/stat/file-capability
+  requests, bounded writes, rename/unlink and write probes over its endpoints
+  (tagged cap replies via `cap_send_tag`). Read paths use root namespace read
+  rights; write/rename/unlink paths use the scoped writable view and fail
+  closed for paths outside it. A service started without `writable` has no
+  cap 3 and rejects all mutation RPCs.
 
 Lifecycle behavior:
 
@@ -426,8 +470,8 @@ Lifecycle behavior:
   capability and confirms path open, service lookup, channel creation,
   endpoint-pair creation and console write all fail; init also confirms a
   looked-up client endpoint lacks `GRANT` (capability transfer denied), and
-  that echo cannot read files or write console while fs cannot create/write
-  files.
+  that echo cannot read files or write console while fs cannot mutate the
+  read-only root or escape its delegated writable view.
 - **Logging and diagnostics:** init logs lifecycle transitions, policy mode
   and denial/selftest results on the console capability; it does not need
   console input.
@@ -436,18 +480,21 @@ The default x86 image keeps the kernel shell as the recovery/debug CLI. The
 dedicated `make init-test` image contains a `boot-init` initrd marker; the
 kernel then launches `init.elf` as the normal startup path (no kernel shell),
 and powers off after init reports success. Failure falls back to the recovery
-shell. Arm64 direct boot runs `init.elf` with the same init role and policy,
-including the FS service file-capability/stat/denial/failure-recovery and
-endpoint close/peer-death/tag selftests.
+shell. Arm64 direct/UEFI boots run `init.elf` with the same init role and
+policy, including the FS service file-capability/stat/write/rename/unlink
+RPC/denial/failure-recovery and endpoint close/peer-death/tag selftests; the
+`init.elf` exec-ABI probe runs without the writable namespace cap and skips
+the writable-RPC expectations while still passing its read-only selftest.
 
 `service_register_rights()`, `channel_create()`, `channel_create_pair()`,
 `channel_close()`, `chan_info()`, `ipc_send_tag()`/`ipc_recv_tag()` and
 `cap_send_tag()`/`cap_recv_tag()` are available through
-`src/user/lib/include/service.h`. `make init-test` boots the dedicated image
-and checks bootstrap read-only enforcement, service RPC, authorization denials,
-endpoint close/peer-death/tag checks, service audit counters, service
-peer-death fail-closed lookup, kill/restart recovery, stop cleanup,
-`[init] PASS` and that no kernel shell banner/prompt appeared.
+`src/user/lib/include/service.h` (`fs_rename_cap`/`fs_unlink_cap` included).
+`make init-test` boots the dedicated image and checks bootstrap read-only
+enforcement, service RPC, authorization denials, writable `fs` write/rename/
+unlink/escape RPCs, endpoint close/peer-death/tag checks, service audit
+counters, service peer-death fail-closed lookup, kill/restart recovery, stop
+cleanup, `[init] PASS` and that no kernel shell banner/prompt appeared.
 
 ## Shell and tooling independence
 

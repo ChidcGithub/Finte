@@ -269,7 +269,7 @@ Rules now enforced:
   wake on peer close, queued-capability release on channel destruction, and
   endpoint-backed service fail-closed lookup plus service audit counters.
 - `src/core/selftest.c`: Channel and paired endpoint lifecycle/peer-death
-  checks in the shared 9-section suite (422 checks on x86_64 and arm64).
+  checks in the shared 9-section suite (435 checks on x86_64 and arm64).
 - `ipc.elf` / `procs`: cross-process message passing and capability transfer.
 - `demo`: producer/transform/sink pipeline.
 - `make init-test` / `make driver-test`: init/supervisor uses paired endpoint
