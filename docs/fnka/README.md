@@ -62,8 +62,10 @@ Flow Group is an optional organization layer:
   4-CPU SMP including 4-CPU Serial/Parallel Flow and shared-Fuel checks, EL0
   user mode, the process ABI suite and virtio block storage.
 - User mode: x86_64 ring 3 and arm64 EL0 share one process core with a fd
-  table, `mmap`, `fork`, `exec`, signal masks/pending sets/default actions and
-  cap transfer.
+  table, `mmap`, `fork`, `exec`, signal masks/pending sets/default actions,
+  cap transfer, a native service supervisor (`init.elf`) and test services;
+  `make init-test` proves shell-less boot into init with narrowed capability
+  bundles and authorization denial.
 - Release media: x86_64 BIOS/UEFI IMG and ISO; arm64 UEFI IMG and ISO.
 
 ## Status matrix
@@ -88,7 +90,8 @@ Flow Group is an optional organization layer:
 | Driver framework | Partial | Hybrid kernel/user drivers | in-kernel block/filesystem/network/input code; x86 VT-d partial DMA isolation only; no user-space driver framework |
 | Native ABI | Partial | Stable Finte ABI and native libc | `libfinte.a` strings/stdio/malloc/file wrappers and `crt0`; dynamic fd table with dup/dup2/fcntl and shared open-file descriptions, demand-paged and file-backed mmap, mincore/MADV_PAGEOUT/raw-block swap, COW fork, waitpid, exec, signal masks/pending sets/defaults, SIGSTOP/SIGCONT job control, process groups via setpgid/getpgrp and group kill/waitpid, SIGALRM and CPU-time timers, cap transfer with GRANT checks, cap drop/mask/revoke, namespace views and role policies, service registry scoped by namespace, and ET_DYN load on both arches |
 | Security model | Partial | Capability revocation, DMA isolation, measured TCB | this directory; console/signal/swap/dynsvc gating and namespace-bound path views implemented; revocation domains, arm64 IOMMU and user-space drivers remain targets |
-| Tests | Partial | Full cross-architecture semantic matrix | 29 host tests; 372 core checks (9 sections); x86 BIOS/UEFI/disk + 1-CPU ABI + 4-CPU `hwtest`; arm64 MMU/timer/4-CPU SMP including Parallel Flow + user/ABI/disk direct + UEFI; negative tests include malformed native ELF, namespace view/escape/write denial, injected shell pipe/fork failures, console-rights denial; broad SMP stress/lockdep still limited |
+| User-space init/services | Partial | Service supervisor, capability bundles, policy, restart/stop, filesystem/driver services | `src/user/init.c` (`FPROC_ROLE_INIT`, `/init.policy`, narrowed req/reply endpoints, auth-probe denial, kill/restart/stop), `echo_svc.elf`, `fs_svc.elf`, `make init-test` shell-less boot; T4.2 FS service, T4.3 driver framework and T4.4 endpoint extras remain open |
+| Tests | Partial | Full cross-architecture semantic matrix | 29 host tests; 372 core checks (9 sections); x86 BIOS/UEFI/disk + 1-CPU ABI + 4-CPU `hwtest` + shell-less `init-test`; arm64 MMU/timer/4-CPU SMP including Parallel Flow and init supervisor + user/ABI/disk direct + UEFI; negative tests include malformed native ELF, namespace view/escape/write denial, injected shell pipe/fork failures, console-rights denial, init auth probe/denials; broad SMP stress/lockdep still limited |
 
 ## P0 decisions
 

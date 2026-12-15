@@ -30,6 +30,7 @@ Finte is a from-scratch x86_64/arm64 system core and a small CLI OS. It has its 
 - **Linux 1.0 i386 a.out binaries**: `linux <file> [args...]` detects OMAGIC/ZMAGIC/QMAGIC `a.out` images and enters 32-bit compatibility mode through `int 0x80` with the Linux 1.0 syscall numbers and stack layout. `uselib` loads fixed-address a.out shared libraries, so unmodified 1994 SLS 1.05 binaries (`echo`, `cal`, `hexdump`) run with their original `ld.so` and `libc.so.4.5.23`. `make aout-test` checks those binaries plus generated QMAGIC probes, including timer preemption in compatibility mode. The same `linux` command still handles x86_64 static/dynamic musl ELF binaries. See [docs/compat.md](docs/compat.md).
 - **Native user library**: `build/libfinte.a` provides freestanding string, formatted-output, malloc/free, file, pipe, process and syscall wrappers plus a `crt0` that calls `main(argc, argv)`. It is linked into the native x86_64 and arm64 ABI programs; `src/user/libc.c` exercises it in the `abi` suite and reports `libc=OK`. The native `wc` and `ucat` apps read files or stdin, using buffered `FILE` streams. See [docs/userlib.md](docs/userlib.md).
 - **User-space shell and pipelines**: `src/user/sh.c` is a native ring-3 shell with pipelines (`|`), `<`/`>` redirection, `fork`/`exec_args`/`waitpid`, `dup2`, console input, `sync` and `exit`. `make usersh-test` boots straight into `sh.elf` with an lfc1 root mounted at `/`, runs `ucat hello.txt | wc > counts.txt`, syncs, and proves the result survives a reboot (`wc: stdin lines=3 words=18 bytes=103`). The test also reads the persisted file back on a second boot.
+- **User-space init/service manager**: `src/user/init.c` reads `/init.policy` from the read-only bootstrap namespace and supervises capability-bundled NATIVE services. The kernel launches it as an ordinary ring-3 process with `FPROC_ROLE_INIT` (read-only namespace + write-only console); services get only narrowed request/reply channel caps plus read-only namespace where needed (`echo_svc.elf`, `fs_svc.elf`), with probe/authorization denial, kill/reap, restart and stop cleanup tests. `make init-test` boots a dedicated image directly into init with no kernel shell and powers off on `[init] PASS`; normal boot keeps the shell as recovery/debug CLI.
 - **Shell** with `cd`/`pwd`, `write`, `mkdir`, `rm`, `touch`, `cp`, `mv`, `head`, `tail`, `wc`, `hexdump`, `tree`, `df`, `sync`, history, arrows, home/end/delete and tab completion, in addition to the diagnostic commands.
 - **Accounts and sessions**: `/etc/passwd` and `/etc/shadow` (SHA-256 passwords), `login`/`logout`/`id`/`whoami`, per-session uid/gid, home-directory selection, and owner/group/other checks on shell file operations. New files and directories inherit the session owner on lfc1/ext4; FAT/NTFS do not store POSIX ownership. `make account-test` boots a two-user lfc1 image and proves that neither user can read, list or write the other's home.
 - **Timer preemption**: PIT at 100 Hz on the x86 BSP, calibrated LAPIC timers on x86 APs, and the AArch64 generic timer through GICv2 PPI 30. Flows run with interrupts enabled; the scheduler and verb dispatcher run with them off. The `preempt` command proves two non-yielding flows make progress.
@@ -81,7 +82,7 @@ make image          # hybrid BIOS + UEFI USB image
 make images         # x86_64 + arm64 ISO and IMG release media
 make iso            # both ISO images only
 make user           # build native user apps + build/libfinte.a (packed into the initrd)
-make test           # 25 extended core self-tests
+make test           # 29 extended core self-tests
 make selfcheck      # startup POST/self-check suite
 make qemu           # BIOS boot, serial console (4 CPUs by default)
 make qemu-uefi      # UEFI/OVMF boot, serial console
@@ -103,6 +104,7 @@ make capacity-test  # 2000 files, 12 MiB file, 82 KiB dir, fragmentation
 make linux-test     # musl hello/execve/pthread + getaddrinfo/UDP in QEMU
 make linux-fixtures # rebuild those fixtures with musl-gcc (optional)
 make usersh-test    # boot native sh.elf, pipe ucat|wc > counts.txt, verify reboot
+make init-test      # boot directly into native init/services (no kernel shell)
 make aout-test      # original 1994 SLS 1.05 a.out binaries + libc/ld.so
 make qemu-disk-test      # BIOS + ATA PIO + three filesystems
 make qemu-uefi-disk-test # UEFI + AHCI + three filesystems
@@ -614,9 +616,10 @@ The performance argument is structural: handles are direct indexes, capability c
   COW fork, waitpid, exec, signals/sigset, job control, process groups,
   SIGALRM and CPU-time timers, cap transfer, service registry,
   dynamic shared-object load, native libc, churn and blocked-flow abort),
-  native user-space shell pipeline/reboot (`make usersh-test`), original 1994
-  Linux 1.0 a.out binaries (`make aout-test`), arm64 EL0 user/procs tests,
-  and arm64 virtio disk tests.
+  native user-space shell pipeline/reboot (`make usersh-test`), user-space
+  init/service manager start/RPC/authorization/restart/stop (`make init-test`),
+  original 1994 Linux 1.0 a.out binaries (`make aout-test`), arm64 EL0
+  user/procs tests, and arm64 virtio disk tests.
 - x86_64 polled NVMe: QEMU UEFI mounts lfc1 from an NVMe namespace, reads and
   writes a file (`make nvme-test`); `make nvme-iommu-test` repeats it with the
   admin/IO queues and bounce page behind a VT-d domain.

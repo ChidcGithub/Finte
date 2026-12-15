@@ -55,7 +55,8 @@ make install-test         # installer write, backup and dry-run
 make capacity-test        # >512 nodes, 12 MiB file, 256 KiB directories
 make linux-test           # static-pie musl hello + execve + pthread (clone/futex)
 make xhci-test            # x86_64 UEFI + USB HID keyboard + USB BOT storage
-make arm64-test           # arm64 4 CPUs: MMU/timer/SMP + Serial/Parallel Flow + EL0 user/procs/ABI + core checks
+make init-test            # dedicated initrd: boot directly into native init/service supervisor (no shell)
+make arm64-test           # arm64 4 CPUs: MMU/timer/SMP + Serial/Parallel Flow + init supervisor + EL0 user/procs/ABI + core checks
 make arm64-uefi-test      # same arm64 platform checks under AAVMF
 make arm64-disk-test      # arm64 virtio-mmio legacy + modern lfc1/ext4/NTFS
 make arm64-uefi-disk-test # arm64 UEFI virtio disk boot under AAVMF
@@ -94,6 +95,7 @@ matrix.
 | Arena mapping | Passing | Passing | Page-scoped arena caps on both user demos |
 | User-mode transition | Passing | Passing | x86 ring 3 `int 0x80`; arm64 EL0 `svc #0` |
 | Process ABI | Passing (1 CPU) | Passing (4 CPUs) | dynamic fd table with dup/dup2/fcntl and shared open-file descriptions, demand-paged mmap, file-backed mmap, mincore, MADV_PAGEOUT, raw-block swap, COW fork, waitpid, exec, signal masks/SIGUSR1/2/SIGCHLD/defaults, SIGSTOP/SIGCONT job control, process groups via setpgid/getpgrp and group kill/waitpid, SIGALRM/SIGVTALRM/SIGPROF timers, cap transfer, service registry, ET_DYN load, churn, blocked abort |
+| Init/service supervisor | Passing (`make init-test`, shell-less) | Passing (init role in arm64 boot) | policy-driven start, req/reply RPC, echo/fs capability narrowing, auth-probe/grant/write/console denial, SIGKILL reap/restart with fresh endpoints, stop cleanup |
 | Block storage | Passing | Passing | x86 ATA/AHCI + polled NVMe (UEFI) + USB BOT; arm64 virtio-mmio legacy + modern |
 | ISO/IMG boot | Passing | Passing | Local checks and CI arm64 targets |
 | Hardware validation | Passing (bare metal + VMware UEFI) | Pending | x86_64 `hwtest`; arm64 needs ACPI/DTB/GICv3 |

@@ -48,12 +48,12 @@ make kernel         # build/kernel64.bin (flat kernel)
 make kernel-elf     # optional Multiboot fallback (build/finte.elf)
 make bootloader     # build/boot.bin + build/stage2.bin
 make uefi           # build/uefi/BOOTX64.EFI + BOOTAA64.EFI
-make user           # build/init.elf + ipc.elf (ring-3 processes, packed)
+make user           # build native ring-3 apps/services incl. init/shell (packed)
 make initrd         # build/initrd.bin
 make image          # build/finte.img (BIOS + UEFI USB image)
 make images         # x86_64 + arm64 ISO and IMG release media
 make iso            # both ISO images only
-make test           # 24 extended self-tests (host)
+make test           # 29 extended self-tests (host)
 make selfcheck      # startup POST/self-check suite (host)
 make demo           # host-side native pipeline
 make compat         # host-side Linux persona
@@ -63,6 +63,7 @@ make qemu-uefi      # OVMF UEFI boot, serial console
 make qemu-test      # BIOS CLI boot test
 make qemu-uefi-test # UEFI CLI boot test
 make abi-test       # x86_64 1-CPU fd/mmap/filemmap/cow-fork/waitpid/exec/signal/sigset/job/pgroup/alarm/cputime/fdtab/vm/cap/churn suite
+make init-test      # dedicated image: boot directly into native init/service supervisor (no kernel shell)
 make nvme-test      # x86_64 UEFI polled NVMe read/write + lfc1 mount
 make nvme-iommu-test # same NVMe read/write with the queues behind VT-d
 make journal-test   # lfc1 journal replay, data redo, incremental reuse

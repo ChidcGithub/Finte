@@ -168,6 +168,19 @@ void kmain(uint64_t boot_arg, uint64_t magic)
     kprintf("smp: %d application processor(s) online, %u cpu(s) total\n",
             aps, (unsigned)smp_cpu_count());
 
+    if (finte_initrd_find("boot-init") >= 0) {
+        kputs("[boot] starting user-space init (no kernel shell)\n");
+        char *init_argv[] = { (char *)"init", NULL };
+        int irc = finte_usermode_run_init("init.elf", 1, init_argv);
+        if (irc == 0) {
+            kputs("[boot] init SUCCESS\n");
+            (void)finte_disk_sync();
+            hal_exit(0);
+        }
+        kprintf("[boot] init FAILED (%s); entering recovery shell\n",
+                finte_strstatus(irc));
+    }
+
     kprintf("core: nodes=%u flows=%u channels=%u caps/flow=%u\n",
             FINTE_MAX_NODES, FINTE_MAX_FLOWS, FINTE_MAX_CHANNELS, FINTE_MAX_CAPS);
     finte_shell_run(bi);

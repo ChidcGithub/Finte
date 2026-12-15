@@ -73,9 +73,11 @@ attached capability.
 The root namespace helper still lives in the process layer
 (`src/core/process.c`) so existing native tools can use familiar paths.
 Open-file handles are not yet passable over IPC; only installed Flow
-capabilities can be passed. Moving name resolution into a dedicated user-space
-filesystem service that holds the namespace capability and returns file
-capabilities is the intended next step, while keeping the core path-free.
+capabilities can be passed. The user-space init/service supervisor and a
+filesystem-like read-only test service are implemented (T4.1); moving general
+path resolution out of the kernel into a user-space filesystem service that
+holds the namespace capability and returns file capabilities remains T4.2,
+while keeping the core path-free.
 
 ## Passing capabilities
 
@@ -102,18 +104,28 @@ future work.
 
 A service is a named capability endpoint owned by a process:
 
-1. **Provider setup.** The provider obtains an endpoint capability (usually a
-   channel from its launcher) and calls `service_register("name", cap)`.
+1. **Provider setup.** The provider obtains an endpoint capability (a channel
+   capability granted by its launcher or created with syscall 214
+   `CHAN_CREATE`, which requires a readable namespace capability) and calls
+   `service_register("name", cap)` or
+   `service_register_rights("name", cap, client_rights)`. A supervisor that
+   owns the IPC namespace may register the endpoint on behalf of a supervised
+   service while keeping `GRANT`/`CONTROL` local and exposing only narrowed
+   `client_rights` to clients.
 2. **Registration.** Registration requires `FINTE_R_GRANT` on the endpoint
-   capability. The registry stores the node handle, rights, namespace scope and
-   owner PID. Re-registering the same name by the same owner updates the
-   endpoint; another owner cannot overwrite it. `service_unregister()` removes
-   it.
+   capability. The registry stores the node handle, client-visible rights,
+   namespace scope and owner PID. With `service_register_rights`, requested
+   client rights must be a subset of the endpoint's rights (otherwise
+   `FINTE_ERR_PERM`); the legacy `service_register` uses the full rights.
+   Re-registering the same name by the same owner updates the endpoint; another
+   owner cannot overwrite it. `service_unregister()` removes it.
 3. **Lookup.** A client calls `service_lookup("name")`, which matches the
    caller's namespace scope and installs a fresh capability slot in the client
-   Flow with the registered rights. The client never receives a raw object
-   handle or path. A process in a different namespace cannot discover the
-   service.
+   Flow with the registered client-visible rights (so a request/reply channel
+   pair can expose `SEND`-only on the request endpoint and `RECV`-only on the
+   reply endpoint, with no `GRANT`/`CONTROL`). The client never receives a raw
+   object handle or path. A process in a different namespace or with no
+   namespace capability cannot discover the service.
 4. **Request/reply.** The client sends data or capabilities through the
    endpoint and may receive a capability on a reply channel. A provider can
    expose several names for request and reply directions.
@@ -145,6 +157,80 @@ kernel service lifecycle test.
   use `FD_CLOEXEC`. Service registry entries are owned by the registering PID
   and are removed, and their channels closed, when the process exits (not only
   when it is reaped).
+
+## User-space init / service supervisor
+
+`src/user/init.c` is the native ring-3 supervisor. The kernel launches it via
+`finte_usermode_run_init()` with role `FPROC_ROLE_INIT`, an ordinary
+capability-bounded process whose bootstrap bundle is deliberately minimal:
+
+- cap 0: read-only root namespace (policy and program loading/read-only data);
+- cap 1: write-only console (logging only; no console read, no namespace
+  write/control, no `GRANT`/`CONTROL` authority).
+
+Init reads a policy file (default `/init.policy`, or `argv[1]`) using a small
+line format:
+
+```text
+mode selftest            # run verifying start/RPC/auth/kill/restart/stop, then exit
+# mode supervise         # run forever, restarting failed services up to limit
+service echo echo_svc.elf 2
+service fs fs_svc.elf 1
+```
+
+Each `service <name> <program> <restart-limit>` entry creates a request channel
+and a reply channel for the service. Init registers `<name>` with client
+`SEND` rights and `<name>.reply` with client `RECV` rights in its own
+namespace/service scope (retaining full endpoint rights locally). It forks a
+service child, drops all capabilities from the child except the read-only
+namespace capability (needed for exec/read-only filesystem work) and the two
+channel capabilities, masks namespace rights to read-only and channel rights
+to `SEND|RECV`, and execs the program. Programs receive the two local channel
+cap indices as `argv[1]`/`argv[2]`. Service processes therefore have no
+console capability, no `GRANT`/`CONTROL` endpoint authority and only the
+authority their role needs:
+
+- `echo_svc.elf` drops the namespace capability after exec, keeps only its
+  narrowed channel endpoints, and answers `ping`/echo requests; its sandbox
+  checks confirm `open` and console writes fail.
+- `fs_svc.elf` keeps the read-only namespace capability and serves file-read
+  requests over its channels; write/create requests are denied by the
+  read-only namespace rights.
+
+Lifecycle behavior:
+
+- **Start:** every policy service is spawned and logged
+  (`[init] <name> service started pid=N`); service registry entries are owned
+  by init so killing/restarting a child does not leave stale entries.
+- **Supervision:** in `mode supervise`, init polls `waitpid(..., WNOHANG)` for
+  child exits, unregisters/drops both endpoint capabilities of the dead child,
+  and restarts it up to `restart-limit`, logging restarts or limit exhaustion.
+- **Kill/restart/stop:** `SIGKILL` aborts blocked Channel/IPC waits so a
+  blocked service terminates promptly; init reaps it, unregisters both endpoint
+  names, drops its channel capabilities (closing the old endpoint) and spawns
+  a fresh service with new channels. `sigterm`/kill authority stays
+  parent/child based (init is the service parent); no extra ambient signal
+  capability is granted.
+- **Authorization denials:** selftest starts a forked probe that drops every
+  capability and confirms path open, service lookup, channel creation and
+  console write all fail; init also confirms a looked-up client endpoint lacks
+  `GRANT` (capability transfer denied), and that echo cannot read files or
+  write console while fs cannot create/write files.
+- **Logging and diagnostics:** init logs lifecycle transitions, policy mode
+  and denial/selftest results on the console capability; it does not need
+  console input.
+
+The default x86 image keeps the kernel shell as the recovery/debug CLI. The
+dedicated `make init-test` image contains a `boot-init` initrd marker; the
+kernel then launches `init.elf` as the normal startup path (no kernel shell),
+and powers off after init reports success. Failure falls back to the recovery
+shell. Arm64 direct boot runs `init.elf` with the same init role and policy.
+
+`service_register_rights()` and `channel_create()` are available through
+`src/user/lib/include/service.h`. `make init-test` boots the dedicated image
+and checks bootstrap read-only enforcement, service RPC, authorization denials,
+kill/restart recovery, stop cleanup, `[init] PASS` and that no kernel shell
+banner/prompt appeared.
 
 ## Shell and tooling independence
 

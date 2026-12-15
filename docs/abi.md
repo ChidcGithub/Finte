@@ -231,6 +231,18 @@ new Threads receive the next free ID + 1. Suspension parks Threads and skips
 dispatch/Fuel burn; termination cancels and reaps all Threads before external
 quiescence returns. Flow Groups organize Flows without granting caps.
 
+Native ring-3 additions for the user-space init/service manager:
+- syscall `15` (`SERVICE_REG`) accepts an optional `a3` client-rights mask so a
+  supervisor can register a channel endpoint exposing only `SEND`/`RECV` to
+  lookup callers while retaining `GRANT` locally (`service_register_rights`);
+- syscall `214` (`CHAN_CREATE`) creates a channel endpoint capability for a
+  process holding a readable namespace capability (default rights
+  `SEND|RECV|GRANT|CONTROL`, bounded capacity);
+- `FPROC_ROLE_INIT` launches `init.elf` with the minimal bootstrap bundle:
+  cap 0 read-only root namespace + cap 1 write-only console. `make init-test`
+  boots directly into `init.elf` with no kernel shell and exercises service
+  start/RPC/authorization/restart/stop.
+
 - Default quantum: `FINTE_FUEL_QUANTUM` (24), stored on each Thread.
 - `fuel_max` is the shared refill amount at the start of an epoch, stored on
   the Flow; all Threads of the Flow share one budget with atomic accounting.

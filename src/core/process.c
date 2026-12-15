@@ -4165,6 +4165,7 @@ uint64_t finte_proc_linux_fork(fproc_t *parent, const uint64_t *parent_frame)
     child->gid = parent->gid;
     child->egid = parent->egid;
     child->sgid = parent->sgid;
+    child->console_required = parent->console_required;
     child->entry = parent->entry;
     child->entry_sp = parent->entry_sp;
     child->stack_top = parent->stack_top;
@@ -4906,6 +4907,11 @@ static void proc_deliver_signal(fproc_t *target, uint64_t sig)
         target->killed = 1;
         target->stopped = 0;
         target->stop_acked = 0;
+        /* Abort blocking Channel/IPC waits so the signal check on syscall
+         * return can terminate the process without waiting for a peer. */
+        if (target->flow) {
+            target->flow->abort = 1;
+        }
     } else {
         target->sigs[sig].pending = 1;
     }
@@ -5363,7 +5369,8 @@ uint64_t finte_proc_syscall(fproc_t *p, uint64_t nr, uint64_t a0,
         }
         name[a1] = 0;
         if (nr == FPROC_SYS_SERVICE_REG) {
-            return (uint64_t)finte_service_register(p, name, (uint16_t)a2);
+            return (uint64_t)finte_service_register_rights(
+                p, name, (uint16_t)a2, (uint32_t)a3);
         }
         if (nr == FPROC_SYS_SERVICE_LOOK) {
             int slot = finte_service_lookup(p, name);
@@ -5632,6 +5639,48 @@ uint64_t finte_proc_syscall(fproc_t *p, uint64_t nr, uint64_t a0,
         }
         return msg.caps[0];
     }
+    if (nr == FPROC_SYS_CHAN_CREATE) {
+        if (!p || !f) {
+            return (uint64_t)-1;
+        }
+        /* Creating an endpoint is an IPC-namespace operation: require a
+         * readable namespace capability, then install full local rights on
+         * the caller's Flow. Forked children inherit the capability and can
+         * narrow rights via CAP_MASK_TYPE / CAP_DROP before serving. */
+        int allowed = 0;
+        for (uint32_t i = 0; i < FINTE_MAX_CAPS; i++) {
+            fcap_t *c = &f->caps[i];
+            if (!finte_handle_valid(c->handle) ||
+                (c->rights & FINTE_R_READ) == 0) {
+                continue;
+            }
+            fnode_t *n = finte_node_get(c->handle);
+            if (n && n->type == FINTE_NODE_NAMESPACE) {
+                allowed = 1;
+                break;
+            }
+        }
+        if (!allowed) {
+            return (uint64_t)-1;
+        }
+        uint32_t rights = a0 ? (uint32_t)a0
+                             : (FINTE_R_SEND | FINTE_R_RECV |
+                                FINTE_R_GRANT | FINTE_R_CONTROL);
+        uint32_t capacity = a1 ? (uint32_t)a1 : 4u;
+        if (capacity > FINTE_CHAN_CAP) {
+            capacity = FINTE_CHAN_CAP;
+        }
+        fhandle_t ch = finte_channel_create("user-chan", (uint16_t)capacity);
+        if (!finte_handle_valid(ch)) {
+            return (uint64_t)-1;
+        }
+        int slot = finte_cap_install(f, ch, rights);
+        if (slot < 0) {
+            finte_node_unref(ch);
+            return (uint64_t)-1;
+        }
+        return (uint64_t)slot;
+    }
     if (nr == FPROC_SYS_SHM_ADDR) {
         return p ? FPROC_SHARED_VA : 0;
     }
@@ -5721,6 +5770,7 @@ uint64_t finte_proc_fork(fproc_t *parent, void *frame)
     child->gid = parent->gid;
     child->egid = parent->egid;
     child->sgid = parent->sgid;
+    child->console_required = parent->console_required;
     child->entry = parent->entry;
     child->stack_top = parent->stack_top;
     child->stack_low = parent->stack_low;
@@ -6381,9 +6431,21 @@ static uint32_t proc_role_ns_rights(int role)
         return FINTE_R_READ | FINTE_R_WRITE | FINTE_R_CONTROL;
     case FPROC_ROLE_LINUX:
         return FINTE_R_READ | FINTE_R_WRITE;
+    case FPROC_ROLE_INIT:
+        return FINTE_R_READ;
     default:
         return FINTE_R_READ;
     }
+}
+
+static uint32_t proc_role_console_rights(int role)
+{
+    /* Init only logs to console; services drop this capability from their
+     * bundles. Other native/launcher roles keep interactive console I/O. */
+    if (role == FPROC_ROLE_INIT) {
+        return FINTE_R_WRITE;
+    }
+    return FINTE_R_READ | FINTE_R_WRITE;
 }
 
 static int usermode_run_common(const char *name, int linux, uint32_t uid,
@@ -6403,7 +6465,7 @@ static int usermode_run_common(const char *name, int linux, uint32_t uid,
     }
     if (proc_grant_namespace_view(p, "root", "/",
                                   proc_role_ns_rights(role)) != 0 ||
-        proc_grant_console(p, FINTE_R_READ | FINTE_R_WRITE) != 0) {
+        proc_grant_console(p, proc_role_console_rights(role)) != 0) {
         finte_proc_destroy(p);
         return FINTE_ERR_NOMEM;
     }
@@ -6455,6 +6517,11 @@ int finte_usermode_run_role(const char *name, uint32_t uid, uint32_t gid,
         return usermode_run_common(name, 1, uid, gid, role, argc, argv);
     }
     return usermode_run_common(name, 0, uid, gid, role, argc, argv);
+}
+
+int finte_usermode_run_init(const char *name, int argc, char *const argv[])
+{
+    return usermode_run_common(name, 0, 0, 0, FPROC_ROLE_INIT, argc, argv);
 }
 
 int finte_usermode_run(const char *name)

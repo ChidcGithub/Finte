@@ -73,7 +73,8 @@ uint32_t finte_service_count(void)
     return n;
 }
 
-int finte_service_register(fproc_t *p, const char *name, uint16_t cap)
+int finte_service_register_rights(fproc_t *p, const char *name, uint16_t cap,
+                                  uint32_t client_rights)
 {
     if (!p || !p->flow || !name || !*name ||
         finte_strlen(name) >= FSERVICE_NAME) {
@@ -83,6 +84,13 @@ int finte_service_register(fproc_t *p, const char *name, uint16_t cap)
     int rc = finte_cap_check(p->flow, cap, FINTE_R_GRANT, &c);
     if (rc < 0) {
         return rc;
+    }
+    uint32_t rights = c.rights;
+    if (client_rights != 0) {
+        if ((client_rights & ~c.rights) != 0) {
+            return FINTE_ERR_PERM;
+        }
+        rights = client_rights;
     }
     fhandle_t scope = service_scope(p);
     uint64_t flags = service_lock();
@@ -94,7 +102,7 @@ int finte_service_register(fproc_t *p, const char *name, uint16_t cap)
         }
         fhandle_t old = g_services[slot].handle;
         g_services[slot].handle = c.handle;
-        g_services[slot].rights = c.rights;
+        g_services[slot].rights = rights;
         finte_node_ref(c.handle);
         service_unlock(flags);
         finte_node_unref(old);
@@ -106,7 +114,7 @@ int finte_service_register(fproc_t *p, const char *name, uint16_t cap)
             finte_strlcpy(g_services[i].name, name, sizeof(g_services[i].name));
             g_services[i].handle = c.handle;
             g_services[i].scope = scope;
-            g_services[i].rights = c.rights;
+            g_services[i].rights = rights;
             g_services[i].owner = p->pid;
             finte_node_ref(c.handle);
             service_unlock(flags);
@@ -115,6 +123,11 @@ int finte_service_register(fproc_t *p, const char *name, uint16_t cap)
     }
     service_unlock(flags);
     return FINTE_ERR_NOMEM;
+}
+
+int finte_service_register(fproc_t *p, const char *name, uint16_t cap)
+{
+    return finte_service_register_rights(p, name, cap, 0);
 }
 
 int finte_service_lookup(fproc_t *p, const char *name)

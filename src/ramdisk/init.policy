@@ -1,0 +1,7 @@
+# Finte user-space init policy v1
+# service <name> <elf> <restart-limit>
+# mode selftest runs start/RPC/auth/kill/restart/stop checks and exits;
+# mode supervise keeps the services running and restarts failed ones.
+mode selftest
+service echo echo_svc.elf 2
+service fs fs_svc.elf 1

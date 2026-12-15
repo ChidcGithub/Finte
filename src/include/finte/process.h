@@ -115,6 +115,7 @@
 #define FPROC_SYS_IPC_RECV     211
 #define FPROC_SYS_IPC_SEND_CAP 212
 #define FPROC_SYS_IPC_RECV_CAP 213
+#define FPROC_SYS_CHAN_CREATE  214
 #define FPROC_SYS_SHM_ADDR     220
 #define FPROC_SYS_ARENA_MAP    230
 
@@ -416,11 +417,16 @@ typedef enum {
     FPROC_ROLE_APP = 0,
     FPROC_ROLE_SHELL = 1,
     FPROC_ROLE_ADMIN = 2,
-    FPROC_ROLE_LINUX = 3
+    FPROC_ROLE_LINUX = 3,
+    FPROC_ROLE_INIT = 4
 } fproc_role_t;
 
 int finte_usermode_run_role(const char *name, uint32_t uid, uint32_t gid,
                             int role, int argc, char *const argv[]);
+/* Boot a native user-space init/supervisor with minimal bootstrap caps:
+ * read-only root namespace + write-only console. It is an ordinary ring-3
+ * process; services it spawns get only the bundles init explicitly passes. */
+int finte_usermode_run_init(const char *name, int argc, char *const argv[]);
 int finte_usermode_run(const char *name);
 int finte_usermode_run_args(const char *name, int argc, char *const argv[]);
 int finte_usermode_linux_run(const char *name);

@@ -35,6 +35,7 @@ UEFI_ARM64_CFLAGS := -target aarch64-pc-windows-msvc -c -ffreestanding \
 USER_CFLAGS := -m64 -march=x86-64 -mtune=generic -std=c11 -O2 -ffreestanding \
                -fno-builtin -fno-pic -fno-asynchronous-unwind-tables \
                -fno-unwind-tables -fno-pie -fno-stack-protector \
+               -ffunction-sections -fdata-sections \
                -mno-red-zone -mno-sse -mno-sse2 -mcmodel=large -Wall -Wextra
 ARM64_CFLAGS := --target=$(ARM64_TARGET) -std=c11 -O2 -g -ffreestanding \
                 -fno-builtin -fno-pic -fno-pie -fno-stack-protector \
@@ -48,7 +49,7 @@ ARM64_USER_CFLAGS := --target=$(ARM64_TARGET) -std=c11 -O2 -ffreestanding \
                      -Wall -Wextra
 USER_CFLAGS += -Isrc/user -Isrc/user/lib/include
 ARM64_USER_CFLAGS += -Isrc/user -Isrc/user/lib/include
-USER_PROGS := init ipc abi fork exec signal kill cap capexec nsprobe bad svc svc_client dyn wait cow filemap sigset job pgroup alarm cputimer fdtab vm fdchild exit block net udp stack aslr libc wc ucat
+USER_PROGS := init ipc abi fork exec signal kill cap capexec nsprobe bad svc svc_client dyn wait cow filemap sigset job pgroup alarm cputimer fdtab vm fdchild exit block net udp stack aslr libc wc ucat echo_svc fs_svc
 USER_LIB_SRC := $(wildcard src/user/lib/*.c)
 USER_LIB_OBJ := $(patsubst src/user/lib/%.c,$(BUILD)/libfinte/%.o,$(USER_LIB_SRC))
 ARM64_USER_LIB_OBJ := $(patsubst src/user/lib/%.c,$(BUILD)/arm64/libfinte/%.o,$(USER_LIB_SRC))
@@ -98,7 +99,7 @@ ARM64_OBJ := $(patsubst %.c,$(BUILD)/arm64/obj/%.o,$(ARM64_SRC)) \
         ext4-write-test ntfs-write-test qemu-ntfs-write-test net-test \
         account-test net-iommu-test fat-test recovery-test sign-loader signed-images \
         update-test iommu-test install-test capacity-test linux-test linux-fixtures \
-        user clean FORCE usersh-test aout-test \
+        user clean FORCE usersh-test init-test aout-test \
         arm64 arm64-test arm64-uefi-test arm64-disk-test arm64-uefi-disk-test \
         abi-test qemu-arm64 images iso vmware nvme-test nvme-iommu-test \
         xhci-test xhci-iommu-test
@@ -343,7 +344,7 @@ $(BUILD)/%.elf: src/user/%.c src/user/syscall.h src/user/user.ld \
                 $(BUILD)/libfinte.a
 	@mkdir -p $(BUILD)
 	$(CC) $(USER_CFLAGS) -c $< -o $(BUILD)/$*.o
-	$(LD) -m elf_x86_64 -s $(if $(filter libc wc ucat sh cap capexec nsprobe,$*),--gc-sections -z max-page-size=0x10) \
+	$(LD) -m elf_x86_64 -s --gc-sections -z max-page-size=0x10 \
 	  -T src/user/user.ld -o $@ $(BUILD)/$*.o \
 	  $(BUILD)/libfinte.a
 
@@ -388,6 +389,32 @@ $(BUILD)/usersh-root.img: $(BUILD)/usersh-root-src/hello.txt \
 
 usersh-test: $(BUILD)/finte-usersh.img $(BUILD)/usersh-root.img
 	bash tools/retry.sh bash tools/qemu_usersh_test.sh
+
+# Dedicated image that boots directly into the native user-space init/service
+# manager (no kernel shell; boot-info marker selects the init boot path).
+$(BUILD)/boot-init.marker:
+	@mkdir -p $(BUILD)
+	@printf 'init.elf\n' > $@
+
+$(BUILD)/initrd-init.bin: $(wildcard src/ramdisk/*) $(BUILD)/init.elf \
+                           $(BUILD)/echo_svc.elf $(BUILD)/fs_svc.elf \
+                           $(BUILD)/boot-init.marker tools/mkinitrd.py
+	$(PYTHON) tools/mkinitrd.py --dir src/ramdisk --out $@ \
+	  --extra init.elf=$(BUILD)/init.elf \
+	  --extra echo_svc.elf=$(BUILD)/echo_svc.elf \
+	  --extra fs_svc.elf=$(BUILD)/fs_svc.elf \
+	  --extra boot-init=$(BUILD)/boot-init.marker
+
+$(BUILD)/finte-init.img: $(BUILD)/boot.bin $(BUILD)/stage2.bin \
+                         $(BUILD)/kernel64.bin $(BUILD)/initrd-init.bin \
+                         tools/mkimage.py
+	$(PYTHON) tools/mkimage.py --boot $(BUILD)/boot.bin \
+	  --stage2 $(BUILD)/stage2.bin --kernel $(BUILD)/kernel64.bin \
+	  --ramdisk $(BUILD)/initrd-init.bin --esp-size-mb 0 \
+	  --pad-to 16777216 --out $@
+
+init-test: $(BUILD)/finte-init.img
+	bash tools/retry.sh bash tools/qemu_init_test.sh
 
 # Linux 1.0 a.out compatibility image: original 1994 SLS 1.05 binaries plus
 # the a.out shared runtime and a minimal generated QMAGIC probe.

@@ -525,6 +525,10 @@ Finte does not use GRUB. One hybrid raw image contains two independent boot path
   idle CPUs in HLT until an IPI arrives.
 - startup POST: boot protocol, boot info, long mode, GDT/CS, IDT, 64 MiB mapping,
   TSC, heap, then the shared core suite (**9 POST checks, 372 core checks**).
+  If the initrd carries a `boot-init` marker, the kernel then launches the
+  native user-space init/service supervisor as an ordinary ring-3 process with
+  minimal bootstrap caps and powers off on success (no kernel shell); otherwise
+  the shell remains the recovery/debug CLI.
 - Console selection:
   - BIOS: 80x25 VGA text + COM1.
   - UEFI: GOP linear framebuffer + COM1. Console output never calls firmware.
@@ -737,11 +741,19 @@ includes validated console I/O, `open/read/write/close/lseek`, `mmap`/`munmap`,
 `fork`/`exec_args`/`waitpid`, `pipe`/`dup`/`dup2`/`fcntl`, signals/timers,
 `kill` with signal-capability/relationship checks, IPC/channel code, socket
 calls, capability drop/mask syscalls (34/35), namespace view resolution, shared
-memory/arena mapping, time/sleep/yield, and service registration/lookup.
-`exec` replaces the user image with W^X validation; startup roles grant
-role-specific namespace and console capabilities. See [userlib.md](userlib.md)
-for native library limits and [services.md](services.md) for capability,
-namespace and service semantics.
+memory/arena mapping, time/sleep/yield, service registration/lookup, and the
+init/service primitives (`CHAN_CREATE` 214, client-rights-narrowed service
+registration via syscall 15). `exec` replaces the user image with W^X
+validation; startup roles grant role-specific namespace and console
+capabilities, including `FPROC_ROLE_INIT` (read-only namespace + write-only
+console). The native user-space supervisor `src/user/init.c` reads
+`/init.policy`, starts services with narrowed capability bundles, owns endpoint
+registration in its namespace scope, and supports start/restart/stop,
+authorization-denial checks and logging over an ordinary ring-3 process. The
+dedicated `make init-test` image boots directly into init without the kernel
+shell; the default image retains the shell as recovery/debug CLI. See
+[userlib.md](userlib.md) for native library limits and [services.md](services.md)
+for capability, namespace and service semantics.
 
 The Linux personality additionally exposes `listen` (50), `accept` (43) and
 `accept4` (288); the native ABI has no listener syscall yet.
@@ -774,9 +786,10 @@ firmware-call window. Platform-specific boot data and UEFI hooks live in
   block driver.
 - `make arm64-test` boots the arm64 ELF, runs the same **372** core checks plus
   a 4-CPU SMP Flow test (`arm64 smp flow: serial=OK parallel=OK fuel=OK
-  status=OK max=4 cpus=f`), and runs `init.elf` plus the four-process
-  IPC/shared-memory/preemption demo at EL0. The arm64 port has no shell;
-  `arm64-disk-test` exercises lfc1/ext4/NTFS
+  status=OK max=4 cpus=f`), runs the native user-space init/service supervisor
+  (`arm64 user: init.elf PASS`, including service RPC/auth/kill/restart/stop
+  checks) and the four-process IPC/shared-memory/preemption demo at EL0. The
+  arm64 port has no kernel shell; `arm64-disk-test` exercises lfc1/ext4/NTFS
   directly from `kmain_arm64`. The Linux syscall persona remains
   x86_64-numbered.
 - The public CPU/context fields are neutral (`hw_id`, `timer_mode`,

@@ -1,8 +1,9 @@
 # Native syscall ABI
 
-> **Status:** Partial — a stable internal verb ABI exists and x86_64 has a
-> small ring-3 demo syscall set. There is no frozen native user ABI, native
-> libc, or ABI version negotiation.
+> **Status:** Partial — a stable internal verb ABI exists and x86_64/arm64
+> share a growing native ring-3 syscall set plus a freestanding native
+> library (`libfinte.a`). There is still no frozen native ABI version
+> negotiation contract; the syscall surface remains experimental 0.0.x.
 >
 > **Normative for:** syscall numbering, calling convention, argument passing,
 > error reporting, capability handles, user/kernel structure layout and
@@ -66,29 +67,46 @@ The current verb table (`src/include/finte/verb.h`) contains:
 Verbs take capability-table indices, not raw node handles. Unknown or sparse
 verb numbers return `FINTE_ERR_NOSYS`.
 
-## 2. Current x86_64 ring-3 ABI
+## 2. Current native ring-3 ABI (x86_64 and arm64)
 
 Ring 3 enters through `int 0x80` into `usermode_syscall()`, which calls
 `finte_process_syscall(uint64_t *regs)`.
 
-The demo syscall numbers are defined in `src/arch/x86_64/process.h`:
+The native syscall numbers are defined in `src/include/finte/process.h` and
+`src/user/syscall.h`, and are shared by x86_64 (`int 0x80`) and arm64
+(`svc #0`). The current surface includes:
 
 | Number | Operation |
 | ---: | --- |
-| 1 | `write` |
-| 39 | `getpid` |
-| 60 | `exit` |
-| 200 | `time` (monotonic nanoseconds) |
-| 201 | `sleep` (nanoseconds, capped at 5 s) |
-| 202 | `yield` |
-| 210 | `ipc_send` |
-| 211 | `ipc_recv` |
-| 220 | `shm_addr` |
-| 230 | `arena_map` |
+| 1/3/4/5/6 | console write, fd read/open/close/lseek |
+| 7/8/19 | mmap, munmap, mmap-file |
+| 9/10/20/40/60 | fork, exec, exec_args, waitpid, exit |
+| 11/12/13/41/42/43 | kill, signal, sigreturn, sigprocmask, setpgid, getpgrp |
+| 14/32/33/72 | fd write, dup, dup2, fcntl |
+| 15/16/17 | service register (+ optional client-rights mask), lookup, unregister |
+| 21/22 | pipe, sync |
+| 34/35 | capability drop, capability mask-by-type |
+| 36/37/38/39 | getitimer, alarm, setitimer, getpid |
+| 167/168 | swapon, swapoff |
+| 200/201/202 | monotonic time, sleep (ns, capped at 5 s), yield |
+| 210/211 | IPC send/recv |
+| 212/213 | IPC send/recv capability attachment |
+| 214 | `CHAN_CREATE` channel endpoint creation (requires readable namespace) |
+| 220/230 | shared-memory address, arena map |
+| 240-246 | socket, connect, send, recv, bind, sendto, recvfrom |
 
 The current convention returns a single `uint64_t`; `-1` indicates failure.
-Some Linux-persona functions translate this into `errno`-style behavior. This
-is a demo interface, not the native ABI.
+Some Linux-persona functions translate this into `errno`-style behavior. The
+native user library wraps the common calls; an ABI version field and stable
+structure-size negotiation remain future work.
+
+Native startup roles (`fproc_role_t`) grant explicit namespace/console
+capabilities: apps get read-only root namespace + read/write console, shell
+gets writable root + console, admin adds namespace control, Linux uses its
+explicit policy, and `init` gets only read-only namespace + write-only console.
+The user-space init/service supervisor (`src/user/init.c`) uses syscalls 15/16/
+17/34/35/214 plus fork/exec/waitpid/kill to start services with narrowed
+capability bundles and supervise their lifecycle.
 
 ## 3. Current ABI properties
 

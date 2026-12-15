@@ -1,17 +1,601 @@
-/* Minimal ring-3 program. Loaded as an ELF64 image by the kernel. */
+/* Native user-space init / service supervisor.
+ *
+ * The kernel launches this as an ordinary ring-3 process with a minimal
+ * bootstrap bundle: cap 0 is a read-only root namespace (for loading policy,
+ * service programs and read-only data) and cap 1 is write-only console
+ * logging. No writable root, control or grant authority is implicit.
+ *
+ * Init reads /init.policy by default, starts each service in a narrowed
+ * capability bundle, owns service endpoint registration in its namespace
+ * scope, and either supervises restarts or runs an end-to-end selftest that
+ * verifies RPC, authorization denial, kill/restart recovery and cleanup. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <service.h>
+#include <unistd.h>
 #include "syscall.h"
 
-static const char message[] = "Hello from ring 3 via syscall\n";
+#define INIT_MAX_SERVICES 4
+#define SYS_SLEEP_NS 201
 
-static long syscall3(long nr, long a, long b)
+struct service {
+    char name[16];
+    char program[24];
+    int restart_limit;
+    int restarts;
+    int pid;
+    int req_cap;
+    int rep_cap;
+    int running;
+};
+
+static struct service g_services[INIT_MAX_SERVICES];
+static int g_service_count;
+static int g_selftest;
+
+static void fmt_uint(unsigned v, char *out)
 {
-    return fuser_syscall(nr, a, b, 0);
+    char tmp[16];
+    int n = 0;
+    if (v == 0) {
+        tmp[n++] = '0';
+    }
+    while (v > 0) {
+        tmp[n++] = (char)('0' + (v % 10u));
+        v /= 10u;
+    }
+    for (int i = 0; i < n; i++) {
+        out[i] = tmp[n - 1 - i];
+    }
+    out[n] = 0;
 }
 
-void _start(void)
+static char *trim(char *line)
 {
-    syscall3(1, (long)message, (long)sizeof(message) - 1);
-    syscall3(60, 0, 0);
-    for (;;) {
+    char *hash = strchr(line, '#');
+    if (hash) {
+        *hash = 0;
     }
+    size_t n = strlen(line);
+    while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r' ||
+                     line[n - 1] == ' ' || line[n - 1] == '\t')) {
+        line[--n] = 0;
+    }
+    char *p = line;
+    while (*p == ' ' || *p == '\t') {
+        p++;
+    }
+    return p;
+}
+
+static int tokenize(char *line, char **out, int max)
+{
+    int n = 0;
+    char *p = line;
+    while (*p && n < max) {
+        while (*p == ' ' || *p == '\t') {
+            p++;
+        }
+        if (!*p) {
+            break;
+        }
+        out[n++] = p;
+        while (*p && *p != ' ' && *p != '\t') {
+            p++;
+        }
+        if (*p) {
+            *p++ = 0;
+        }
+    }
+    return n;
+}
+
+static int parse_policy(const char *path)
+{
+    FILE *f = fopen(path, "r");
+    if (!f) {
+        return -1;
+    }
+    char line[128];
+    while (fgets(line, sizeof(line), f)) {
+        char *p = trim(line);
+        if (!*p) {
+            continue;
+        }
+        char *tok[4];
+        int n = tokenize(p, tok, 4);
+        if (n >= 2 && strcmp(tok[0], "mode") == 0) {
+            g_selftest = strcmp(tok[1], "selftest") == 0;
+            continue;
+        }
+        if (n >= 3 && strcmp(tok[0], "service") == 0 &&
+            g_service_count < INIT_MAX_SERVICES) {
+            struct service *s = &g_services[g_service_count++];
+            memset(s, 0, sizeof(*s));
+            strncpy(s->name, tok[1], sizeof(s->name) - 1);
+            strncpy(s->program, tok[2], sizeof(s->program) - 1);
+            s->restart_limit = n >= 4 ? atoi(tok[3]) : 1;
+            s->pid = 0;
+            s->req_cap = -1;
+            s->rep_cap = -1;
+            s->running = 0;
+        }
+    }
+    fclose(f);
+    return g_service_count > 0 ? 0 : -1;
+}
+
+static struct service *find_service(const char *name)
+{
+    for (int i = 0; i < g_service_count; i++) {
+        if (strcmp(g_services[i].name, name) == 0) {
+            return &g_services[i];
+        }
+    }
+    return NULL;
+}
+
+static void service_reply_name(const char *name, char *out, size_t cap)
+{
+    size_t used = 0;
+    for (size_t i = 0; name[i] && used + 7 < cap; i++) {
+        out[used++] = name[i];
+    }
+    static const char suffix[] = ".reply";
+    for (size_t i = 0; suffix[i] && used + 1 < cap; i++) {
+        out[used++] = suffix[i];
+    }
+    out[used] = 0;
+}
+
+static int spawn_service(struct service *s)
+{
+    int req = channel_create();
+    int rep = req >= 0 ? channel_create() : -1;
+    char reply_name[24];
+    service_reply_name(s->name, reply_name, sizeof(reply_name));
+    if (req < 0 || rep < 0) {
+        if (req >= 0) {
+            (void)cap_drop(req);
+        }
+        if (rep >= 0) {
+            (void)cap_drop(rep);
+        }
+        return -1;
+    }
+    if (service_register_rights(s->name, req, CAP_RIGHT_SEND) != 0 ||
+        service_register_rights(reply_name, rep, CAP_RIGHT_RECV) != 0) {
+        (void)service_unregister(s->name);
+        (void)service_unregister(reply_name);
+        (void)cap_drop(req);
+        (void)cap_drop(rep);
+        return -1;
+    }
+    int pid = fork();
+    if (pid < 0) {
+        (void)service_unregister(s->name);
+        (void)service_unregister(reply_name);
+        (void)cap_drop(req);
+        (void)cap_drop(rep);
+        return -1;
+    }
+    if (pid == 0) {
+        /* Service bundle: keep cap 0 (read-only namespace, needed for exec
+         * and for filesystem services) and the request/reply channel caps.
+         * Drop the console cap and every other capability, then narrow
+         * channel rights for the service process. */
+        for (int i = 0; i < CAP_MAX_SLOTS; i++) {
+            if (i != 0 && i != req && i != rep) {
+                (void)cap_drop(i);
+            }
+        }
+        (void)cap_mask_type(CAP_TYPE_NAMESPACE, CAP_RIGHT_READ);
+        (void)cap_mask_type(CAP_TYPE_CHANNEL,
+                            CAP_RIGHT_SEND | CAP_RIGHT_RECV);
+        char reqbuf[12];
+        char repbuf[12];
+        fmt_uint((unsigned)req, reqbuf);
+        fmt_uint((unsigned)rep, repbuf);
+        char *argv[5];
+        argv[0] = s->program;
+        argv[1] = reqbuf;
+        argv[2] = repbuf;
+        argv[3] = NULL;
+        argv[4] = NULL;
+        exec_args(s->program, argv, 3);
+        _exit(127);
+    }
+    s->pid = pid;
+    s->req_cap = req;
+    s->rep_cap = rep;
+    s->running = 1;
+    printf("[init] %s service started pid=%d\n", s->name, pid);
+    return 0;
+}
+
+static void reap_child(int pid)
+{
+    int status = 0;
+    for (;;) {
+        int r = waitpid(pid, &status, 0);
+        if (r == pid || r < 0) {
+            break;
+        }
+    }
+}
+
+static int stop_service(struct service *s)
+{
+    int ok = 1;
+    if (s->pid > 0) {
+        if (s->running) {
+            (void)kill(s->pid, SIGKILL);
+        }
+        reap_child(s->pid);
+        s->pid = 0;
+    }
+    char reply_name[24];
+    service_reply_name(s->name, reply_name, sizeof(reply_name));
+    if (s->running) {
+        if (service_unregister(s->name) != 0) {
+            ok = 0;
+        }
+        if (service_unregister(reply_name) != 0) {
+            ok = 0;
+        }
+        if (s->req_cap >= 0) {
+            if (cap_drop(s->req_cap) != 0) {
+                ok = 0;
+            }
+            s->req_cap = -1;
+        }
+        if (s->rep_cap >= 0) {
+            if (cap_drop(s->rep_cap) != 0) {
+                ok = 0;
+            }
+            s->rep_cap = -1;
+        }
+        s->running = 0;
+    } else {
+        if (s->req_cap >= 0) {
+            (void)cap_drop(s->req_cap);
+            s->req_cap = -1;
+        }
+        if (s->rep_cap >= 0) {
+            (void)cap_drop(s->rep_cap);
+            s->rep_cap = -1;
+        }
+    }
+    return ok;
+}
+
+static int rpc_call(const char *name, const void *req, long reqlen,
+                    void *reply, long cap, long *outlen)
+{
+    char reply_name[24];
+    service_reply_name(name, reply_name, sizeof(reply_name));
+    int req_slot = service_lookup(name);
+    int rep_slot = req_slot >= 0 ? service_lookup(reply_name) : -1;
+    if (req_slot < 0 || rep_slot < 0) {
+        if (req_slot >= 0) {
+            (void)cap_drop(req_slot);
+        }
+        if (rep_slot >= 0) {
+            (void)cap_drop(rep_slot);
+        }
+        return -1;
+    }
+    long sent = ipc_send(req_slot, req, (size_t)reqlen);
+    (void)cap_drop(req_slot);
+    if (sent != reqlen) {
+        (void)cap_drop(rep_slot);
+        return -1;
+    }
+    long n = ipc_recv(rep_slot, reply, (size_t)cap);
+    (void)cap_drop(rep_slot);
+    if (n < 0) {
+        return -1;
+    }
+    if (outlen) {
+        *outlen = n;
+    }
+    return 0;
+}
+
+static int reply_is(const char *reply, long len, const char *expect)
+{
+    size_t n = strlen(expect);
+    return len == (long)n && memcmp(reply, expect, n) == 0;
+}
+
+static int run_auth_probe(void)
+{
+    int pid = fork();
+    if (pid < 0) {
+        return -1;
+    }
+    if (pid == 0) {
+        for (int i = 0; i < CAP_MAX_SLOTS; i++) {
+            (void)cap_drop(i);
+        }
+        int ok = 1;
+        int fd = open("/hello.txt", O_RDONLY);
+        if (fd >= 0) {
+            close(fd);
+            ok = 0;
+        }
+        if (service_lookup("echo") >= 0) {
+            ok = 0;
+        }
+        if (channel_create() >= 0) {
+            ok = 0;
+        }
+        if (write(1, "x", 1) >= 0) {
+            ok = 0;
+        }
+        _exit(ok ? 0 : 1);
+    }
+    int status = -1;
+    int r = waitpid(pid, &status, 0);
+    return r == pid && status == 0 ? 0 : -1;
+}
+
+static void supervise_loop(void)
+{
+    printf("[init] supervising %d service(s)\n", g_service_count);
+    for (;;) {
+        for (int i = 0; i < g_service_count; i++) {
+            struct service *s = &g_services[i];
+            if (!s->running || s->pid <= 0) {
+                continue;
+            }
+            int status = 0;
+            int r = waitpid(s->pid, &status, WNOHANG);
+            if (r != s->pid) {
+                continue;
+            }
+            printf("[init] %s exited status=%d\n", s->name, status);
+            s->pid = 0;
+            char reply_name[24];
+            service_reply_name(s->name, reply_name, sizeof(reply_name));
+            if (service_unregister(s->name) != 0 ||
+                service_unregister(reply_name) != 0) {
+                printf("[init] %s unregister failed\n", s->name);
+            }
+            if (s->req_cap >= 0) {
+                (void)cap_drop(s->req_cap);
+                s->req_cap = -1;
+            }
+            if (s->rep_cap >= 0) {
+                (void)cap_drop(s->rep_cap);
+                s->rep_cap = -1;
+            }
+            s->running = 0;
+            if (s->restarts < s->restart_limit) {
+                s->restarts++;
+                if (spawn_service(s) != 0) {
+                    printf("[init] %s restart failed\n", s->name);
+                } else {
+                    printf("[init] %s restart #%d\n", s->name, s->restarts);
+                }
+            } else {
+                printf("[init] %s restart limit reached\n", s->name);
+            }
+        }
+        (void)fuser_syscall(SYS_SLEEP_NS, 10000000, 0, 0);
+    }
+}
+
+static int selftest_run(void)
+{
+    int failed = 0;
+    char reply[32];
+    long rlen = 0;
+    struct service *echo = find_service("echo");
+    struct service *fs = find_service("fs");
+    if (!echo || !fs) {
+        printf("[init] FAIL policy missing echo/fs services\n");
+        return 1;
+    }
+
+    if (rpc_call("echo", "ping", 4, reply, sizeof(reply), &rlen) == 0 &&
+        reply_is(reply, rlen, "pong")) {
+        printf("[init] echo RPC OK\n");
+    } else {
+        printf("[init] FAIL echo RPC\n");
+        failed = 1;
+    }
+
+    int sandbox_ok = 1;
+    rlen = 0;
+    if (rpc_call("echo", "auth", 4, reply, sizeof(reply), &rlen) != 0 ||
+        !reply_is(reply, rlen, "DENIED")) {
+        sandbox_ok = 0;
+    }
+    rlen = 0;
+    if (rpc_call("echo", "log", 3, reply, sizeof(reply), &rlen) != 0 ||
+        !reply_is(reply, rlen, "DENIED")) {
+        sandbox_ok = 0;
+    }
+    if (sandbox_ok) {
+        printf("[init] echo sandbox=OK\n");
+    } else {
+        printf("[init] FAIL echo sandbox\n");
+        failed = 1;
+    }
+
+    static const char file_path[] = "/hello.txt";
+    char local[32];
+    int local_fd = open(file_path, O_RDONLY);
+    long local_len = local_fd >= 0 ? read(local_fd, local, sizeof(local)) : -1;
+    if (local_fd >= 0) {
+        close(local_fd);
+    }
+    rlen = 0;
+    if (local_len > 0 &&
+        rpc_call("fs", file_path, (long)strlen(file_path), reply,
+                 sizeof(reply), &rlen) == 0 &&
+        rlen == local_len &&
+        memcmp(reply, local, (size_t)local_len) == 0) {
+        printf("[init] fs RPC OK\n");
+    } else {
+        printf("[init] FAIL fs RPC\n");
+        failed = 1;
+    }
+
+    static const char write_req[] = "W:/hello.txt";
+    rlen = 0;
+    if (rpc_call("fs", write_req, (long)strlen(write_req), reply,
+                 sizeof(reply), &rlen) == 0 &&
+        reply_is(reply, rlen, "DENIED")) {
+        printf("[init] fs write-denial=OK\n");
+    } else {
+        printf("[init] FAIL fs write-denial\n");
+        failed = 1;
+    }
+
+    int slot = service_lookup("echo");
+    int grant_denied = slot >= 0 && cap_send(slot, slot) < 0;
+    if (slot >= 0) {
+        (void)cap_drop(slot);
+    }
+    if (grant_denied) {
+        printf("[init] service grant-denial=OK\n");
+    } else {
+        printf("[init] FAIL service grant-denial\n");
+        failed = 1;
+    }
+
+    if (run_auth_probe() == 0) {
+        printf("[init] auth probe=OK\n");
+    } else {
+        printf("[init] FAIL auth probe\n");
+        failed = 1;
+    }
+
+    int old_pid = echo->pid;
+    (void)kill(old_pid, SIGKILL);
+    reap_child(old_pid);
+    echo->pid = 0;
+    printf("[init] echo service killed pid=%d\n", old_pid);
+    if (service_unregister("echo") != 0 ||
+        service_unregister("echo.reply") != 0) {
+        printf("[init] FAIL echo unregister\n");
+        failed = 1;
+    }
+    if (echo->req_cap >= 0) {
+        (void)cap_drop(echo->req_cap);
+        echo->req_cap = -1;
+    }
+    if (echo->rep_cap >= 0) {
+        (void)cap_drop(echo->rep_cap);
+        echo->rep_cap = -1;
+    }
+    echo->running = 0;
+    int gone = service_lookup("echo");
+    if (gone >= 0) {
+        (void)cap_drop(gone);
+        printf("[init] FAIL stale echo service\n");
+        failed = 1;
+    }
+    echo->restarts++;
+    if (spawn_service(echo) == 0) {
+        rlen = 0;
+        if (rpc_call("echo", "ping", 4, reply, sizeof(reply), &rlen) == 0 &&
+            reply_is(reply, rlen, "pong") && echo->pid != old_pid) {
+            printf("[init] echo restart #%d OK\n", echo->restarts);
+        } else {
+            printf("[init] FAIL echo restart RPC\n");
+            failed = 1;
+        }
+    } else {
+        printf("[init] FAIL echo respawn\n");
+        failed = 1;
+    }
+
+    int stop_ok = 1;
+    for (int i = 0; i < g_service_count; i++) {
+        if (!stop_service(&g_services[i])) {
+            stop_ok = 0;
+        }
+    }
+    for (int i = 0; i < g_service_count; i++) {
+        int left = service_lookup(g_services[i].name);
+        if (left >= 0) {
+            (void)cap_drop(left);
+            stop_ok = 0;
+        }
+        char reply_name[24];
+        service_reply_name(g_services[i].name, reply_name,
+                           sizeof(reply_name));
+        left = service_lookup(reply_name);
+        if (left >= 0) {
+            (void)cap_drop(left);
+            stop_ok = 0;
+        }
+    }
+    if (stop_ok) {
+        printf("[init] stopped services OK\n");
+    } else {
+        printf("[init] FAIL stop cleanup\n");
+        failed = 1;
+    }
+
+    if (failed) {
+        printf("[init] FAIL\n");
+        return 1;
+    }
+    printf("[init] PASS\n");
+    return 0;
+}
+
+int main(int argc, char **argv)
+{
+    const char *policy =
+        (argc > 1 && argv[1] && argv[1][0]) ? argv[1] : "/init.policy";
+    printf("[init] native service manager starting\n");
+
+    int fd = open(policy, O_RDONLY);
+    if (fd < 0) {
+        printf("[init] FAIL cannot open policy %s\n", policy);
+        return 1;
+    }
+    close(fd);
+    int wfd = open("/init-write-test", O_WRONLY | O_CREAT | O_TRUNC);
+    if (wfd >= 0) {
+        close(wfd);
+        printf("[init] FAIL bootstrap namespace writable\n");
+        return 1;
+    }
+    printf("[init] bootstrap-readonly=OK\n");
+
+    if (parse_policy(policy) != 0) {
+        printf("[init] FAIL policy parse\n");
+        return 1;
+    }
+    printf("[init] policy mode=%s services=%d\n",
+           g_selftest ? "selftest" : "supervise", g_service_count);
+
+    for (int i = 0; i < g_service_count; i++) {
+        if (spawn_service(&g_services[i]) != 0) {
+            printf("[init] FAIL starting %s\n", g_services[i].name);
+            for (int j = 0; j < i; j++) {
+                (void)stop_service(&g_services[j]);
+            }
+            return 1;
+        }
+    }
+
+    if (!g_selftest) {
+        supervise_loop();
+        return 0;
+    }
+    int rc = selftest_run();
+    if (rc != 0) {
+        for (int i = 0; i < g_service_count; i++) {
+            (void)stop_service(&g_services[i]);
+        }
+    }
+    return rc;
 }

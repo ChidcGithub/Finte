@@ -487,7 +487,8 @@ void kmain_arm64(uint64_t boot_arg, uint64_t magic)
     hal_timer_start_cpu();
     hal_irq_enable();
 
-    int urc = finte_usermode_run("init.elf");
+    char *init_argv[] = { (char *)"init", NULL };
+    int urc = finte_usermode_run_init("init.elf", 1, init_argv);
     n = finte_format(buf, sizeof(buf), "arm64 user: init.elf %s\n",
                      urc == 0 ? "PASS" : "FAIL");
     hal_console_write(buf, (size_t)n);

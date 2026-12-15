@@ -2,6 +2,29 @@
 
 Short notes only. GitHub releases carry the per-commit changes.
 
+## 2026-12-15 — User-space init/service manager (Phase 4 T4.1)
+- Added `FPROC_ROLE_INIT` / `finte_usermode_run_init()` with minimal bootstrap
+  capabilities: read-only root namespace + write-only console. The x86 boot
+  path checks an initrd `boot-init` marker, launches init before the shell and
+  powers off on success (no kernel shell; failure falls back to recovery).
+- Added native syscall `CHAN_CREATE` (214, namespace-gated) and optional
+  client-rights masking for `SERVICE_REG` (15), with `channel_create`,
+  `channel_create_rights` and `service_register_rights` userlib wrappers.
+- Replaced `init.elf` with a policy-driven supervisor: reads `/init.policy`,
+  creates request/reply endpoints, starts services in narrowed capability
+  bundles, supports supervise/restart-limit loops and selftest scenarios
+  covering RPC, authorization denial, kill/reap/restart with fresh endpoints,
+  and stop cleanup.
+- Added `echo_svc.elf` and filesystem-like `fs_svc.elf` test services plus
+  policy input; services drop the console cap, narrow namespace/channel
+  rights, and prove open/console/grant/write denial.
+- Fixed fork `console_required` propagation and SIGKILL aborting blocked
+  Channel/IPC waits so killed services terminate promptly.
+- Compacted x86 user ELFs with function/data sections and `--gc-sections
+  -z max-page-size=0x10` (main initrd ~99.5 KB); added `make init-test` and
+  `tools/qemu_init_test.sh`. Arm64 direct boot now runs init with the init
+  role; all existing tests remain green.
+
 ## 2026-12-15 — Flow execution model (Phase 3)
 - Added explicit Flow states `CREATED`, `SUSPENDED`, `TERMINATING` and
   terminal `DEAD`, with legal-transition checks and deterministic errors for

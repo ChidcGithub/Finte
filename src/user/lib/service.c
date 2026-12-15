@@ -9,16 +9,34 @@
 #define SYS_IPC_RECV      211
 #define SYS_IPC_SEND_CAP  212
 #define SYS_IPC_RECV_CAP  213
+#define SYS_CHAN_CREATE   214
 #define SYS_CAP_DROP      34
 #define SYS_CAP_MASK_TYPE 35
 
-int service_register(const char *name, int cap)
+int service_register_rights(const char *name, int cap, unsigned client_rights)
 {
     if (!name || !*name) {
         return -1;
     }
     long len = (long)strlen(name);
-    return (int)fuser_syscall(SYS_SERVICE_REG, (long)name, len, cap);
+    return (int)fuser_syscall6(SYS_SERVICE_REG, (long)name, len, cap,
+                               (long)client_rights, 0, 0);
+}
+
+int service_register(const char *name, int cap)
+{
+    return service_register_rights(name, cap, 0);
+}
+
+int channel_create_rights(unsigned rights, unsigned capacity)
+{
+    return (int)fuser_syscall(SYS_CHAN_CREATE, (long)rights, (long)capacity,
+                              0);
+}
+
+int channel_create(void)
+{
+    return channel_create_rights(0, 0);
 }
 
 int service_lookup(const char *name)
