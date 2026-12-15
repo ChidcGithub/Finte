@@ -35,6 +35,7 @@ for pat in \
     'arm64 smp: hits=2/2/2/2' \
     'arm64 user: init.elf PASS' \
     'arm64 procs: PASS' \
+    'arm64 compat: persona=supported linux-elf=unsupported a.out32=unsupported guard=OK' \
     'arm64 abi: PASS'; do
     if ! grep -q "$pat" "$LOG"; then
         echo "missing: $pat"

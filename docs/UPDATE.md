@@ -2,6 +2,32 @@
 
 Short notes only. GitHub releases carry the per-commit changes.
 
+## 2026-12-16 — Linux compatibility runtime boundary and isolation (Phase 5 T5.2)
+- Moved the compatibility runtime out of core into `src/compat/`
+  (`linux_persona.c`, `linux_x86_64.c`, `linux_stub.c`, `linux_guest.c`,
+  `compat_runtime.c`) with `src/include/finte/compat_runtime.h` architecture
+  capability queries; updated Makefile and `build-win.bat`.
+- Compile-time isolation: `linux_x86_64.c` is x86_64-only with an `#error`
+  guard; arm64 links ENOSYS stubs; x86-only Linux ELF/a.out/uselib/stack/
+  clone/fork/exec blocks in `src/core/process.c` are guarded by
+  `FINTE_ARCH_X86_64` with arm64 stubs.
+- Enforced runtime boundary: native syscall gate rejects Linux-persona flows;
+  Linux syscall entry requires persona LINUX (and non-abi32 for 64-bit);
+  `finte_linux_call`/`finte_linux_bootstrap` require persona LINUX;
+  `usermode_run_common` returns `FINTE_ERR_NOSYS` for Linux launches on
+  unsupported arches; arm64 SVC returns ENOSYS for Linux-persona flows.
+- Documented capability-backed file/process/memory adapters and RWX
+  confinement: native ELF/stack/mmap remain W^X; a.out RWX only on explicit
+  private address-space `allow_rwx` opt-in; uselib requires abi32+allow_rwx.
+- Added no-libc static x86_64 negative fixture `tools/linux_negative.c`
+  (unknown syscall ENOSYS, bad user pointer EFAULT, `/../` escape rejection,
+  ARCH_SET_GS EINVAL, native `int 0x80` gate rejection) run by
+  `make linux-test`; host tests cover arch caps/persona guards/RWX opt-in;
+  arm64 direct+UEFI tests assert `arm64 compat: persona=supported
+  linux-elf=unsupported a.out32=unsupported guard=OK`.
+- Updated compat/architecture/status/testing/security/kernel-boundary/README
+  docs.
+
 ## 2026-12-16 — Native ABI v1.0 and SDK stabilization (Phase 5 T5.1)
 - Added canonical `finte_abi.h` (`src/include/finte/abi.h`) freezing ABI
   major/minor 1.0, magic, feature bits and all native syscall numbers

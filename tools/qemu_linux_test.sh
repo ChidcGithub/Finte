@@ -46,6 +46,8 @@ trap 'kill "$UDP_SERVER" 2>/dev/null || true' EXIT
     sleep 4
     echo 'linux musl_futex.elf'
     sleep 4
+    echo 'linux linux_negative.elf'
+    sleep 3
     echo 'shutdown'
 ) | timeout 180 qemu-system-x86_64 -m 256M -smp 4 \
     -drive format=raw,file=build/finte-linux.img,if=ide,index=0,media=disk \
@@ -81,6 +83,7 @@ if grep -q "file=31 size=103 read0=H map0=H argc=1 arg0=musl_hello.elf" "$LOG" &
    grep -q "ipv6 loopback: OK" "$LOG" &&
    grep -q "futex empty=0 mismatch=-1 timeout=-1 waiters=2 value=0" "$LOG" &&
    grep -q "futex wait/wake: OK" "$LOG" &&
+   grep -q "\[linux-neg\] enosys=1 efault=1 escape=1 arch_gs=1 gate=1 OK" "$LOG" &&
    grep -q "data=b'finte-udp'" "$UDP_LOG" &&
    [ "$(grep -c 'linux: OK' "$LOG")" -ge 8 ]; then
     echo "Linux musl test: OK"

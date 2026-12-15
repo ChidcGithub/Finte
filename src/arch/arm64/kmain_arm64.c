@@ -3,6 +3,7 @@
 #include "finte/boot.h"
 #include "finte/initrd.h"
 #include "finte/selftest.h"
+#include "finte/compat_runtime.h"
 
 extern char __bss_end[];
 extern void arm64_mmu_init(const fboot_info_t *bi);
@@ -423,6 +424,27 @@ void kmain_arm64(uint64_t boot_arg, uint64_t magic)
                          (unsigned)report.sections,
                          (unsigned)report.checks,
                          (unsigned)report.failures);
+    hal_console_write(buf, (size_t)n);
+
+    /* T5.2 explicit architecture policy: the capability persona translator is
+     * available, while ring-3 Linux ELF/a.out/32-bit entry is unsupported and
+     * fails closed with FINTE_ERR_NOSYS rather than falling into native
+     * dispatch. */
+    int cguard = finte_compat_persona_supported() &&
+                 !finte_compat_linux_ring3_supported() &&
+                 !finte_compat_linux_aout_supported() &&
+                 finte_usermode_linux_run("unsupported-linux.elf") ==
+                     FINTE_ERR_NOSYS;
+    n = finte_format(buf, sizeof(buf),
+                     "arm64 compat: persona=%s linux-elf=%s a.out32=%s "
+                     "guard=%s\n",
+                     finte_compat_persona_supported() ? "supported"
+                                                      : "unsupported",
+                     finte_compat_linux_ring3_supported() ? "supported"
+                                                          : "unsupported",
+                     finte_compat_linux_aout_supported() ? "supported"
+                                                         : "unsupported",
+                     cguard ? "OK" : "FAIL");
     hal_console_write(buf, (size_t)n);
 
     arm64_disk_check();

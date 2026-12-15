@@ -95,6 +95,7 @@ matrix.
 | Thread execution entity | Passing | Passing | Bounded Flow Thread sets, Serial/Parallel, shared Fuel, join/exit/fault; arm64 4-CPU `arm64 smp flow` PASS; native user Thread verbs partial |
 | Capability validation | Passing | Passing | Core checks; `ABI contract` checks frozen rights/feature/syscall constants |
 | Native ABI/SDK | Passing (`sdk-test`, `ABI contract`) | Passing (arm64 init `abi=OK` + aarch64 SDK sample link/build) | ABI v1.0 negotiation (positive + rejected major/feature/short buffer, tail zero-fill), SDK-only x86_64 QEMU sample run (`[sdk] PASS`), 30 host tests |
+| Linux compatibility runtime | Passing (`linux-test`, `aout-test`, host `test_persona`) | Passing explicit-unsupported policy: arm64 boot marker `compat: ... guard=OK`; capability persona shared selftest | x86_64 static/dynamic musl + `linux_negative.elf` (ENOSYS/EFAULT/escape/ARCH_SET_GS/native-gate closure), a.out 1994/negative bad-entry + RWX confinement, persona/module guards; no arm64 ring-3 Linux ELF/a.out by design |
 | Channel behavior | Passing | Passing | Core checks; paired endpoint close/peer-death, blocked-close wake, queued-cap release, 32-bit tags and service fail-closed lookup covered by host/init/kernel tests |
 | Arena mapping | Passing | Passing | Page-scoped arena caps on both user demos |
 | User-mode transition | Passing | Passing | x86 ring 3 `int 0x80`; arm64 EL0 `svc #0` |
@@ -132,6 +133,10 @@ matrix.
   by aarch64 sample compile/link + arm64 init; there is no full per-syscall
   conformance matrix for every legacy syscall on both architectures, and native
   Thread/Flow-group verbs/status-value ring-3 wrappers remain unimplemented.
+- Linux compatibility is comprehensive only for the x86_64 fixture matrix;
+  arm64 explicitly asserts ring-3 Linux ELF/a.out unsupported (no `svc`
+  Linux persona or 32-bit entry); signed a.out signals, `readdir`, `select`
+  and a.out `execve` remain limits.
 - arm64 has no SMMU/IOMMU DMA isolation test; x86 IOMMU coverage is partial
   (QEMU VT-d device windows and selected kernel devices; no AMD-Vi).
 - No unified boot-protocol conformance test.

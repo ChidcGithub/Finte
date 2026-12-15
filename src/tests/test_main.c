@@ -1,5 +1,6 @@
 #include "finte/finte.h"
 #include "finte/abi.h"
+#include "finte/compat_runtime.h"
 #include "finte/ansi.h"
 #include "finte/boot.h"
 #include "finte/demo.h"
@@ -1764,6 +1765,31 @@ static void test_persona(void)
 {
     static const char hello[] = "compat-data";
     static const char path[] = "/hello.txt";
+    /* T5.2 runtime boundary policy and architecture-specific capability
+     * matrix; host is x86_64 so the x86 compatibility caps are present. */
+    CHECK(finte_compat_persona_supported() == 1);
+#if defined(FINTE_ARCH_X86_64)
+    CHECK(finte_compat_linux_ring3_supported() == 1);
+    CHECK(finte_compat_linux_aout_supported() == 1);
+    CHECK(finte_compat_arch_caps() ==
+          (FINTE_COMPAT_CAP_PERSONA | FINTE_COMPAT_CAP_LINUX_ELF |
+           FINTE_COMPAT_CAP_AOUT32 | FINTE_COMPAT_CAP_LINUX_32BIT));
+#else
+    CHECK(finte_compat_linux_ring3_supported() == 0);
+    CHECK(finte_compat_linux_aout_supported() == 0);
+    CHECK(finte_compat_arch_caps() == FINTE_COMPAT_CAP_PERSONA);
+#endif
+    /* Native flows cannot enter the capability translator or bootstrap the
+     * Linux persona; compatibility authority is opt-in by persona. */
+    fflow_t *native_only = flow_with_handle("native-no-linux", NULL, 1024);
+    CHECK(native_only != NULL);
+    if (native_only) {
+        CHECK(finte_linux_call(native_only, FINTE_NR_getpid, NULL) ==
+              -FINTE_EINVAL);
+        CHECK(finte_linux_bootstrap(native_only, 0, 0, 0).status ==
+              FINTE_ERR_TYPE);
+        CHECK(native_only->persona == FINTE_PERSONA_NATIVE);
+    }
     fhandle_t console = finte_console_create("console");
     fhandle_t dir = finte_dir_create("/");
     fhandle_t file = finte_file_create("hello.txt", hello, sizeof(hello) - 1);
@@ -2120,6 +2146,23 @@ static void test_process_space(void)
                        (uint64_t)(uintptr_t)rwx,
                        FPROC_PROT_READ | FPROC_PROT_WRITE |
                            FPROC_PROT_EXEC) == FINTE_ERR_PERM);
+#if defined(FINTE_ARCH_X86_64)
+    /* Historical a.out RWX is confined to an explicit compatibility address
+     * space opt-in; clearing the flag restores W^X for native spaces. */
+    as->allow_rwx = 1;
+    CHECK(finte_as_map(as, FPROC_USER_BASE + 8192u,
+                       (uint64_t)(uintptr_t)rwx,
+                       FPROC_PROT_READ | FPROC_PROT_WRITE |
+                           FPROC_PROT_EXEC) == 0);
+    as->allow_rwx = 0;
+    uint64_t rwx_unmap = 0;
+    CHECK(finte_as_unmap(as, FPROC_USER_BASE + 8192u, &rwx_unmap) == 0);
+    CHECK(rwx_unmap == (uint64_t)(uintptr_t)rwx);
+    CHECK(finte_as_map(as, FPROC_USER_BASE + 8192u,
+                       (uint64_t)(uintptr_t)rwx,
+                       FPROC_PROT_READ | FPROC_PROT_WRITE |
+                           FPROC_PROT_EXEC) == FINTE_ERR_PERM);
+#endif
     finte_as_free_page(as, rwx);
     uint32_t rxp = finte_as_prot(as, FPROC_USER_BASE);
     uint32_t rwp = finte_as_prot(as, FPROC_USER_BASE + 4096u);

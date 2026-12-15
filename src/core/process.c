@@ -8,6 +8,7 @@
 #include "finte/initrd.h"
 #include "finte/process.h"
 #include "finte/compat_linux.h"
+#include "finte/compat_runtime.h"
 #include "finte/account.h"
 #include "finte/net.h"
 #include "finte/service.h"
@@ -846,6 +847,7 @@ out:
     return rc;
 }
 
+#if defined(FINTE_ARCH_X86_64)
 /* Load a Linux-static ELF. ET_DYN images are placed at the bottom of the
  * private user window (position-independent static-pie binaries relocate
  * themselves); ET_EXEC images must already be linked inside that window. */
@@ -999,6 +1001,8 @@ static int proc_load_elf_bytes(faddr_space_t *as, const uint8_t *image,
     return 0;
 }
 
+#endif
+
 /* Read an ELF image from the initrd first, then from a mounted disk path.
  * Disk images are copied into page-backed memory for the loader. */
 static int proc_read_elf_image(const char *name, const uint8_t **image,
@@ -1054,6 +1058,7 @@ static int proc_read_elf_image(const char *name, const uint8_t **image,
 static int proc_copy_out(fproc_t *p, uint64_t uva, const void *src,
                          size_t len);
 
+#if defined(FINTE_ARCH_X86_64)
 /* Linux 1.0-era i386 a.out images (OMAGIC, ZMAGIC and QMAGIC). */
 typedef struct __attribute__((packed)) aout_exec {
     uint32_t a_info;
@@ -1465,6 +1470,8 @@ out:
     }
     return rc;
 }
+
+#endif
 
 static int proc_load_shared(faddr_space_t *as, const char *name,
                             uint64_t *entry)
@@ -3319,6 +3326,7 @@ int finte_proc_socket_nonblock(fproc_t *p, int fd)
     return e->ofd->sock_nonblock ? 1 : 0;
 }
 
+#if defined(FINTE_ARCH_X86_64)
 static int linux_stack_bytes(fproc_t *p, uint64_t *cur, const void *src,
                              size_t len, uint64_t *va)
 {
@@ -3454,6 +3462,8 @@ static int proc_setup_linux_stack(fproc_t *p, const char *name,
     p->linux_brk_end = FPROC_LINUX_BRK_BASE;
     return 0;
 }
+
+#endif
 
 static void user_process_entry(fflow_t *f)
 {
@@ -3675,6 +3685,7 @@ fproc_t *finte_proc_create(const char *name, const char *elf, uint32_t pid,
     return p;
 }
 
+#if defined(FINTE_ARCH_X86_64)
 /* One ring-3 process running a Linux-static ELF or a Linux 1.0 i386 a.out
  * with the Linux initial stack. */
 static fproc_t *finte_proc_create_linux_args(const char *name, const char *elf,
@@ -3794,6 +3805,21 @@ fail_space:
     return NULL;
 }
 
+#else
+static fproc_t *finte_proc_create_linux_args(const char *name, const char *elf,
+                                             uint32_t pid, int argc,
+                                             char *const argv[])
+{
+    (void)name;
+    (void)elf;
+    (void)pid;
+    (void)argc;
+    (void)argv;
+    return NULL;
+}
+#endif
+
+#if defined(FINTE_ARCH_X86_64)
 /* CLONE_VM thread for the Linux personality. The child starts after the
  * parent's syscall instruction with RAX=0, the supplied user stack and the
  * supplied TLS base, matching Linux's register-state copy. */
@@ -3875,6 +3901,23 @@ fail:
     finte_node_unref(h);
     return (uint64_t)-(int64_t)FINTE_ENOMEM;
 }
+
+#else
+uint64_t finte_proc_linux_clone(fproc_t *p, const uint64_t *parent_frame,
+                                uint64_t flags, uint64_t child_stack,
+                                uint64_t parent_tid, uint64_t child_tid,
+                                uint64_t tls)
+{
+    (void)p;
+    (void)parent_frame;
+    (void)flags;
+    (void)child_stack;
+    (void)parent_tid;
+    (void)child_tid;
+    (void)tls;
+    return (uint64_t)-(int64_t)FINTE_ENOSYS;
+}
+#endif
 
 int finte_proc_start(fproc_t *p)
 {
@@ -4084,6 +4127,7 @@ void finte_proc_destroy(fproc_t *p)
 
 static int proc_clone_fds(fproc_t *child, const fproc_t *parent);
 
+#if defined(FINTE_ARCH_X86_64)
 uint64_t finte_proc_linux_fork(fproc_t *parent, const uint64_t *parent_frame)
 {
     if (!parent || !parent->space || !parent->flow || !parent_frame) {
@@ -4206,6 +4250,15 @@ uint64_t finte_proc_linux_fork(fproc_t *parent, const uint64_t *parent_frame)
     }
     return child->pid;
 }
+
+#else
+uint64_t finte_proc_linux_fork(fproc_t *parent, const uint64_t *parent_frame)
+{
+    (void)parent;
+    (void)parent_frame;
+    return (uint64_t)-(int64_t)FINTE_ENOSYS;
+}
+#endif
 
 void finte_user_fault(uint64_t vec, uint64_t rip, uint64_t cr2)
 {
@@ -5287,6 +5340,11 @@ uint64_t finte_proc_syscall(fproc_t *p, uint64_t nr, uint64_t a0,
                             uint64_t a4, uint64_t a5, void *frame)
 {
     fflow_t *f = finte_flow_current();
+    if (f && f->persona == FINTE_PERSONA_LINUX) {
+        /* Linux persona flows enter through the compatibility runtime only;
+         * the native syscall gate is closed to them. */
+        return (uint64_t)-1;
+    }
     if (!p) {
         p = (f && f->user) ? (fproc_t *)f->user : NULL;
     }
@@ -6287,6 +6345,7 @@ static int proc_copy_user_string(fproc_t *p, char *dst, size_t cap,
     return -1;
 }
 
+#if defined(FINTE_ARCH_X86_64)
 uint64_t finte_proc_linux_exec(fproc_t *p, uint64_t path_uva,
                                uint64_t argv_uva, uint64_t envp_uva,
                                void *frame)
@@ -6436,6 +6495,20 @@ uint64_t finte_proc_linux_exec(fproc_t *p, uint64_t path_uva,
     regs[17] = new_sp;  /* user RSP */
     return 0;
 }
+
+#else
+uint64_t finte_proc_linux_exec(fproc_t *p, uint64_t path_uva,
+                               uint64_t argv_uva, uint64_t envp_uva,
+                               void *frame)
+{
+    (void)p;
+    (void)path_uva;
+    (void)argv_uva;
+    (void)envp_uva;
+    (void)frame;
+    return (uint64_t)-(int64_t)FINTE_ENOSYS;
+}
+#endif
 
 uint64_t finte_proc_exec(fproc_t *p, uint64_t path_uva, uint64_t path_len,
                          void *frame)
@@ -6734,6 +6807,9 @@ static int usermode_run_common(const char *name, int linux, uint32_t uid,
                                uint32_t gid, int role, int argc,
                                char *const argv[])
 {
+    if (linux && !finte_compat_linux_ring3_supported()) {
+        return FINTE_ERR_NOSYS;
+    }
     if (hal_cpu_self()->id != 0) {
         return FINTE_ERR_STATE;
     }

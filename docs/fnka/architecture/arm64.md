@@ -185,8 +185,10 @@ Do not claim cross-architecture parity until the corresponding tests exist.
   signal masks/sigset, job control, process groups, SIGALRM timers, cap
   transfer, service registry, ET_DYN load, churn, blocked-flow abort),
   user-space init/service supervisor checks (`[init] PASS`, including paired
-  endpoint close/peer-death/tag and service fail-closed checks, `arm64 user:
-  init.elf PASS`), 4-CPU Serial/Parallel/shared-Fuel Flow checks (`arm64 smp
+  endpoint close/peer-death/tag, `[init] abi=OK`, service fail-closed checks,
+  `arm64 user: init.elf PASS`), the explicit compatibility policy marker
+  `arm64 compat: persona=supported linux-elf=unsupported a.out32=unsupported
+  guard=OK`, 4-CPU Serial/Parallel/shared-Fuel Flow checks (`arm64 smp
   flow: serial=OK parallel=OK fuel=OK status=OK max=4 cpus=f`) and 422 core
   checks (9 sections), PASS.
 - `make arm64-uefi-test`: AAVMF ISO, boot protocol v1, PMM, MMU, GICv2, timer
@@ -200,5 +202,9 @@ Do not claim cross-architecture parity until the corresponding tests exist.
 - `make images`: arm64 IMG and ISO built; both boot under AAVMF.
 - Direct and UEFI boots report `mmu: 48-bit identity map enabled`,
   `arm64 timer: gic=v2 ticks=9`, `arm64 smp: 3 application processor(s)
-  online, 4 cpu(s) total`, `arm64 user: init.elf PASS` and
-  `arm64 procs: PASS`.
+  online, 4 cpu(s) total`, `arm64 user: init.elf PASS`, `arm64 procs: PASS`
+  and `arm64 compat: persona=supported linux-elf=unsupported a.out32=unsupported
+  guard=OK`. Ring-3 Linux ELF, Linux 1.0 a.out and 32-bit compatibility are
+  explicitly unsupported on arm64: x86-only sources are excluded, ENOSYS stubs
+  link in their place, the EL0 SVC handler rejects Linux-persona flows, and
+  `finte_usermode_linux_run()` returns `FINTE_ERR_NOSYS`.

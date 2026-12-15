@@ -16,10 +16,64 @@ channel / arena / file / console
 
 This is why the core can stay small: compatibility cost is only paid by persona flows.
 
+## T5.2 runtime boundary and architecture policy
+
+The compatibility surfaces live under `src/compat/` as an optional runtime
+module, not as core policy:
+
+| Module | Role | x86_64 | arm64 |
+| --- | --- | --- | --- |
+| `src/compat/linux_persona.c` | Capability-backed Flow translator (`finte_linux_call`, verbs only; requires a Flow already marked `FINTE_PERSONA_LINUX`) | Supported | Supported (kernel/host capability persona only; no ring-3 Linux ELF) |
+| `src/compat/linux_x86_64.c` | Ring-3 Linux syscall surface for 64-bit ELF (`syscall` instruction) and a.out (`abi32` + int 0x80) | Supported | Not compiled; `linux_stub.c` returns ENOSYS |
+| `src/compat/linux_stub.c` | Non-x86_64 fail-closed stubs for ring-3 Linux syscall symbols | Not compiled | Compiled |
+| `src/compat/compat_runtime.c` | Architecture capability query (`FINTE_COMPAT_CAP_*`) used by guards/tests | Persona + ELF + a.out + 32-bit | Persona only |
+| `src/compat/linux_guest.c` | Capability-persona demo Flow | Supported | Supported (shared core selftest) |
+
+Boundary enforcement:
+
+- **Compile-time isolation.** `linux_x86_64.c` has a compile guard rejecting
+  non-x86_64 builds and is listed only in x86_64 host/kernel source sets.
+  arm64 links `linux_stub.c` (which itself rejects x86_64 compilation). The
+  x86-only Linux ELF loader, Linux initial stack, a.out loader, `uselib`,
+  low compat stack and Linux clone/fork/exec paths in `src/core/process.c` are
+  wrapped in `#if defined(FINTE_ARCH_X86_64)`; arm64 gets explicit ENOSYS
+  stubs instead.
+- **Entry guards.** `usermode_run_common()` rejects ring-3 Linux launches on
+  architectures without `FINTE_COMPAT_CAP_LINUX_ELF` with `FINTE_ERR_NOSYS`;
+  arm64 `SVC` rejects a `FINTE_PERSONA_LINUX` flow with Linux `ENOSYS` rather
+  than dispatching native syscalls; the native `finte_proc_syscall()` gate
+  rejects Linux-persona flows; `finte_linux_call()`/`finte_linux_bootstrap()`
+  require the Flow to be `FINTE_PERSONA_LINUX` (a native Flow cannot opt in to
+  compatibility translation accidentally).
+- **Capability-backed adapters.** The x86 runtime is a trusted translator,
+  but file/process/memory operations route through the existing
+  capability-checked core adapters: path resolution requires a readable
+  namespace capability (`finte_path_resolve_flow`/`finte_proc_path_stat`),
+  descriptors reference capability-backed file objects/OFDs
+  (`finte_proc_fd_*`), and mappings/data live in the process's owned address
+  space through validated copy-in/out helpers. It does not grant ambient
+  filesystem/service/device authority or widen the native capability model.
+  The older capability persona (`src/compat/linux_persona.c`) continues to
+  validate every verb directly with `finte_cap_check`.
+- **RWX confinement.** Native ELF/stack/mmap mappings are W^X. Historical
+  a.out RWX is only accepted after the a.out loader explicitly sets the
+  private address space's `allow_rwx` opt-in; `uselib` requires `abi32` and
+  that opt-in; `finte_as_map` rejects RWX whenever it is clear.
+- **Explicit arm64 policy.** Ring-3 Linux ELF, Linux 1.0 a.out and 32-bit
+  compatibility are **unsupported on arm64**. `make arm64-test` and
+  `make arm64-uefi-test` assert the boot marker
+  `arm64 compat: persona=supported linux-elf=unsupported a.out32=unsupported
+  guard=OK`; the guard also verifies `finte_usermode_linux_run()` returns
+  `FINTE_ERR_NOSYS` on arm64. The capability persona translator (used by
+  kernel/host demos and shared selftests) remains available on arm64; no
+  ring-3 Linux syscall entry exists there.
+
 ## Ring-3 static Linux ELF path
 
 There is a second Linux surface for real binaries, implemented in
-`src/core/linux_user.c` and reached from the x86_64 `syscall` instruction.
+`src/compat/linux_x86_64.c` (dispatched only for `FINTE_PERSONA_LINUX` flows,
+and only compiled on x86_64) and reached from the x86_64 `syscall`
+instruction.
 **This surface is x86_64-only.** The AArch64 port does not dispatch Linux
 `svc` syscalls and has no 32-bit compatibility execution entry; ARM64
 processes use the native EL0 ABI and the capability persona only. On x86_64
@@ -256,7 +310,9 @@ The same setup is shared by the host simulator (`finte compat`) and the kernel (
 
 Unsupported numbers return `-ENOSYS`.
 
-The authoritative constants are in `src/include/finte/compat_linux.h`; the implementation is `src/core/compat_linux.c`.
+The authoritative constants are in `src/include/finte/compat_linux.h`; the
+capability-persona implementation is `src/compat/linux_persona.c`, and the
+ring-3 x86_64 runtime is `src/compat/linux_x86_64.c`.
 
 ## Return convention
 
@@ -294,8 +350,9 @@ The core's `fret_t` status/value split is preserved underneath; the persona flat
 
 - **The capability-flow persona runs in the kernel address space.** The old
   `finte_linux_call` translator operates on Finte handles and capabilities in
-  ring 0. The ring-3 static ELF path (`linux_user.c`) is the isolated one; it
-  has a private address space but a narrower syscall surface.
+  ring 0. The ring-3 static ELF path (`src/compat/linux_x86_64.c`) is the
+  isolated one; it has a private address space and a narrower syscall surface,
+  is compiled only for x86_64, and is guarded by persona/architecture checks.
 - **Limited loader inputs.** Static-pie ET_DYN, in-window and standard
   non-PIE ET_EXEC, and musl `PT_INTERP` binaries work. The main image can
   come from the initrd or a mounted disk; the interpreter path is read from
@@ -335,7 +392,19 @@ The core's `fret_t` status/value split is preserved underneath; the persona flat
   Finte's structures, not the exact Linux layout.
 - **x86_64 only for the Linux ELF and a.out paths.** The arm64 port runs the
   native user ABI and the capability persona only; its Linux `svc` syscall
-  personality and 32-bit compatibility execution entry are not wired.
+  personality and 32-bit compatibility execution entry are not wired. This is
+  enforced by compile-time source selection, stubs returning ENOSYS, the arm64
+  SVC persona guard, `usermode_run_common` returning `FINTE_ERR_NOSYS`, and
+  the arm64 boot marker checked by both arm64 tests.
+- **Negative/security fixtures.** `make linux-test` also runs the static
+  no-libc `linux_negative.elf` fixture (`tools/linux_negative.c`): unknown
+  syscall -> `-ENOSYS`, invalid user pointer -> `-EFAULT`, `/../` path escape
+  rejected, `arch_prctl(ARCH_SET_GS)` -> `-EINVAL`, and a Linux-persona
+  `int 0x80` attempt must return `-1` instead of reaching the native syscall
+  table (`[linux-neg] enosys=1 efault=1 escape=1 arch_gs=1 gate=1 OK`). The
+  a.out test also runs the existing `aout_badentry.elf` rejection fixture and
+  verifies no fault/watchdog strike; host `test_persona`/`test_process_space`
+  check persona bootstrap/call guards and RWX opt-in confinement.
 
 ## Security properties
 
@@ -344,6 +413,9 @@ isolation:
 
 - Linux processes enter at CPL3 with a private PML4; the kernel identity map
   stays supervisor-only.
+- Only `FINTE_PERSONA_LINUX` flows can use the Linux syscall table; native
+  flows and the native `int 0x80`/`svc` gates are closed to cross-persona
+  dispatch, and the x86 runtime is excluded from arm64 builds.
 - User pointers are range-checked and copied page by page with copy-in/out.
 - `arch_prctl(ARCH_SET_GS)` is rejected because the kernel owns GS.
 - The old capability persona still ends every path in `finte_cap_check`.
@@ -355,17 +427,19 @@ shared/priority futexes and `FUTEX_REQUEUE`.
 ## Adding a syscall
 
 1. Add the number to `src/include/finte/compat_linux.h`.
-2. Add a `case` in `src/core/compat_linux.c`.
+2. Add a `case` in `src/compat/linux_persona.c` for the capability persona
+   (or `src/compat/linux_x86_64.c` for the x86-only ring-3 runtime).
 3. Translate arguments into a native verb or a persona helper.
 4. Validate the relevant capability through the core.
 5. Return a Linux-shaped result (`>= 0` or `-errno`).
-6. Add a test in `src/tests/test_main.c` using a non-running persona flow.
+6. Add a test in `src/tests/test_main.c` using a non-running persona flow and,
+   for ring-3/security behavior, a negative fixture in `linux-test`/`aout-test`.
 
 Do not add a syscall-shaped path to the core. If the operation is useful natively, add a verb; if it is naming/ABI policy, keep it in the persona.
 
 ## Example guest
 
-The demo guest (`src/core/guest_linux.c`) performs:
+The demo guest (`src/compat/linux_guest.c`) performs:
 
 ```c
 int64_t fd = lx(f, FINTE_NR_openat, AT_FDCWD, "/hello.txt", O_RDONLY, ...);

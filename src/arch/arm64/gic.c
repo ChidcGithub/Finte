@@ -142,6 +142,13 @@ void arm64_sync_handler(uint64_t *frame)
     if (from_el0 && ec == 0x15u) { /* SVC from AArch64 EL0 */
         fflow_t *f = finte_flow_current();
         fproc_t *p = (f && f->user) ? (fproc_t *)f->user : NULL;
+        if (f && p && f->persona == FINTE_PERSONA_LINUX) {
+            /* T5.2 boundary: ring-3 Linux ELF/a.out is x86_64-only. Fail
+             * closed with Linux ENOSYS instead of dispatching native syscalls
+             * for a Linux-persona flow. */
+            frame[0] = (uint64_t)-(int64_t)38;
+            return;
+        }
         uint64_t nr = frame[8];
         uint64_t a0 = frame[0];
         uint64_t a1 = frame[1];

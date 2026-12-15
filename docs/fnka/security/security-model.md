@@ -164,8 +164,14 @@ map arbitrary physical memory or program arbitrary device registers.
 - Boot Protocol v1 is validated and PMM consumes the memory map; ACPI/DTB
   discovery is not yet parsed into a full platform/device model, and arm64
   lacks ACPI/DTB/GICv3/SMMU support for physical hardware.
-- The kernel-resident Linux compatibility surfaces remain separate from the
-  native Flow capability table in part; arm64 has no Linux `svc` personality.
+- Compatibility runtimes are isolated under `src/compat/` with compile/persona
+  guards: the Linux translator requires `FINTE_PERSONA_LINUX`; the x86_64
+  ring-3 runtime routes file/process/memory operations through
+  capability-checked namespace/fd/address-space adapters, closes the native
+  syscall gate to Linux-persona flows and is excluded from arm64 (ENOSYS stubs
+  + SVC guard; explicit test markers). Historical a.out RWX requires the
+  private-space `allow_rwx` opt-in; native mappings remain W^X. Full POSIX
+  permission semantics beyond the shared namespace/UID checks remain a limit.
 - The global core lock serializes verbs; a blocking or long-running verb can
   affect other CPUs, and lock-order stress coverage is limited.
 - No audit log beyond counters; fixed pools/user virtual layout; no KASLR or

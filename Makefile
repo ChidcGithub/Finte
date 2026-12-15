@@ -60,17 +60,18 @@ ARM64_USER_ELF := $(addprefix $(BUILD)/arm64/,$(addsuffix .elf,$(USER_PROGS)))
 
 HEADERS := $(wildcard src/include/finte/*.h) $(wildcard src/arch/x86_64/*.h)
 CORE_SRC := src/core/util.c src/core/object.c src/core/cap.c src/core/arena.c src/core/channel.c \
-            src/core/flow.c src/core/sched.c src/core/pathsvc.c src/core/device.c src/core/verb.c src/core/compat_linux.c \
-            src/core/linux_user.c \
-            src/core/demo.c src/core/guest_linux.c src/core/selftest.c src/core/initrd.c \
+            src/core/flow.c src/core/sched.c src/core/pathsvc.c src/core/device.c src/core/verb.c \
+            src/compat/compat_runtime.c src/compat/linux_persona.c \
+            src/core/demo.c src/compat/linux_guest.c src/core/selftest.c src/core/initrd.c \
             src/core/disk.c src/core/lfc1.c src/core/ext4.c src/core/ntfs.c src/core/file.c \
             src/core/lock.c src/core/cas.c src/core/ansi.c src/core/watchdog.c \
             src/core/bootinfo.c src/core/pmm.c src/core/process.c src/core/service.c \
             src/core/net.c src/core/fat.c src/core/account.c
-HOST_SRC := $(CORE_SRC) src/host/hal_host.c src/host/blk_host.c src/host/process_host.c \
+HOST_SRC := $(CORE_SRC) src/compat/linux_x86_64.c \
+            src/host/hal_host.c src/host/blk_host.c src/host/process_host.c \
             src/host/main.c src/host/bench.c src/tests/test_main.c
 
-KERNEL_SRC := $(CORE_SRC) src/arch/x86_64/kmain.c src/arch/x86_64/hal_x86.c \
+KERNEL_SRC := $(CORE_SRC) src/compat/linux_x86_64.c src/arch/x86_64/kmain.c src/arch/x86_64/hal_x86.c \
               src/arch/x86_64/faults.c src/arch/x86_64/post.c src/arch/x86_64/libc.c \
               src/arch/x86_64/vga.c src/arch/x86_64/fb.c \
               src/arch/x86_64/input.c src/arch/x86_64/scroll.c \
@@ -84,7 +85,8 @@ KERNEL_ASM := src/arch/x86_64/context.S src/arch/x86_64/faults.S src/arch/x86_64
 KERNEL_OBJ := $(patsubst %.c,$(BUILD)/kobj/%.o,$(KERNEL_SRC)) \
               $(patsubst %.S,$(BUILD)/kobj/asm/%.o,$(KERNEL_ASM))
 
-ARM64_SRC := $(CORE_SRC) src/arch/arm64/kmain_arm64.c src/arch/arm64/hal_arm64.c \
+ARM64_SRC := $(CORE_SRC) src/compat/linux_stub.c \
+             src/arch/arm64/kmain_arm64.c src/arch/arm64/hal_arm64.c \
              src/arch/arm64/mmu.c src/arch/arm64/gic.c src/arch/arm64/process.c \
              src/arch/arm64/virtio_blk.c src/arch/arm64/string.c
 ARM64_ASM := src/arch/arm64/entry.S src/arch/arm64/context.S \
@@ -183,6 +185,7 @@ arm64-test: arm64 $(BUILD)/disk-test.img $(BUILD)/swap.img
 	    grep -q "arm64 user: init.elf PASS" $(BUILD)/arm64.log && \
 	    grep -q "arm64 procs: PASS" $(BUILD)/arm64.log && \
 	    grep -q "arm64 abi: PASS" $(BUILD)/arm64.log && \
+	    grep -q "arm64 compat: persona=supported linux-elf=unsupported a.out32=unsupported guard=OK" $(BUILD)/arm64.log && \
 	    grep -Fq "abi] space=OK user=OK fork=OK wait=OK cow=OK filemap=OK exec=OK signal=OK sigset=OK job=OK pgroup=OK alarm=OK cputime=OK fdtab=OK vm=OK cap=OK service=OK bad=OK dyn=OK libc=OK churn=OK blocked=OK" $(BUILD)/arm64.log && \
 	    grep -Fq "procs] ipc=OK isolation=OK shm=OK arena=OK time=OK preempt=OK fault=OK" $(BUILD)/arm64.log; then \
 	  echo "arm64 boot test: OK"; \
@@ -613,6 +616,13 @@ $(BUILD)/musl_suid_driver.elf: $(LINUX_FIXTURES)/musl_suid_driver.elf
 	@mkdir -p $(BUILD)
 	cp $< $@
 
+$(BUILD)/linux-negative.elf: tools/linux_negative.c
+	@mkdir -p $(BUILD)
+	$(CC) -m64 -march=x86-64 -mtune=generic -mno-avx -mno-avx2 \
+	  -std=c11 -O2 -ffreestanding -fno-builtin -fno-pic -fno-pie \
+	  -fno-stack-protector -nostdlib -static -no-pie \
+	  -Wl,-e,_start -o $@ $<
+
 # One lfc1 image carries the dynamic test and the musl interpreter/libc. The
 # kernel uses it through the mounted disk path for PT_INTERP loading. The same
 # volume carries the permission-test files with explicit owner metadata.
@@ -713,13 +723,15 @@ linux-fixtures:
 $(BUILD)/initrd-linux.bin: $(wildcard src/ramdisk/*) $(BUILD)/musl_hello.elf \
                            $(BUILD)/musl_pthread.elf $(BUILD)/musl_exec.elf \
                            $(BUILD)/musl_stack.elf \
-                           $(BUILD)/musl_suid_driver.elf tools/mkinitrd.py
+                           $(BUILD)/musl_suid_driver.elf \
+                           $(BUILD)/linux-negative.elf tools/mkinitrd.py
 	$(PYTHON) tools/mkinitrd.py --dir src/ramdisk --out $@ \
 	  --extra musl_hello.elf=$(BUILD)/musl_hello.elf \
 	  --extra musl_pthread.elf=$(BUILD)/musl_pthread.elf \
 	  --extra musl_exec.elf=$(BUILD)/musl_exec.elf \
 	  --extra musl_suid_driver.elf=$(BUILD)/musl_suid_driver.elf \
-	  --extra musl_stack.elf=$(BUILD)/musl_stack.elf
+	  --extra musl_stack.elf=$(BUILD)/musl_stack.elf \
+	  --extra linux_negative.elf=$(BUILD)/linux-negative.elf
 
 $(BUILD)/finte-linux.img: $(BUILD)/boot.bin $(BUILD)/stage2.bin \
                           $(BUILD)/kernel64.bin $(BUILD)/initrd-linux.bin \

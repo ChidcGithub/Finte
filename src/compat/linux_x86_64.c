@@ -1,16 +1,23 @@
 /* Linux x86_64 syscall personality for ring-3 static binaries.
  *
- * The native Finte ABI stays unchanged.  A process whose Flow carries
- * FINTE_PERSONA_LINUX enters through the syscall instruction instead of
- * int 0x80 and sees Linux numbers/results here.  The first milestone is a
- * real static-pie musl program: TLS via arch_prctl, the Linux initial stack,
- * writev, brk/mmap, clock_gettime, getrandom and exit_group. */
+ * T5.2 compatibility runtime module: this file is compiled only for x86_64
+ * and dispatched only for FINTE_PERSONA_LINUX flows entering via the Linux
+ * `syscall` instruction (64-bit ELF) or compatibility-mode int 0x80 (a.out).
+ * The native Finte ABI stays unchanged. File, process and memory operations
+ * below route through the capability-checked core adapters (namespace path
+ * resolution, fd/file-capability tables, address-space maps); the Linux
+ * syscall number translation never widens the native capability model. */
 #include "finte/finte.h"
 #include "finte/process.h"
 #include "finte/hal.h"
 #include "finte/net.h"
 #include "finte/account.h"
 #include "finte/compat_linux.h"
+#include "finte/compat_runtime.h"
+
+#if !defined(FINTE_ARCH_X86_64)
+#error "linux_x86_64.c is an x86_64-only compatibility runtime module"
+#endif
 
 #define LX_EFAULT   14
 #define LX_EINVAL   22
@@ -1550,8 +1557,9 @@ int64_t finte_linux32_proc_syscall(fproc_t *p, uint32_t nr,
                                    const uint32_t args[6], void *frame)
 {
     fflow_t *f = lx_flow();
-    if (!f || !p) {
-        return lx_err(LX_EINVAL);
+    if (!f || !p || !p->abi32 || !p->flow ||
+        p->flow->persona != FINTE_PERSONA_LINUX) {
+        return lx_err(LX_ENOSYS);
     }
     switch (nr) {
     case 1: /* exit */
@@ -1872,8 +1880,9 @@ uint64_t finte_linux_proc_syscall(fproc_t *p, uint64_t nr,
 {
     fflow_t *f = lx_flow();
     (void)frame;
-    if (!f || !p) {
-        return (uint64_t)lx_err(LX_EINVAL);
+    if (!f || !p || !p->flow || p->abi32 ||
+        p->flow->persona != FINTE_PERSONA_LINUX) {
+        return (uint64_t)lx_err(LX_ENOSYS);
     }
     switch (nr) {
     case FINTE_NR_write:

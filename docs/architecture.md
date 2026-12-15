@@ -407,10 +407,13 @@ See [compat.md](compat.md) for supported numbers, return conventions and limitat
 
 ### 8.1 Ring-3 Linux ELF and dynamic loader
 
-`src/core/linux_user.c` is a separate syscall surface for user processes
-whose Flow carries `FINTE_PERSONA_LINUX`. It does not go through capability
-fds; it uses the process fd table, private address space and copy-in/copy-out
-helpers in `src/core/process.c`.
+`src/compat/linux_x86_64.c` is the x86_64-only ring-3 compatibility runtime
+for user processes whose Flow carries `FINTE_PERSONA_LINUX` (compiled only for
+x86_64; arm64 links fail-closed ENOSYS stubs and rejects the Linux persona at
+SVC). It uses the process fd table, private address space and validated
+copy-in/copy-out helpers in `src/core/process.c`; path/file/process operations
+route through the capability-checked namespace/OFD adapters. Native syscall
+gates are closed to Linux-persona flows. See [compat.md](compat.md).
 
 - `proc_load_elf_linux` maps ET_DYN segments at the bottom of the 4 GiB user
   window and maps ET_EXEC at its link address, including the standard
@@ -810,8 +813,10 @@ firmware-call window. Platform-specific boot data and UEFI hooks live in
   (`arm64 user: init.elf PASS`, including service RPC/auth/kill/restart/stop
   checks) and the four-process IPC/shared-memory/preemption demo at EL0. The
   arm64 port has no kernel shell; `arm64-disk-test` exercises lfc1/ext4/NTFS
-  directly from `kmain_arm64`. The Linux syscall persona remains
-  x86_64-numbered.
+  directly from `kmain_arm64`. The Linux ring-3 syscall runtime is explicitly
+  unsupported on arm64 (compile-time excluded, ENOSYS stubs/SVC guard, tested
+  by the `arm64 compat: ... guard=OK` marker); the capability persona remains
+  arch-neutral for kernel/host demos.
 - The public CPU/context fields are neutral (`hw_id`, `timer_mode`,
   `addr_space`, `sp`), so adding another platform does not change core code.
 

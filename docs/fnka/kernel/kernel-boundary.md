@@ -66,7 +66,7 @@ and receiving resources through capabilities.
 | Disk manager and lfc1/ext4/NTFS | Level 0 | In-kernel |
 | Shell | Level 0 | In-kernel shell |
 | `init.elf` and `ipc.elf` | Level 2 | x86 ring-3 and arm64 EL0 demo processes |
-| Linux persona | Level 0 | In-kernel translation layer |
+| Linux persona | Level 0 (compat runtime module) | Capability translator (`src/compat/linux_persona.c`, arch-neutral) and x86_64-only ring-3 runtime (`src/compat/linux_x86_64.c` with compile/persona/ENOSYS guards); arm64 ring-3 Linux unsupported by explicit policy/test |
 | arm64 drivers/services | Level 0 | EL0 user mode and init/services exist; no SMMU-backed user-space device DMA path yet |
 
 The current x86_64 and arm64 UEFI loaders call `ExitBootServices` and clear
@@ -169,7 +169,11 @@ services, not the interrupt controller, timer or boot console.
   device-manager capability; there is no user-space device-manager service or
   driver matching/hotplug layer.
 - The native syscall ABI is not stable.
-- The Linux persona executes in the kernel.
+- The Linux capability persona runs in the kernel as a capability translator;
+  the x86_64 ring-3 Linux ELF/a.out runtime is a separately compiled
+  compatibility module (`src/compat/linux_x86_64.c`), excluded from arm64
+  (ENOSYS stubs + SVC guard) and requiring an explicit `FINTE_PERSONA_LINUX`
+  Flow.
 
 ## 8. Open questions
 

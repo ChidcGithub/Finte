@@ -190,7 +190,9 @@ fret_t finte_linux_bootstrap(fflow_t *f, uint16_t console_cap,
     if (!f) {
         return finte_ret(FINTE_ERR_INVAL, 0);
     }
-    f->persona = FINTE_PERSONA_LINUX;
+    if (f->persona != FINTE_PERSONA_LINUX) {
+        return finte_ret(FINTE_ERR_TYPE, 0);
+    }
     for (int i = 0; i < FINTE_MAX_CAPS; i++) {
         f->linux.fd_cap[i] = -1;
         f->linux.fd_pos[i] = 0;
@@ -837,7 +839,7 @@ static const lx_entry_t *lx_lookup(uint64_t nr)
 
 int64_t finte_linux_call(fflow_t *f, uint64_t nr, const uint64_t args[6])
 {
-    if (!f) {
+    if (!f || f->persona != FINTE_PERSONA_LINUX) {
         return -FINTE_EINVAL;
     }
     const lx_entry_t *entry = lx_lookup(nr);

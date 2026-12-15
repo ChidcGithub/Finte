@@ -6,8 +6,9 @@
   hardening and Phase 1/2 correctness work, covering the **Phase 3 Flow
   Execution Model** (T3.1/T3.2), **Phase 4 T4.1-T4.4** user-space
   init/service supervisor, filesystem service, driver host/device manager and
-  IPC endpoint/discovery improvements, and **Phase 5 T5.1** native ABI v1.0/SDK
-  stabilization in the core/userland. Unsupported architecture-specific
+  IPC endpoint/discovery improvements, and **Phase 5 T5.1-T5.2** native
+  ABI v1.0/SDK stabilization and compatibility-runtime isolation in the
+  core/userland. Unsupported architecture-specific
   behavior and partial user-ABI exposure remain documented as limits.
 
 ## Implemented in this pass — Phase 3 Flow execution model
@@ -70,6 +71,15 @@
 | Self-contained SDK assembly and sample app | Added `tools/mksdk.py` (`make sdk`) assembling headers (canonical `finte_abi.h` + libc/service/device/raw-syscall headers), x86_64/aarch64 `libfinte` archives, linker scripts, example source, docs, `manifest.json` and `ABI_VERSION`. Added `sdk/examples/abi_probe.c`, `sdk/README.md`, `docs/sdk.md`, `tools/build_sdk_app.sh` (builds both arches using only SDK include/lib/linker with `-Werror`) and `tools/qemu_sdk_test.sh` (dedicated shell-less BIOS/initrd boots SDK-built app as init.elf). | `tools/mksdk.py`, `tools/build_sdk_app.sh`, `tools/qemu_sdk_test.sh`, `sdk/examples/abi_probe.c`, `sdk/README.md`, `docs/sdk.md`, `Makefile` | `make sdk-test`: `native SDK ABI test: OK` with `[sdk] abi query=OK abi=1.0 max=270 features=0x1fff`, `require=OK`, `reject=OK`, `tail=OK`, `endpoints/tags=OK`, `namespace=OK`, `service audit=OK`, `[sdk] PASS`, `[boot] init SUCCESS`, no shell; arm64 sample link verified (ELF build). |
 | Docs/CI and counts | Updated ABI/syscall/userlib/SDK/testing/architecture/status docs, README/UPDATE; added `make sdk`, `make sdk-test` and CI step; updated host test count to 30 while kernel self-check stays 9 sections/422 checks. | `.github/workflows/build.yml`, `Makefile`, `docs/**`, `README.md` | All commands in verification block below executed. |
 
+## Implemented in this pass — Phase 5 T5.2 Linux compatibility runtime boundary
+
+| Area | Change | Key files | Verification |
+| --- | --- | --- | --- |
+| Compatibility module isolation and compile guards | Moved compatibility code into `src/compat/`: capability persona (`linux_persona.c`), x86_64 ring-3 Linux syscall runtime (`linux_x86_64.c`), arch capability policy (`compat_runtime.c`), arm64 fail-closed stubs (`linux_stub.c`) and guest demo (`linux_guest.c`). Added `compat_runtime.h` (`FINTE_COMPAT_CAP_*`, `finte_compat_*` queries). `linux_x86_64.c` is listed only in x86_64 host/kernel sources and has a compile-time `#error` guard; arm64 builds `linux_stub.c` returning ENOSYS. x86-only Linux ELF/a.out/uselib/initial-stack/clone/fork/exec blocks in `src/core/process.c` are wrapped in `FINTE_ARCH_X86_64` with arm64 stubs; `build-win.bat` updated. | `src/compat/*`, `src/include/finte/compat_runtime.h`, `src/core/process.c`, `Makefile`, `build-win.bat` | `make host`/`make arm64` build; host `test_persona` checks arch caps; arm64 boot tests assert `arm64 compat: persona=supported linux-elf=unsupported a.out32=unsupported guard=OK`. |
+| Runtime boundary enforcement | Kernel native syscall gate rejects Linux-persona flows; Linux syscall entry rejects non-Linux/`abi32` misuse; `finte_linux_call`/`finte_linux_bootstrap` require persona LINUX (native flows cannot enter the translator); `usermode_run_common` returns `FINTE_ERR_NOSYS` for Linux launches on unsupported arches; arm64 SVC handler returns Linux ENOSYS for Linux-persona flows; file/process/memory operations documented as capability-backed trusted translation (namespace path resolver, capability-backed fd/OFD table, owned address space copy/map helpers); a.out RWX strictly opt-in via `allow_rwx` and tested alongside native W^X. | `src/core/process.c`, `src/compat/{linux_x86_64,linux_persona,compat_runtime}.c`, `src/arch/arm64/gic.c`, `src/arch/arm64/kmain_arm64.c`, `src/include/finte/compat_runtime.h` | Host `test_persona`/`test_process_space` negative guards and RWX confinement; arm64 boot guard; existing `make linux-test`/`aout-test` still pass. |
+| Compatibility negative tests and fixture coverage | Added no-libc static x86_64 negative fixture `tools/linux_negative.c` built as `linux-negative.elf` into the Linux test initrd: checks unknown syscall ENOSYS, invalid user pointer EFAULT, `/../` path escape failure, `ARCH_SET_GS` EINVAL and Linux-persona `int 0x80` native-gate rejection. `qemu_linux_test.sh` runs it and requires `[linux-neg] enosys=1 efault=1 escape=1 arch_gs=1 gate=1 OK`. Existing `aout_badentry.elf` and musl fixture matrix remain covered; arm64 direct/UEFI tests assert unsupported-policy marker. | `tools/linux_negative.c`, `tools/qemu_linux_test.sh`, `Makefile`, `tools/qemu_arm64_uefi_test.sh`, `src/arch/arm64/kmain_arm64.c` | `make linux-test`: `Linux musl test: OK` including `[linux-neg] ... OK`; `make aout-test`: `Linux 1.0 a.out test: OK`; `make arm64-test`/`make arm64-uefi-test`: `arm64 compat: ... guard=OK`. |
+| Docs/status | Added runtime boundary/architecture policy, module matrix, guard/fixture docs and updated path references in compat/architecture/arm64/README/status/testing/security/kernel-boundary docs and UPDATE. | `docs/compat.md`, `docs/architecture.md`, `docs/fnka/README.md`, `docs/fnka/kernel/{testing,kernel-boundary}.md`, `docs/fnka/architecture/arm64.md`, `docs/architecture/implementation-status.md`, `docs/UPDATE.md`, `README.md` | All commands in verification block below executed. |
+
 ## Previously implemented (retained)
 
 - **Resource-bound namespaces:** `fnamespace_t` pool/real root views,
@@ -112,6 +122,7 @@ make arm64-test
   arm64 self-check: PASS (9 sections, 422 checks, 0 failures)
   arm64 smp flow: serial=OK parallel=OK fuel=OK status=OK max=4 cpus=f
   [init] abi=OK / [init] PASS / arm64 user: init.elf PASS
+  arm64 compat: persona=supported linux-elf=unsupported a.out32=unsupported guard=OK
   arm64 abi: PASS
 
 make driver-test
@@ -157,11 +168,12 @@ make usersh-test
   build/usersh.log: sh: pipe failed / sh: fork failed / [usersh] sh exited (ok)
   counts.txt: wc: stdin lines=3 words=18 bytes=103
 
-make aout-test
-  Linux 1.0 a.out test: OK
-
 make linux-test
-  Linux musl test: OK (including pthread/clone/futex and network stages)
+  Linux musl test: OK (including pthread/clone/futex, network stages and
+  [linux-neg] enosys=1 efault=1 escape=1 arch_gs=1 gate=1 OK)
+
+make aout-test
+  Linux 1.0 a.out test: OK (including aout_badentry rejection, no fault)
 
 make qemu-test
   CLI boot test: OK
@@ -230,9 +242,14 @@ make account-test
   self-contained SDK with a QEMU-run sample app; remaining limits are separate
   unidirectional endpoint objects, move semantics, preemptive endpoint
   revocation, native Thread/Flow-group ring-3 verbs, ring-3 status/value
-  wrapper, wider driver/platform/SMMU coverage and later roadmap phases (T5.2
-  compatibility runtime, T5.3 platform/arm64 discovery/SMMU, T5.4 governance)
-  noted in the driver/threat/platform docs.
+  wrapper, wider driver/platform/SMMU coverage and later roadmap phases (T5.3
+  platform/arm64 discovery/SMMU, T5.4 governance) noted in the
+  driver/threat/platform docs. The compatibility runtime boundary (`T5.2`) is
+  isolated under `src/compat/`: the capability persona translates through
+  capability-checked adapters; the x86_64-only ring-3 ELF/a.out runtime has
+  compile/runtime/persona guards, negative fixtures and arm64 explicit
+  unsupported-policy tests; full POSIX/Linux compatibility and writable FS
+  service delegation remain out of scope.
 - **Drivers/platform:** kernel-critical drivers remain kernel-resident (ATA/
   AHCI/NVMe/xHCI/virtio/console/input/network/filesystems); x86 VT-d protects
   driver windows and the user-space edu driver is tested under QEMU VT-d, while
