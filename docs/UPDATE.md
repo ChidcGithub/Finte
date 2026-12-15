@@ -2,6 +2,38 @@
 
 Short notes only. GitHub releases carry the per-commit changes.
 
+## 2026-12-16 — spinlock lock-order checker and 4-CPU SMP stress stage
+
+- Added `src/core/lockdep.c` and `finte/lockdep.h`: a lightweight spinlock
+  dependency checker hooked into x86_64, arm64 and host `hal_spin_lock()`/
+  `hal_spin_unlock()`. It records per-CPU acquisition stacks, builds a global
+  lock-order graph, detects recursive acquisition, unlock-order mismatches and
+  lock-order cycles, and exposes lock/acquisition/violation counters plus a
+  synthetic cycle self-test (`finte_lockdep_self_test()`). Kernel self-check
+  prints `[post] lockdep: locks=... acquired=... violations=0 self-test=OK` and
+  fails if violations are observed.
+- Added `src/core/stress.c` and `finte/stress.h`: deterministic 4-Flow/8-Thread
+  Parallel Flow stress stage. Each Flow owns a pair of capacity-1 channels and
+  an arena; both Threads repeatedly allocate/free arena blocks and pages,
+  duplicate/drop caps and yield while primary/worker exchange blocking
+  channel messages across assigned CPUs. It validates exact roundtrip, message,
+  arena, cap and page counts, CPU coverage, all-dead Flow cleanup and zero
+  lockdep violations. Arm64 boot runs it after the SMP Flow checks
+  (`arm64 smp stress: flows=4 workers=8 roundtrips=96 messages=192 allocs=192
+  caps=192 pages=192 cpus=4 lockdep=OK status=OK`); x86 `hwtest` runs the same
+  stage on 4 CPUs (`[hw] smp stress=OK ... lockdep=OK`). QEMU/UEFI/arm64
+  scripts require the stress and lockdep markers.
+- Hardened the arm64 non-PMM heap fallback allocator with a spinlock so
+  concurrent 4-CPU page allocation/free is safe when boot info/PMM is absent;
+  the stress stage exercises this path as well as the PMM path under UEFI.
+- Verified: host 32 tests (`deadlock detection` checks lockdep self-test and
+  zero violations) and `./build/finte selfcheck` (9 sections/435 checks,
+  `lockdep: locks=6 acquired=4479 violations=0 self-test=OK`); x86 `qemu-test`
+  `[hw] PASS` with 4-CPU stress/lockdep; `arm64-test` `arm64 boot test: OK`
+  with stress/lockdep and full ABI/user/procs suite; kernel size 384,512 bytes
+  (<0x60000); `qemu-uefi-test`, `arm64-uefi-test`, platform/SMMU/driver and
+  remaining regression targets pass.
+
 ## 2026-12-16 — cross-architecture syscall conformance matrix and Linux gaps
 
 - Added canonical `FINTE_NATIVE_SYSCALL_MATRIX` (`src/include/finte/

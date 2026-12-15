@@ -5,6 +5,7 @@
 #include "finte/selftest.h"
 #include "finte/compat_runtime.h"
 #include "finte/platform.h"
+#include "finte/stress.h"
 
 extern char __bss_end[];
 extern void arm64_mmu_init(const fboot_info_t *bi);
@@ -580,6 +581,21 @@ void kmain_arm64(uint64_t boot_arg, uint64_t magic)
         hal_console_write(buf, (size_t)n);
     }
 
+    fsmp_stress_result_t stress;
+    int strc = finte_smp_stress_run(&stress);
+    n = finte_format(buf, sizeof(buf),
+                     "arm64 smp stress: flows=%u workers=%u roundtrips=%u "
+                     "messages=%u allocs=%u caps=%u pages=%u cpus=%u "
+                     "lockdep=%s status=%s\n",
+                     (unsigned)stress.flows, (unsigned)stress.workers,
+                     (unsigned)stress.roundtrips,
+                     (unsigned)stress.messages, (unsigned)stress.allocs,
+                     (unsigned)stress.caps, (unsigned)stress.pages,
+                     (unsigned)stress.cpus,
+                     stress.lockdep_violations == 0 ? "OK" : "FAIL",
+                     strc == 0 ? "OK" : "FAIL");
+    hal_console_write(buf, (size_t)n);
+
     hal_timer_start_cpu();
     hal_irq_enable();
 
@@ -600,5 +616,6 @@ void kmain_arm64(uint64_t boot_arg, uint64_t magic)
     hal_console_write(buf, (size_t)n);
 
     hal_irq_disable();
-    hal_exit((rc == 0 && urc == 0 && prc == 0 && arc == 0) ? 0 : 1);
+    hal_exit((rc == 0 && urc == 0 && prc == 0 && arc == 0 &&
+              strc == 0) ? 0 : 1);
 }

@@ -41,6 +41,10 @@ for pat in \
     'arm64 smp: 3 application processor(s) online, 4 cpu(s) total' \
     'arm64 smp: hits=2/2/2/2' \
     'arm64 smp flow: serial=OK parallel=OK fuel=OK status=OK' \
+    'arm64 smp stress: flows=4 workers=8 roundtrips=96 messages=192 allocs=192 caps=192 pages=192' \
+    'lockdep=OK status=OK' \
+    '[post] lockdep: locks=' \
+    'violations=0 self-test=OK' \
     'arm64 disk: 2 block device(s)' \
     'arm64 disk: hd0p1 lfc1 label=FINTE_LFC1' \
     'arm64 user: init.elf PASS' \

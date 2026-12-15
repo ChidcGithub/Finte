@@ -157,9 +157,10 @@ if (!t && 0) {
 }
 ```
 
-The `&& 0` disables stealing. Current `smp` output reports `steals=0`. Re-enable
-only after a stress run covering wake/switch races on multiple CPUs, and update
-the docs with the result.
+The `&& 0` disables stealing. Current `smp` output reports `steals=0`. The
+deterministic 4-CPU SMP stress/lockdep stage covers blocking channel
+wake/switch paths, but re-enable stealing only after sustained stress coverage
+of migration and wake/switch races, and update the docs with the result.
 
 ## 8. Idle and IPI behavior
 
@@ -238,6 +239,12 @@ Remaining target work:
 - `arm64 smp flow: serial=OK parallel=OK fuel=OK status=OK max=4 cpus=f`:
   4-CPU arm64 simultaneous Parallel Flow execution, Serial non-overlap and
   shared Fuel accounting.
+- `arm64 smp stress: flows=4 workers=8 roundtrips=96 messages=192 allocs=192 caps=192 pages=192 cpus=4 lockdep=OK status=OK`
+  and x86 4-CPU `[hw] smp stress=OK ... lockdep=OK`: four Parallel Flows with
+  two Threads each run blocking channel round-trips, arena/cap churn and page
+  allocation/free while the spinlock lock-order checker (`src/core/lockdep.c`)
+  verifies zero recursive/unbalanced/cyclic acquisitions. The self-check
+  reports `[post] lockdep: locks=... acquired=... violations=0 self-test=OK`.
 - `services`: multi-CPU service run and migration exercise.
 - `make qemu-test` / `make qemu-uefi-test`: shell, `hwtest` SMP selfcheck and
   demo under SMP.

@@ -4,6 +4,7 @@
 #endif
 
 #include "finte/finte.h"
+#include "finte/lockdep.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -63,12 +64,14 @@ void hal_cpu_mark_online(uint32_t index)
 
 void hal_spin_lock(volatile int *lock)
 {
+    finte_lockdep_acquire(lock);
     *lock = 1;
 }
 
 void hal_spin_unlock(volatile int *lock)
 {
     *lock = 0;
+    finte_lockdep_release(lock);
 }
 
 void hal_cpu_wake(uint32_t index)

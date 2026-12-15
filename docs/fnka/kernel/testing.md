@@ -35,7 +35,7 @@ a named platform.
 | Kernel self-tests | Controlled kernel environment | 435 checks, 9 sections |
 | QEMU boot tests | Startup, shell, exceptions, timers, platform discovery/GIC/SMMU probe | `make qemu-test`, `make qemu-uefi-test`, `make arm64-test`, `make arm64-gicv3-test`, `make arm64-smmu-test`, `make arm64-uefi-test`, `make arm64-uefi-smmu-test`, `make arm64-uefi-driver-test` |
 | Integration tests | Userland, IPC, storage, drivers | `make qemu-disk-test`, `procs`, `services`, arm64 disk tests |
-| Stress/negative tests | Concurrency, allocation pressure, repeated teardown, malformed input, denial paths | PMM churn/fragmentation host test, malformed ELF/DTB/ACPI, namespace/auth/device denials, VT-d fault/restart; no sustained SMP/lockdep suite |
+| Stress/negative tests | Concurrency, allocation pressure, repeated teardown, malformed input, denial paths | PMM churn/fragmentation host test, malformed ELF/DTB/ACPI, namespace/auth/device denials, VT-d fault/restart, deterministic 4-CPU 4-Flow/8-Thread SMP stress stage (blocking channels, arenas, caps, page allocation/free) with lock-order dependency checking on x86 `hwtest` and arm64 boot; sustained long-duration SMP stress remains a gap |
 | Hardware qualification | Selected physical systems | x86_64 bare metal/VMware recorded; arm64 checklist pending |
 
 ## 3. Current commands
@@ -102,6 +102,7 @@ matrix.
 | Interrupt dispatch | Passing | Passing | x86 IDT/APIC; arm64 GICv2/GICv3 from discovered bases; minimal wired SPI registration used by SMMU event IRQ |
 | Timer operation | Passing | Passing | x86 PIT/LAPIC; arm64 platform timer PPI (default 30) at 100 Hz |
 | SMP startup | Passing | Passing | x86 and arm64 up to 8 CPUs (discovery-bounded); 4-CPU tests |
+| SMP stress/lockdep | Passing (`make qemu-test` 4-CPU `hwtest`) | Passing (`make arm64-test`, arm64 platform/UEFI targets) | `src/core/lockdep.c` wraps HAL spinlocks and reports cycles/unbalanced/recursive acquisitions; `src/core/stress.c` runs 4 parallel Flows x2 Threads with capacity-1 blocking channels, arena/cap churn and page alloc/free (`arm64 smp stress: flows=4 workers=8 roundtrips=96 messages=192 allocs=192 caps=192 pages=192 cpus=4 lockdep=OK status=OK`, `[hw] smp stress=OK ... lockdep=OK`); work stealing remains disabled |
 | Work stealing | Disabled | N/A | `steal_one()` guarded by `&& 0` |
 | Flow lifecycle | Passing | Passing | Core checks cover states, illegal transitions, suspend/resume, terminate quiescence, Flow Groups; `hwtest` reruns on 4-CPU x86 |
 | Thread execution entity | Passing | Passing | Bounded Flow Thread sets, Serial/Parallel, shared Fuel, join/exit/fault; native `THREAD_CREATE`/`JOIN`/`EXIT` user Threads sharing Flow address space/file table with private 32-slot capability tables copied from the creator, per-Thread exit codes and process-exit/fault sibling cancellation, per-Thread TLS base via `THREAD_SET_TLS`/`GET_TLS`, per-Thread blocked signal masks (inherited at `THREAD_CREATE`, changed via `SIGPROCMASK`, restored by `SIGRETURN`), and per-Thread capability slot masks/rights ceilings (`THREAD_CREATE` flag bit 0 / `thread_create_restricted`, inherited/intersected, enforced across checks/grants/installs); host isolation assertions in `flow threads/fuel` and `thread.elf` on x86_64 and arm64 |
@@ -128,12 +129,16 @@ matrix.
 - No fd-table stress test beyond 256 descriptors or across concurrent closes;
   the 80-file disk test covers the former capability-slot limit.
 - x86_64 process ABI runs on one CPU; arm64 covers 4 CPUs. Simultaneous
-  fork/sleep/migration is not stress-tested.
+  fork/sleep/migration is not stress-tested; the deterministic 4-CPU kernel
+  stress stage covers blocking channels/arenas/caps/page allocation and
+  lockdep, not user-process migration or sustained load.
 - No virtio IRQ or queue-stress test; the arm64 block driver is polled.
 - No work-stealing stress test; stealing is disabled.
 - Parallel Flow and shared-Fuel tests exist on host, 4-CPU x86 `hwtest`,
-  `thread.elf` and arm64 4-CPU SMP; broad sustained SMP stress/lockdep and
-  user-space synchronization primitives remain open. Per-Thread TLS, signal
+  `thread.elf` and arm64 4-CPU SMP; the deterministic 4-CPU SMP stress stage
+  and lock-order checker run in x86 `hwtest` and arm64 boot, while sustained
+  long-duration SMP stress, work-stealing stress and user-space synchronization
+  primitives remain open. Per-Thread TLS, signal
   masks, private capability tables and capability restriction masks are
   covered by `thread.elf`, `ABI contract` and host `flow threads/fuel`;
   `linux-sigthread.elf` and `linux-threads.elf` cover x86_64 Linux

@@ -6,6 +6,7 @@
 #include "finte/initrd.h"
 #include "finte/selftest.h"
 #include "finte/net.h"
+#include "finte/stress.h"
 #include "finte/account.h"
 #include "shell.h"
 #include "input.h"
@@ -1699,6 +1700,18 @@ static void cmd_hwtest(const sh_ctx_t *ctx)
               sc == 0 ? "OK" : "FAIL", report.sections, report.checks,
               report.failures);
     ok = ok && sc == 0 && report.failures == 0;
+
+    fsmp_stress_result_t stress;
+    int strc = finte_smp_stress_run(&stress);
+    sh_printf("[hw] smp stress=%s flows=%u workers=%u roundtrips=%u "
+              "messages=%u allocs=%u caps=%u pages=%u cpus=%u lockdep=%s\n",
+              strc == 0 ? "OK" : "FAIL", (unsigned)stress.flows,
+              (unsigned)stress.workers, (unsigned)stress.roundtrips,
+              (unsigned)stress.messages, (unsigned)stress.allocs,
+              (unsigned)stress.caps, (unsigned)stress.pages,
+              (unsigned)stress.cpus,
+              stress.lockdep_violations == 0 ? "OK" : "FAIL");
+    ok = ok && strc == 0 && stress.lockdep_violations == 0;
 
     int prc = finte_proc_demo();
     sh_printf("[hw] procs=%s\n", prc == 0 ? "OK" : "FAIL");

@@ -110,6 +110,14 @@ if ! grep -Fq '[conform] matrix=101 arch=arm64 OK' "$LOG"; then
     echo "missing: native per-syscall conformance matrix"
     ok=0
 fi
+if ! grep -Eq 'arm64 smp stress: flows=4 workers=8 roundtrips=96 messages=192 allocs=192 caps=192 pages=192 cpus=[2-9] lockdep=OK status=OK' "$LOG"; then
+    echo "missing: arm64 SMP stress/lockdep stage"
+    ok=0
+fi
+if ! grep -Eq '\[post\] lockdep: locks=[1-9][0-9]* acquired=[1-9][0-9]* violations=0 self-test=OK' "$LOG"; then
+    echo "missing: lockdep self-check"
+    ok=0
+fi
 
 if [ "$ok" -eq 1 ]; then
     echo "arm64 UEFI test: OK"

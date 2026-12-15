@@ -21,6 +21,8 @@ if grep -q "pipeline=OK" build/cli.log &&
    grep -q "wc: hello.txt lines=3 words=18 bytes=103" build/cli.log &&
    grep -Fq 'The core has no path namespace: this ramdisk is persona policy.' build/cli.log &&
    grep -q "\[hw\] PASS" build/cli.log &&
+   grep -Eq "\[hw\] smp stress=OK flows=4 workers=8 roundtrips=96 messages=192 allocs=192 caps=192 pages=192 cpus=[2-9] lockdep=OK" build/cli.log &&
+   grep -Eq "\[post\] lockdep: locks=[1-9][0-9]* acquired=[1-9][0-9]* violations=0 self-test=OK" build/cli.log &&
    grep -q "Finte 0.0.2" build/cli.log &&
    grep -q "Finte (base) 0.0.2" build/cli.log; then
     echo "CLI boot test: OK"

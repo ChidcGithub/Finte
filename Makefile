@@ -66,7 +66,7 @@ CORE_SRC := src/core/util.c src/core/object.c src/core/cap.c src/core/arena.c sr
             src/core/demo.c src/compat/linux_guest.c src/core/selftest.c src/core/initrd.c \
             src/core/disk.c src/core/lfc1.c src/core/ext4.c src/core/ntfs.c \
             src/core/ramfs.c src/core/file.c \
-            src/core/lock.c src/core/cas.c src/core/ansi.c src/core/watchdog.c \
+            src/core/lock.c src/core/lockdep.c src/core/stress.c src/core/cas.c src/core/ansi.c src/core/watchdog.c \
             src/core/bootinfo.c src/core/pmm.c src/core/process.c src/core/service.c \
             src/core/net.c src/core/fat.c src/core/account.c
 HOST_SRC := $(CORE_SRC) src/compat/linux_x86_64.c \
@@ -215,6 +215,8 @@ arm64-test: arm64 $(BUILD)/disk-test.img $(BUILD)/swap.img
 	    grep -q "arm64 smp: 3 application processor(s) online, 4 cpu(s) total" $(BUILD)/arm64.log && \
 	    grep -q "arm64 smp: hits=2/2/2/2" $(BUILD)/arm64.log && \
 	    grep -q "arm64 smp flow: serial=OK parallel=OK fuel=OK status=OK" $(BUILD)/arm64.log && \
+	    grep -Eq "arm64 smp stress: flows=4 workers=8 roundtrips=96 messages=192 allocs=192 caps=192 pages=192 cpus=[2-9] lockdep=OK status=OK" $(BUILD)/arm64.log && \
+	    grep -Eq "\[post\] lockdep: locks=[1-9][0-9]* acquired=[1-9][0-9]* violations=0 self-test=OK" $(BUILD)/arm64.log && \
 	    grep -q "arm64 user: init.elf PASS" $(BUILD)/arm64.log && \
 	    grep -q "arm64 procs: PASS" $(BUILD)/arm64.log && \
 	    grep -q "arm64 abi: PASS" $(BUILD)/arm64.log && \

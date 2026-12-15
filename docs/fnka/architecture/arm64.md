@@ -274,7 +274,9 @@ Do not claim cross-architecture parity until the corresponding tests exist.
   object. A fork child that is still live when its parent is destroyed is
   aborted and left for flow death rather than synchronously reaped.
 - The x86 process ABI suite is pinned to the BSP; arm64 runs the same suite on
-  4 CPUs. Simultaneous fork/sleep/migration is not stress-tested.
+  4 CPUs. The deterministic 4-CPU SMP stress/lockdep stage exercises blocking
+  channels, arenas, capabilities and page allocation/free; simultaneous
+  fork/sleep/migration and sustained stress are not stress-tested.
 - Virtio-mmio is polled, single-queue and QEMU-focused; there is no generic
   block IRQ/DMA framework. ACPI-only QEMU virt still uses the platform
   default virtio-mmio window because the parser does not interpret DSDT AML.

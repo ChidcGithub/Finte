@@ -1,4 +1,5 @@
 #include "finte/finte.h"
+#include "finte/lockdep.h"
 #include "hal_x86.h"
 #include "vga.h"
 #include "fb.h"
@@ -530,6 +531,7 @@ void hal_cpu_mark_online(uint32_t index)
 
 void hal_spin_lock(volatile int *lock)
 {
+    finte_lockdep_acquire(lock);
     while (__atomic_exchange_n(lock, 1, __ATOMIC_ACQUIRE)) {
         while (__atomic_load_n(lock, __ATOMIC_RELAXED)) {
             __asm__ volatile("pause");
@@ -540,6 +542,7 @@ void hal_spin_lock(volatile int *lock)
 void hal_spin_unlock(volatile int *lock)
 {
     __atomic_store_n(lock, 0, __ATOMIC_RELEASE);
+    finte_lockdep_release(lock);
 }
 
 uint64_t hal_cycles(void)

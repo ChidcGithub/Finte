@@ -1,4 +1,5 @@
 #include "finte/finte.h"
+#include "finte/lockdep.h"
 #include "finte/selftest.h"
 
 static int st_verbose;
@@ -1623,6 +1624,7 @@ int finte_selftest_run(int verbose, fselftest_report_t *out)
     st_checks = 0;
     st_fails = 0;
     st_failed_section[0] = '\0';
+    int ld_self = finte_lockdep_self_test();
     if (st_verbose >= 1) {
         st_print("[post] core self-check\n");
     }
@@ -1637,6 +1639,14 @@ int finte_selftest_run(int verbose, fselftest_report_t *out)
     st_run("flow suspend groups", st_flow_suspend_groups);
     st_run("linux persona", st_persona);
 
+    uint32_t ld_violations = finte_lockdep_violations();
+    if (!ld_self || ld_violations != 0) {
+        st_fails++;
+        if (st_failed_section[0] == '\0') {
+            finte_strlcpy(st_failed_section, "lockdep",
+                          sizeof(st_failed_section));
+        }
+    }
     out->sections = 9;
     out->checks = (uint32_t)st_checks;
     out->failures = (uint32_t)st_fails;
@@ -1644,6 +1654,17 @@ int finte_selftest_run(int verbose, fselftest_report_t *out)
                   sizeof(out->failed_section));
 
     if (st_verbose >= 1) {
+        const volatile void *bf = NULL;
+        const volatile void *bt = NULL;
+        finte_lockdep_last_bad(&bf, &bt);
+        st_print("[post] lockdep: locks=%u acquired=%llu violations=%u "
+                 "self-test=%s depth=%u bad=%llx->%llx\n",
+                 finte_lockdep_locks(),
+                 (unsigned long long)finte_lockdep_acquisitions(),
+                 (unsigned)ld_violations, ld_self ? "OK" : "FAIL",
+                 (unsigned)finte_lockdep_depth(),
+                 (unsigned long long)(uintptr_t)bf,
+                 (unsigned long long)(uintptr_t)bt);
         if (st_fails == 0) {
             st_print("[post] self-check PASS: 9 sections, %d checks\n", st_checks);
         } else {

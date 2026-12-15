@@ -8,6 +8,7 @@
 #include "finte/demo.h"
 #include "finte/guest.h"
 #include "finte/net.h"
+#include "finte/lockdep.h"
 
 #include <stdio.h>
 
@@ -846,6 +847,10 @@ static void test_deadlock(void)
     CHECK(finte_run_status() == FINTE_ERR_DEADLOCK);
     CHECK(finte_get_stats().deadlocks == 1);
     CHECK(f->state == FINTE_FLOW_BLOCKED);
+    CHECK(finte_lockdep_self_test());
+    CHECK(finte_lockdep_violations() == 0);
+    CHECK(finte_lockdep_locks() > 0);
+    CHECK(finte_lockdep_acquisitions() > 0);
 }
 
 static uint64_t g_sleep_elapsed;

@@ -321,8 +321,10 @@ Thread exits. Ring-3 Linux compatibility remains x86_64-only.
   bounded by the 8-Thread Flow limit.
 - More granular fault policies (kill-only-Thread, fault events to a
   supervisor) remain future work; current fault policy terminates the Flow.
-- User-space synchronization primitives and stress/lockdep coverage for
-  concurrent Parallel Flows remain planned.
+- User-space synchronization primitives remain planned. Kernel-level
+  deterministic 4-CPU SMP stress with blocking channels, arenas, capability
+  churn, page allocation and lock-order dependency checking is implemented
+  (`arm64 smp stress` / `[hw] smp stress`); sustained stress remains open.
 
 ## 12. Test evidence
 
@@ -340,8 +342,10 @@ Thread exits. Ring-3 Linux compatibility remains x86_64-only.
   arm64) including the same Flow lifecycle, Thread, Fuel, suspend/cancel and
   group scenarios.
 - `make abi-test`, `make qemu-test` (`hwtest` reruns the 9-section suite with
-  4 CPUs online), `make arm64-test` (arm64 4-CPU boot; `arm64 smp flow:
-  serial=OK parallel=OK fuel=OK status=OK max=4 cpus=f`).
+  4 CPUs online plus `[hw] smp stress=OK ... lockdep=OK`), `make arm64-test`
+  (arm64 4-CPU boot; `arm64 smp flow: serial=OK parallel=OK fuel=OK
+  status=OK max=4 cpus=f`; `arm64 smp stress: flows=4 workers=8 roundtrips=96
+  messages=192 allocs=192 caps=192 pages=192 cpus=4 lockdep=OK status=OK`).
 - Native ring-3 ABI: `thread.elf` in the process ABI suite (`[thread] OK`,
   `abi] ... thread=OK ...`) on x86_64 and arm64 covers Thread create/join/exit,
   per-Thread capability-table drop/install isolation, process-exit/fault

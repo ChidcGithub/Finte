@@ -19,12 +19,23 @@
   Thread-local FS bindings and capability restriction masks, Linux
   `clone(CLONE_VM)` threads migrated onto native sibling Threads in one
   Parallel Flow, the 101-syscall cross-architecture native conformance matrix,
+  a spinlock lock-order dependency checker and deterministic 4-CPU SMP stress
+  stage (`arm64 smp stress`, `[hw] smp stress`),
   policy-composed mount namespace views and FS-service routing of legacy path
   callers, and **T5.4** governance
   ADRs/documentation consistency gate/CI test-layer
   mapping. Unsupported architecture-specific behavior, live concurrent
   multi-SMMU/>4 GiB/wider-SID/MSI validation, physical arm64 qualification
   and partial user-ABI exposure remain documented as limits.
+
+## Implemented in this pass — spinlock lock-order checker and 4-CPU SMP stress stage
+
+| Area | Change | Key files | Verification |
+| --- | --- | --- | --- |
+| Spinlock lock-order dependency checker | Added `src/core/lockdep.c` + `finte/lockdep.h`, hooked into x86_64/arm64/host `hal_spin_lock()`/`hal_spin_unlock()`: per-CPU acquisition stacks, global lock-order graph, recursive-acquisition/unlock-mismatch/cycle detection, lock/acquisition/violation counters and synthetic `A->B`/`B->A` cycle self-test that cleans its fake edges and restores counts. Lockdep only observes; it never changes lock semantics. `finte_selftest_run()` prints `[post] lockdep: locks=... acquired=... violations=0 self-test=OK` and marks the run failed on any violation. | `src/include/finte/lockdep.h`, `src/core/lockdep.c`, `src/arch/x86_64/hal_x86.c`, `src/arch/arm64/hal_arm64.c`, `src/host/hal_host.c`, `src/core/selftest.c`, `src/tests/test_main.c` | `make test` 32 passed (existing `deadlock detection` host test asserts lockdep self-test, zero violations, populated lock/acquisition counters); `./build/finte selfcheck` 9 sections/435 checks with lockdep marker; x86 and arm64 QEMU boot markers. |
+| Deterministic 4-CPU SMP stress stage | Added `src/core/stress.c` + `finte/stress.h`: four Parallel Flows with two Threads each, pinned across online CPUs; every Flow owns two capacity-1 channels and an arena; both Threads run 24 iterations of page alloc/write/verify/free, arena alloc/free, cap dup/drop and periodic yield while primary/worker exchange blocking channel request/ack messages. Validates exact counts (roundtrips=96, messages=192, allocs/caps/pages=192), all-dead Flow states, CPU coverage >=2 and zero lockdep delta. Arm64 boot runs it after `arm64 smp flow`; x86 `hwtest` runs it on 4 CPUs after the 9-section selfcheck. | `src/include/finte/stress.h`, `src/core/stress.c`, `src/arch/arm64/kmain_arm64.c`, `src/arch/x86_64/shell.c`, `Makefile`, `tools/qemu_test.sh`, `tools/qemu_uefi_test.sh`, `tools/qemu_arm64_platform_test.sh`, `tools/qemu_arm64_uefi_test.sh` | `make arm64-test`: `arm64 smp stress: flows=4 workers=8 roundtrips=96 messages=192 allocs=192 caps=192 pages=192 cpus=4 lockdep=OK status=OK`; `make qemu-test`: `[hw] smp stress=OK flows=4 ... cpus=4 lockdep=OK` and `[hw] PASS`. |
+| Arm64 fallback heap SMP hardening | Added a spinlock to the non-PMM arm64 heap fallback allocator (`hal_pages_alloc`/`hal_pages_free`) so concurrent multi-CPU page allocation/free is serialized when boot info/PMM is absent; UEFI and direct boots continue using PMM when available. The 4-CPU stress stage now exercises both PMM and fallback heap paths. | `src/arch/arm64/hal_arm64.c` | `make arm64-test` stress `pages=192` and full ABI/user/procs pass; `make arm64-uefi-test`/`arm64-uefi-driver-test` pass with PMM path. |
+| Tests, scripts and documentation | Extended x86 `hwtest` with the stress stage and lockdep gate; added stress/lockdep marker assertions to x86/arm64 QEMU and UEFI scripts and `Makefile`; documented lockdep/stress behavior, remaining sustained-stress limits and verification evidence. Host test count remains 32 and kernel self-check remains 9 sections/435 checks. | `docs/**`, `README.md`, `tools/qemu_*.sh`, `Makefile` | `make docs-check` OK; all documented markers observed in executed logs. |
 
 ## Implemented in this pass — cross-architecture syscall conformance matrix
 
@@ -267,7 +278,9 @@ make abi-test
 make arm64-test
   arm64 boot test: OK
   arm64 self-check: PASS (9 sections, 435 checks, 0 failures)
+  [post] lockdep: locks=15 acquired=5251 violations=0 self-test=OK depth=0 bad=0->0
   arm64 smp flow: serial=OK parallel=OK fuel=OK status=OK max=4 cpus=f
+  arm64 smp stress: flows=4 workers=8 roundtrips=96 messages=192 allocs=192 caps=192 pages=192 cpus=4 lockdep=OK status=OK
   [conform] matrix=101 arch=arm64 OK
   [thread] OK / [init] abi=OK / [init] PASS / arm64 user: init.elf PASS
   arm64 compat: persona=supported linux-elf=unsupported a.out32=unsupported guard=OK
@@ -331,6 +344,8 @@ make aout-test
 make qemu-test
   CLI boot test: OK
   [hw] selfcheck=OK sections=9 checks=435 failures=0
+  [hw] smp stress=OK flows=4 workers=8 roundtrips=96 messages=192 allocs=192 caps=192 pages=192 cpus=4 lockdep=OK
+  [post] lockdep: locks=17 acquired=19275 violations=0 self-test=OK depth=0 bad=0->0
   [hw] PASS
 
 make qemu-uefi-test
@@ -400,7 +415,7 @@ make account-test
   account isolation test: OK
 
 make kernel
-  x86 BIOS kernel: 379,648 bytes (< 0x60000); initrd-linux: 194,816 bytes
+  x86 BIOS kernel: 384,512 bytes (< 0x60000); initrd-linux: 194,816 bytes
   (< 192 KiB)
 
 make docs-check
@@ -464,8 +479,12 @@ restart re-delegation.
   unlink but do not preserve deleted file data like a true inode.
 - **Resource lifecycle and SMP stress:** some fixed pools still have ad hoc
   rollback paths; console input is still a shared global line buffer with
-  polling; work stealing remains disabled; no sustained SMP stress/lockdep
-  coverage is in CI.
+  polling; work stealing remains disabled. A lightweight lock-order checker
+  wraps every HAL spinlock and a deterministic 4-Flow/8-Thread 4-CPU stress
+  stage covers blocking channels, arenas, capability churn and page
+  allocation/free in x86 4-CPU `hwtest` and arm64 boot; sustained
+  long-duration stress, fork/sleep/migration stress and user-space CPU stress
+  remain open.
 - **User-space service architecture:** the native init/service supervisor
   (`T4.1`) and user-space filesystem service (`T4.2`) are implemented with
   capability bundles, policy input, service start/restart/stop,
@@ -538,5 +557,6 @@ restart re-delegation.
 - **Governance:** ADR-001..005, coding standards, release engineering,
   hardware-validation checklist and `make docs-check` are in place and wired
   into README/CI. Remaining governance/CI expansion: optional ASan/UBSan
-  builds, parser fuzz harnesses, lock-order assertions, broad sustained SMP
-  stress/lockdep and periodic status-matrix review as features land.
+  builds, parser fuzz harnesses, broader/longer SMP stress beyond the
+  deterministic 4-CPU stage and periodic status-matrix review as features
+  land.

@@ -2,10 +2,12 @@
  * (UART/GIC/CPUs) come from finte_platform_info() discovery with QEMU virt
  * defaults as the fallback when firmware provides no tables. */
 #include "finte/finte.h"
+#include "finte/lockdep.h"
 #include "finte/platform.h"
 
 static uint64_t g_uart_base;
 static int g_uart_ready;
+static volatile int g_heap_lock;
 #define PL011(off) (*(volatile uint32_t *)(uintptr_t)(g_uart_base + (off)))
 #define PL011_DR   PL011(0x00)
 #define PL011_FR   PL011(0x18)
@@ -308,6 +310,7 @@ void *hal_pages_alloc(size_t bytes)
         return p;
     }
     uint64_t flags = irq_save();
+    hal_spin_lock(&g_heap_lock);
     heap_block_t **pp = &g_free_blocks;
     while (*pp) {
         heap_block_t *block = *pp;
@@ -321,6 +324,7 @@ void *hal_pages_alloc(size_t bytes)
                 *pp = rest;
             }
             g_free_page_count -= pages;
+            hal_spin_unlock(&g_heap_lock);
             irq_restore(flags);
             finte_memset(block, 0, need);
             return block;
@@ -329,11 +333,13 @@ void *hal_pages_alloc(size_t bytes)
     }
     size_t aligned = (g_heap_used + 4095u) & ~(size_t)4095u;
     if (aligned + need > ARM64_HEAP_BYTES) {
+        hal_spin_unlock(&g_heap_lock);
         irq_restore(flags);
         return NULL;
     }
     void *p = &g_heap[aligned];
     g_heap_used = aligned + need;
+    hal_spin_unlock(&g_heap_lock);
     irq_restore(flags);
     finte_memset(p, 0, need);
     return p;
@@ -358,6 +364,7 @@ void hal_pages_free(void *ptr, size_t bytes)
         return;
     }
     uint64_t flags = irq_save();
+    hal_spin_lock(&g_heap_lock);
     heap_block_t *blk = (heap_block_t *)ptr;
     blk->pages = pages;
     heap_block_t **pp = &g_free_blocks;
@@ -378,6 +385,7 @@ void hal_pages_free(void *ptr, size_t bytes)
         }
     }
     g_free_page_count += pages;
+    hal_spin_unlock(&g_heap_lock);
     irq_restore(flags);
 }
 
@@ -431,6 +439,7 @@ void hal_cpu_mark_online(uint32_t index)
 
 void hal_spin_lock(volatile int *lock)
 {
+    finte_lockdep_acquire(lock);
     while (__atomic_exchange_n(lock, 1, __ATOMIC_ACQUIRE)) {
         while (__atomic_load_n(lock, __ATOMIC_RELAXED)) {
             __asm__ volatile("yield");
@@ -441,6 +450,7 @@ void hal_spin_lock(volatile int *lock)
 void hal_spin_unlock(volatile int *lock)
 {
     __atomic_store_n(lock, 0, __ATOMIC_RELEASE);
+    finte_lockdep_release(lock);
 }
 
 void hal_cpu_wake(uint32_t index)

@@ -77,8 +77,10 @@ Before merging a change:
   - **Negative/stress:** malformed ELF/DTB/ACPI rejection, namespace escape/
     write denial, service auth denial, injected shell pipe/fork failures,
     restricted device claims and unmapped-DMA VT-d fault/restart tests, plus
-    PMM churn/fragmentation. Broad sustained SMP stress/lockdep and sanitizer
-    builds remain target additions; do not claim they exist until wired into CI.
+    PMM churn/fragmentation and the deterministic 4-CPU SMP stress/lockdep
+    stage in x86 `hwtest` and arm64 boot. Sustained long-duration SMP stress,
+    sanitizer builds and parser fuzzing remain target additions; do not claim
+    they exist until wired into CI.
   A test that only runs on one CPU/architecture must be labelled accordingly.
 - `make docs-check` runs in CI as the documentation/status-matrix gate; it
   validates required governance documents, ADR presence, status rows, current

@@ -25,6 +25,7 @@ if grep -q "pipeline=OK" build/uefi-cli.log &&
    grep -Fq 'The core has no path namespace: this ramdisk is persona policy.' build/uefi-cli.log &&
    grep -q "Finte 0.0.2" build/uefi-cli.log &&
    grep -q "Finte (base) 0.0.2" build/uefi-cli.log &&
+   grep -Eq "\[post\] lockdep: locks=[1-9][0-9]* acquired=[1-9][0-9]* violations=0 self-test=OK" build/uefi-cli.log &&
    grep -q "UEFI loader" build/uefi-cli.log; then
     echo "UEFI CLI boot test: OK"
     grep -E "UEFI loader|Finte \(base\) 0.0.2|Finte 0.0.2|hello.txt|pipeline=OK|persona=OK|bye" \

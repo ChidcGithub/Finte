@@ -312,8 +312,9 @@ Next stages / partial items:
 1. Dedicated Thread objects if needed by a future ABI (Thread handles remain
    Flow-scoped IDs; private per-Thread capability tables, Flow/Group control
    capabilities and per-Thread restriction masks are implemented).
-2. Add user-space synchronization primitives and SMP stress/lockdep tests for
-   Parallel Flows.
+2. Add user-space synchronization primitives and sustained SMP stress tests for
+   Parallel Flows; the deterministic 4-CPU SMP stress stage and lock-order
+   dependency checker already run in x86 4-CPU `hwtest` and arm64 boot.
 3. Allow finer fault policy selection per Flow/fault class.
 4. Broaden Linux compatibility syscall coverage beyond the current x86_64
    fixture set (remaining limits in `docs/compat.md`).

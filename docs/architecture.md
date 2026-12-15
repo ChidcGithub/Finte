@@ -322,6 +322,19 @@ The scheduler is **timer-preemptive and SMP-aware**:
   across CPUs. Blocking verbs release it around the context switch and
   reacquire it when woken; a timer cannot preempt a Thread in the middle of a
   verb. Splitting this object-table lock is the next scheduling stage.
+- Every HAL spinlock acquisition/release is reported to the lightweight
+  lock-order dependency checker in `src/core/lockdep.c`. It tracks per-CPU
+  acquisition stacks, detects recursive acquisition, unlock-order mismatches
+  and lock-order cycles, and reports counters/self-test status in the kernel
+  self-check (`[post] lockdep: locks=... acquired=... violations=0
+  self-test=OK`). The checker observes only; lock semantics are unchanged.
+- The deterministic 4-CPU SMP stress stage (`src/core/stress.c`) creates four
+  Parallel Flows with two Threads each, two capacity-1 channels per Flow and
+  an arena, then runs blocking request/ack round-trips, arena/capability churn
+  and page allocation/free with periodic yields. x86 4-CPU `hwtest` prints
+  `[hw] smp stress=OK ... lockdep=OK`; arm64 boot prints `arm64 smp stress:
+  flows=4 workers=8 roundtrips=96 messages=192 allocs=192 caps=192 pages=192
+  cpus=4 lockdep=OK status=OK`. Both verify zero lockdep violations.
 - Reschedule IPIs are sent only to CPUs parked in HLT. Batch start broadcasts a
   wakeup; an idle AP sleeps until an IPI or its local timer. AP timers are
   masked while no Thread is running.
@@ -852,7 +865,9 @@ firmware-call window. Platform-specific boot data and UEFI hooks live in
   block driver.
 - `make arm64-test` boots the arm64 ELF, runs the same **435** core checks plus
   a 4-CPU SMP Flow test (`arm64 smp flow: serial=OK parallel=OK fuel=OK
-  status=OK max=4 cpus=f`), runs the native user-space init/service supervisor
+  status=OK max=4 cpus=f`), the 4-CPU SMP stress/lockdep stage (`arm64 smp
+  stress: flows=4 workers=8 roundtrips=96 messages=192 allocs=192 caps=192
+  pages=192 cpus=4 lockdep=OK status=OK`), runs the native user-space init/service supervisor
   (`arm64 user: init.elf PASS`, including service RPC/auth/kill/restart/stop
   checks) and the four-process IPC/shared-memory/preemption demo at EL0. The
   arm64 port has no kernel shell; `arm64-disk-test` exercises lfc1/ext4/NTFS
