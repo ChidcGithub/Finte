@@ -36,10 +36,16 @@ void finte_reset(void)
     }
     for (uint32_t i = 0; i < FINTE_MAX_FLOWS; i++) {
         fflow_t *f = &finte_core.flows[i];
-        if (f->in_use && f->thread) {
-            finte_thread_release(f->thread);
-            f->thread = NULL;
+        if (!f->in_use) {
+            continue;
         }
+        for (uint32_t ti = 0; ti < FINTE_MAX_FLOW_THREADS; ti++) {
+            if (f->threads[ti]) {
+                finte_thread_release(f->threads[ti]);
+                f->threads[ti] = NULL;
+            }
+        }
+        f->thread = NULL;
     }
     for (uint32_t i = 0; i < FINTE_MAX_ARENAS; i++) {
         if (finte_core.arenas[i].in_use) {
@@ -121,17 +127,36 @@ static void release_flow(fnode_t *n)
 {
     fflow_t *f = &finte_core.flows[n->index];
     if (f->in_use && (f->state == FINTE_FLOW_DEAD ||
-                      f->state == FINTE_FLOW_FREE)) {
+                      f->state == FINTE_FLOW_FREE ||
+                      f->state == FINTE_FLOW_CREATED)) {
         if (f->space) {
             finte_as_unref(f->space);
             f->space = NULL;
         }
-        if (f->thread) {
-            finte_thread_release(f->thread);
-            f->thread = NULL;
+        for (uint32_t i = 0; i < FINTE_MAX_FLOW_THREADS; i++) {
+            if (f->threads[i]) {
+                finte_thread_release(f->threads[i]);
+                f->threads[i] = NULL;
+            }
         }
+        f->thread = NULL;
+        f->thread_count = 0;
         f->in_use = 0;
     }
+}
+
+static void release_flow_group(fnode_t *n)
+{
+    fflow_group_t *g = &finte_core.flow_groups[n->index];
+    for (uint32_t i = 0; i < g->member_count; i++) {
+        if (finte_handle_valid(g->members[i])) {
+            finte_node_unref(g->members[i]);
+        }
+        g->members[i] = FINTE_HANDLE_NONE;
+    }
+    g->member_count = 0;
+    g->in_use = 0;
+    g->self = FINTE_HANDLE_NONE;
 }
 
 static void release_file(fnode_t *n)
@@ -166,6 +191,7 @@ static void (*const release_ops[])(fnode_t *) = {
     [FINTE_NODE_FILE] = release_file,
     [FINTE_NODE_DIR] = release_dir,
     [FINTE_NODE_NAMESPACE] = release_namespace,
+    [FINTE_NODE_FLOW_GROUP] = release_flow_group,
 };
 
 void finte_node_release(fnode_t *n)

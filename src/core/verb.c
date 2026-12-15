@@ -203,6 +203,13 @@ static fret_t verb_flow_info(fflow_t *f, const uint64_t args[6])
     out->fuel_max = f->fuel_max;
     out->caps = f->cap_count;
     finte_strlcpy(out->name, f->name, sizeof(out->name));
+    out->mode = f->mode;
+    out->threads = f->thread_count;
+    out->live_threads = f->live_threads;
+    out->running_threads = __atomic_load_n(&f->running_threads,
+                                           __ATOMIC_ACQUIRE);
+    out->flags = (f->suspended ? FINTE_FLOW_INFO_SUSPENDED : 0) |
+                 (f->terminating ? FINTE_FLOW_INFO_TERMINATING : 0);
     return finte_ret_ok(0);
 }
 

@@ -76,7 +76,16 @@ typedef struct fflow_info {
     uint32_t caps;
     uint32_t pad;
     char name[FINTE_NAME_MAX];
+    uint32_t mode;
+    uint32_t threads;
+    uint32_t live_threads;
+    uint32_t running_threads;
+    uint32_t flags;
+    uint32_t pad2;
 } fflow_info_t;
+
+#define FINTE_FLOW_INFO_SUSPENDED 0x01u
+#define FINTE_FLOW_INFO_TERMINATING 0x02u
 
 typedef struct fchan_info {
     uint64_t handle;

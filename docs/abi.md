@@ -150,13 +150,19 @@ typedef struct fcap_info {
 
 typedef struct fflow_info {
     uint64_t handle;
-    uint32_t state;
+    uint32_t state;           /* FREE..TERMINATING; DEAD is terminal */
     uint32_t persona;
-    uint32_t fuel;
+    uint32_t fuel;            /* shared remaining Flow Fuel */
     uint32_t fuel_max;
     uint32_t caps;
     uint32_t pad;
     char name[24];
+    uint32_t mode;            /* 0 = Serial, 1 = Parallel */
+    uint32_t threads;         /* live Thread records owned by the Flow */
+    uint32_t live_threads;    /* started Threads not yet exited */
+    uint32_t running_threads; /* Threads currently executing on a CPU */
+    uint32_t flags;           /* bit 0 suspended, bit 1 terminating */
+    uint32_t pad2;
 } fflow_info_t;
 
 typedef struct fchan_info {
@@ -201,23 +207,42 @@ typedef struct fmsg {
 
 - `fx_send`, `fx_recv`, `fx_send_msg`, `fx_recv_msg` block.
 - `fx_try_send`, `fx_try_recv` set `FINTE_MSG_NONBLOCK` and return `FINTE_ERR_AGAIN` when the operation would block.
-- Blocking is cooperative: the flow's primary thread is marked `BLOCKED`, placed on the channel's wait list, and switches to the scheduler. The flow state mirrors the thread in the serial-only stage.
+- Blocking is cooperative: the calling Thread is marked `BLOCKED`, placed on the channel's wait list, and switches to the scheduler. The Flow state is derived from its Thread set (`SUSPENDED`/`TERMINATING` override the aggregate); in a multi-Thread Flow other Threads may remain runnable.
 - A successful send/receive wakes one waiter.
 - `CHAN_CLOSE` marks the channel closed and wakes every waiter. Already-queued messages can still be received; once the ring is empty, receive returns `FINTE_ERR_EOF`. Send returns `FINTE_ERR_STATE`.
 - If all flows are blocked and there are no sleepers, the scheduler returns `FINTE_ERR_DEADLOCK`.
 
 ## Flow and scheduling ABI
 
-`finte_flow_create(name, program, fuel, persona)` creates a flow with an empty cap table and one internal primary thread. `finte_flow_start(handle)` allocates the thread's stack/context, takes a scheduler reference, and enqueues the thread.
+`finte_flow_create(name, program, fuel, persona)` creates a serial Flow with an empty cap table and one primary Thread (public ID 1). `finte_flow_create_mode(name, program, fuel, persona, mode)` selects `FINTE_FLOW_MODE_SERIAL` (0) or `FINTE_FLOW_MODE_PARALLEL` (1); the mode is immutable. `finte_flow_start(handle)` allocates Thread stacks/contexts, takes a scheduler reference per started Thread, and enqueues them through the Serial/Parallel path.
 
-- Default quantum: `FINTE_FUEL_QUANTUM` (24), stored on the thread.
-- `fuel_max` is the refill amount at the start of an epoch, stored on the flow.
+Flow states (`fflow_info_t.state`): `FREE=0`, `READY=1`, `RUNNING=2`,
+`BLOCKED=3`, `SLEEPING=4`, `THROTTLED=5`, `DEAD=6` (terminal/terminated),
+`CREATED=7`, `SUSPENDED=8`, `TERMINATING=9`. `FLOW_INFO` also reports `mode`,
+`threads`, `live_threads`, `running_threads` and `flags` bit 0 suspended /
+bit 1 terminating.
+
+Core lifecycle APIs (trusted kernel/control-plane layer; native user verbs are
+not exposed yet for these):
+`finte_flow_thread_create/join`, `finte_flow_suspend/resume/terminate`,
+`finte_flow_cancelled`, `finte_flow_running_threads`, and Flow Group
+create/add/remove/suspend/resume/terminate/count. Thread IDs are 1-based;
+new Threads receive the next free ID + 1. Suspension parks Threads and skips
+dispatch/Fuel burn; termination cancels and reaps all Threads before external
+quiescence returns. Flow Groups organize Flows without granting caps.
+
+- Default quantum: `FINTE_FUEL_QUANTUM` (24), stored on each Thread.
+- `fuel_max` is the shared refill amount at the start of an epoch, stored on
+  the Flow; all Threads of the Flow share one budget with atomic accounting.
 - Priority 0 is the latency band; priority 1 is the batch band.
-- `FLOW_YIELD` returns after the scheduler runs the flow again.
-- `FLOW_EXIT` drops all caps and never returns.
-- `FLOW_WAIT` blocks until the target flow exits. It requires a `CONTROL` cap,
-  returns immediately if the target is already dead, and rejects a target that
-  has not started. It is a join, not a process wait: no pid, no signal state.
+- `FLOW_YIELD` returns after the scheduler runs the Thread again.
+- `FLOW_EXIT` exits the calling Thread and records its exit code; through the
+  current single-Thread user process path it drops all Flow caps and never
+  returns. The Flow dies when its last live Thread exits.
+- `FLOW_WAIT` blocks the calling Thread until the target Flow exits. It
+  requires a `CONTROL` cap, returns immediately if the target is already dead,
+  and rejects a target that has not started. It is a Flow join, not a process
+  wait: no pid, no signal state.
 
 The kernel keeps the flow's program image and stack out of the application ABI; userspace programs will eventually refer to program IDs rather than function pointers.
 

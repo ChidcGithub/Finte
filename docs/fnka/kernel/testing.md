@@ -27,8 +27,8 @@ a named platform.
 | Level | Purpose | Current examples |
 | --- | --- | --- |
 | Compile-time | Types, warnings, architecture builds | `make all`, `make images`, `build-win.bat` |
-| Unit tests | Objects, caps, queues, allocators, boot protocol, PMM, address spaces | `make test` (25 host tests) |
-| Kernel self-tests | Controlled kernel environment | 147 checks, 6 sections |
+| Unit tests | Objects, caps, queues, allocators, boot protocol, PMM, address spaces, Flow execution model | `make test` (29 host tests) |
+| Kernel self-tests | Controlled kernel environment | 372 checks, 9 sections |
 | QEMU boot tests | Startup, shell, exceptions, timers | `make qemu-test`, `make qemu-uefi-test` |
 | Integration tests | Userland, IPC, storage, drivers | `make qemu-disk-test`, `procs`, `services` |
 | Stress tests | Concurrency, allocation pressure, repeated teardown | PMM churn/fragmentation host test; no SMP allocator stress suite |
@@ -37,8 +37,8 @@ a named platform.
 ## 3. Current commands
 
 ```bash
-make test                 # 25 host tests
-make selfcheck            # 147 core checks on the host
+make test                 # 29 host tests
+make selfcheck            # 372 core checks (9 sections) on the host
 make qemu-test            # BIOS boot and CLI checks
 make qemu-uefi-test       # UEFI/OVMF boot and CLI checks
 make qemu-disk-test       # BIOS + ATA PIO + lfc1/ext4/NTFS
@@ -55,7 +55,7 @@ make install-test         # installer write, backup and dry-run
 make capacity-test        # >512 nodes, 12 MiB file, 256 KiB directories
 make linux-test           # static-pie musl hello + execve + pthread (clone/futex)
 make xhci-test            # x86_64 UEFI + USB HID keyboard + USB BOT storage
-make arm64-test           # arm64 4 CPUs: MMU/timer/SMP + EL0 user/procs/ABI + core checks
+make arm64-test           # arm64 4 CPUs: MMU/timer/SMP + Serial/Parallel Flow + EL0 user/procs/ABI + core checks
 make arm64-uefi-test      # same arm64 platform checks under AAVMF
 make arm64-disk-test      # arm64 virtio-mmio legacy + modern lfc1/ext4/NTFS
 make arm64-uefi-disk-test # arm64 UEFI virtio disk boot under AAVMF
@@ -79,7 +79,7 @@ matrix.
 | Build and link | Required / passing | Required / passing | CI builds both |
 | Boot to kernel entry | Passing | Passing | BIOS/UEFI; `-kernel` and AAVMF |
 | Boot protocol v1 | Passing | Passing | E820/UEFI map, ACPI/DTB, modules, validator |
-| Core self-tests | Passing (147) | Passing (147) | Same core suite |
+| Core self-tests | Passing (372, 9 sections) | Passing (372, 9 sections) | Same core suite |
 | Physical allocator | Passing | Passing | Shared PMM from boot map; static-heap fallback |
 | Virtual memory | Partial | Partial | Shared process core; per-process roots, NX/RO, anonymous mmap on both |
 | Exception handling | Passing | Passing | arm64 user faults, IRQ and SVC return; EL1 sync panics |
@@ -87,8 +87,8 @@ matrix.
 | Timer operation | Passing | Passing | x86 PIT/LAPIC; arm64 PPI 30 at 100 Hz |
 | SMP startup | Passing | Passing | x86 and arm64 up to 8 CPUs; 4-CPU tests |
 | Work stealing | Disabled | N/A | `steal_one()` guarded by `&& 0` |
-| Flow lifecycle | Passing | Passing | Core checks |
-| Thread execution entity | Passing | Passing | Internal one-per-Flow Thread; host split test |
+| Flow lifecycle | Passing | Passing | Core checks cover states, illegal transitions, suspend/resume, terminate quiescence, Flow Groups; `hwtest` reruns on 4-CPU x86 |
+| Thread execution entity | Passing | Passing | Bounded Flow Thread sets, Serial/Parallel, shared Fuel, join/exit/fault; arm64 4-CPU `arm64 smp flow` PASS; native user Thread verbs partial |
 | Capability validation | Passing | Passing | Core checks |
 | Channel behavior | Passing | Passing | Core checks |
 | Arena mapping | Passing | Passing | Page-scoped arena caps on both user demos |
@@ -108,7 +108,9 @@ matrix.
   fork/sleep/migration is not stress-tested.
 - No virtio IRQ or queue-stress test; the arm64 block driver is polled.
 - No work-stealing stress test; stealing is disabled.
-- No multi-Thread or Parallel Flow test.
+- Parallel Flow and shared-Fuel tests exist on host, 4-CPU x86 `hwtest` and
+  arm64 4-CPU SMP; broad sustained SMP stress/lockdep and native user Thread
+  verbs are still absent.
 - No transitive revocation test.
 - No user-space driver or IRQ capability test.
 - No IOMMU/DMA isolation test.
@@ -148,7 +150,8 @@ Test output should state:
 
 An example claim is:
 
-> “arm64 QEMU `virt` boots through AAVMF and passes the 147 core checks.”
+> “arm64 QEMU `virt` boots through AAVMF and passes the 372 core checks and
+> 4-CPU SMP Flow checks.”
 
 It is not:
 

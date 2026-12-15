@@ -45,11 +45,17 @@ typedef enum {
     FINTE_FLOW_BLOCKED = 3,
     FINTE_FLOW_SLEEPING = 4,
     FINTE_FLOW_THROTTLED = 5,
-    FINTE_FLOW_DEAD = 6
+    FINTE_FLOW_DEAD = 6,
+    FINTE_FLOW_CREATED = 7,
+    FINTE_FLOW_SUSPENDED = 8,
+    FINTE_FLOW_TERMINATING = 9
 } fflow_state_t;
 
-/* Thread states intentionally share the numeric values of the matching Flow
- * states. A Flow's state mirrors its primary Thread in the serial-only stage. */
+typedef enum {
+    FINTE_FLOW_MODE_SERIAL = 0,
+    FINTE_FLOW_MODE_PARALLEL = 1
+} fflow_mode_t;
+
 typedef enum {
     FINTE_THREAD_FREE = FINTE_FLOW_FREE,
     FINTE_THREAD_READY = FINTE_FLOW_READY,
@@ -58,8 +64,16 @@ typedef enum {
     FINTE_THREAD_SLEEPING = FINTE_FLOW_SLEEPING,
     FINTE_THREAD_THROTTLED = FINTE_FLOW_THROTTLED,
     FINTE_THREAD_DEAD = FINTE_FLOW_DEAD,
-    FINTE_THREAD_CREATED = 7
+    FINTE_THREAD_CREATED = FINTE_FLOW_CREATED,
+    FINTE_THREAD_SUSPENDED = FINTE_FLOW_SUSPENDED,
+    FINTE_THREAD_TERMINATING = FINTE_FLOW_TERMINATING
 } fthread_state_t;
+
+#define FINTE_MAX_FLOW_THREADS 8
+#define FINTE_MAX_FLOW_GROUPS 16
+#define FINTE_FLOW_GROUP_MEMBERS 16
+typedef struct fflow_group fflow_group_t;
+typedef void (*fthread_entry_t)(fflow_t *flow, void *arg);
 
 typedef enum {
     FINTE_PERSONA_NATIVE = 0,
@@ -94,7 +108,12 @@ struct fthread {
     uint8_t blocking;
     uint8_t wake_pending;
     uint8_t wait_send;
+    uint8_t suspended_ready;
+    uint8_t started;
+    uint8_t serial_queued;
+    uint8_t reserved0;
     uint16_t slot;
+    uint32_t id;
     uint32_t cpu;
     uint32_t priority;
     uint32_t quantum;
@@ -108,11 +127,14 @@ struct fthread {
     fflow_t *flow;
     fflow_t *wait_flow;
     fchan_t *wait_chan;
+    fthread_entry_t entry;
+    void *arg;
     struct fthread *next_run;
     struct fthread *next_throttle;
     struct fthread *next_sleep;
     struct fthread *wait_next;
     struct fthread *pipe_next;
+    struct fthread *serial_next;
     struct faddr_space *release_space;
     fhal_ctx_t *ctx;
 };
@@ -123,22 +145,46 @@ struct fflow {
     uint8_t persona;
     uint8_t started;
     uint8_t abort;
-    uint8_t reserved0;
+    uint8_t mode;
+    uint8_t suspended;
+    uint8_t terminating;
     uint16_t slot;
     uint16_t cap_count;
     uint32_t fuel;
     uint32_t fuel_max;
     uint32_t exit_code;
+    int32_t terminate_code;
     fhandle_t self;
     const fprogram_t *prog;
     fcap_t caps[FINTE_MAX_CAPS];
     fthread_t *thread;
+    fthread_t *threads[FINTE_MAX_FLOW_THREADS];
+    uint32_t thread_count;
+    uint32_t running_threads;
+    uint32_t live_threads;
+    uint32_t next_thread_id;
+    uint8_t thread_started_mask;
+    uint8_t thread_done_mask;
+    uint8_t reserved1[2];
+    int32_t thread_exit_code[FINTE_MAX_FLOW_THREADS];
+    fthread_t *serial_scheduled;
+    fthread_t *serial_head;
+    fthread_t *serial_tail;
     struct fthread *waiters;
     fflow_stats_t stats;
     flinux_state_t linux;
     void *user;
     struct faddr_space *space;
     char name[FINTE_NAME_MAX];
+};
+
+struct fflow_group {
+    uint8_t in_use;
+    uint8_t reserved[3];
+    fhandle_t self;
+    char name[FINTE_NAME_MAX];
+    fhandle_t members[FINTE_FLOW_GROUP_MEMBERS];
+    uint32_t member_count;
 };
 
 struct fchan {
@@ -237,6 +283,7 @@ typedef struct finte_core {
     ffile_t files[FINTE_MAX_FILES];
     fdir_t dirs[FINTE_MAX_DIRS];
     fnamespace_t namespaces[FINTE_MAX_NAMESPACES];
+    fflow_group_t flow_groups[FINTE_MAX_FLOW_GROUPS];
     fstats_t stats;
     fthread_t *throttle;
     fthread_t *sleepers;
@@ -268,14 +315,39 @@ fret_t finte_namespace_lookup(fhandle_t ns, const char **root_out,
 int finte_namespace_resolve_path(const char *root, const char *path,
                                  char *out, size_t cap);
 
-/* Flows are linked images with explicit caps; there is no fork and no exec. */
+/* Flows are linked images with explicit caps. A Flow owns one or more Threads;
+ * the first (primary) Thread runs prog->entry, secondary Threads are added
+ * with finte_flow_thread_create(). */
 fhandle_t finte_flow_create(const char *name, const fprogram_t *prog,
                             uint32_t fuel, uint8_t persona);
+fhandle_t finte_flow_create_mode(const char *name, const fprogram_t *prog,
+                                 uint32_t fuel, uint8_t persona,
+                                 uint8_t mode);
 fret_t finte_flow_start(fhandle_t flow);
+fret_t finte_flow_thread_create(fhandle_t flow, const char *name,
+                                fthread_entry_t entry, void *arg,
+                                uint32_t priority, uint32_t cpu,
+                                uint32_t *out_id);
+fret_t finte_flow_thread_join(fhandle_t flow, uint32_t thread_id,
+                              int *exit_code);
+fret_t finte_flow_suspend(fhandle_t flow);
+fret_t finte_flow_resume(fhandle_t flow);
+fret_t finte_flow_terminate(fhandle_t flow, int code);
+int finte_flow_cancelled(fflow_t *flow);
+int finte_flow_running_threads(fflow_t *flow);
 fhandle_t finte_flow_handle(fflow_t *flow);
 fflow_t *finte_flow_current(void);
 fflow_t *finte_flow_lookup(fhandle_t flow);
 int finte_flow_alive(fhandle_t flow);
+
+/* Optional Flow Groups organize related Flows without granting capabilities. */
+fhandle_t finte_flow_group_create(const char *name);
+fret_t finte_flow_group_add(fhandle_t group, fhandle_t flow);
+fret_t finte_flow_group_remove(fhandle_t group, fhandle_t flow);
+fret_t finte_flow_group_suspend(fhandle_t group);
+fret_t finte_flow_group_resume(fhandle_t group);
+fret_t finte_flow_group_terminate(fhandle_t group, int code);
+uint32_t finte_flow_group_count(fhandle_t group);
 
 /* Scheduler. Runs until every flow is dead, or reports a deadlock. */
 void finte_run(void);
@@ -348,6 +420,14 @@ fthread_t *finte_thread_current(void);
 void finte_thread_release(fthread_t *t);
 void finte_sched_tick(void);
 int finte_sched_migrate(fflow_t *f, uint32_t target);
+void finte_sched_serial_schedule_locked(fflow_t *f);
+void finte_sched_remove_thread_locked(fthread_t *t);
+void finte_sched_flow_suspend(fflow_t *f);
+void finte_sched_flow_resume(fflow_t *f);
+void finte_sched_flow_cancel(fflow_t *f);
+int finte_sched_flow_busy(fflow_t *f);
+void finte_flow_thread_terminated(fthread_t *t, int code);
+void finte_flow_refresh_state(fflow_t *f);
 
 /* Arena internals. */
 fret_t finte_arena_alloc(farena_t *a, size_t size, size_t align, uint64_t *offset);

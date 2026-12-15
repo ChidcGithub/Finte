@@ -1,272 +1,323 @@
 # Flow contract
 
-> **Status:** Partial — Flow task state is separated from one primary Thread.
-> Suspend/resume, multiple Threads and Parallel Flows remain deferred.
+> **Status:** Implemented in the core; partially exposed at the native ABI.
+> Explicit Flow states, serial/parallel multi-Thread execution, shared Fuel,
+> suspend/resume, termination quiescence, and Flow Groups are implemented and
+> tested on x86_64 and arm64. Native verbs expose the extended `FLOW_INFO`
+> fields; Thread-control and Flow-Group verbs are not yet part of the native
+> user ABI.
 >
 > **Normative for:** task identity, Flow lifecycle, ownership of caps, Fuel,
-> Channels and Arenas, and Flow-level concurrency policy.
+> Channels and Arenas, Flow-level concurrency policy, and Flow Groups.
 >
 > **Related:** [Thread](thread.md), [Fuel](fuel.md), [Capability](capability.md),
 > [Channel](channel.md), [Arena](arena.md), [Scheduler](../kernel/scheduler.md).
 
-## Resolved P0 decisions (2026-11-22)
+## Resolved decisions (updated 2026-12-15)
 
 1. **Flow owns task state; Thread owns execution state.** Capabilities, Fuel,
-   Channels, Arenas, persona and task lifecycle belong to the Flow. Register
-   context, kernel stack, CPU affinity and scheduler linkage belong to the
-   Thread.
-2. **v0.1 creates exactly one Thread per Flow.** The Thread is implicit and is
-   created with the Flow, started by `finte_flow_start()`, and terminated when
-   the Flow exits. Multiple Threads per Flow are deferred.
-3. **Concurrency mode is immutable and Serial-only in v0.1.** No public mode
-   selector is added yet. Parallel Flow creation is rejected or deferred until
-   Thread creation, shared Fuel and cancellation are implemented and tested.
-4. **Flow start is one-shot.** A Flow is created, may receive capabilities and
-   affinity changes, is started once, and then runs until exit. Restart is a
-   new Flow.
-5. **Flow exit terminates its Thread and drops all Flow capabilities.** Waiting
-   Flows are woken; the Thread is never resumed. A dead Flow is not restarted.
-6. **Suspend/resume is defined but deferred.** The target state machine reserves
-   `SUSPENDED`; v0.1 does not expose a suspend operation.
-7. **Flow identity remains the public handle.** Thread handles are internal in
-   v0.1; user-visible Thread creation and join are deferred to the native ABI.
-
-These decisions resolve the P0 Flow questions. Remaining questions are listed
-at the end of the document and are explicitly post-v0.1.
+   Channels, Arenas, persona, lifecycle state and Flow Groups belong to the
+   Flow. Register context, kernel stack, CPU affinity, Thread ID and scheduler
+   linkage belong to the Thread.
+2. **A Flow owns a Thread set.** `finte_flow_create()` /
+   `finte_flow_create_mode()` allocate a primary Thread; additional Threads
+   are added with `finte_flow_thread_create()` before or after start, up to
+   `FINTE_MAX_FLOW_THREADS` (8) live Thread records per Flow.
+3. **Concurrency mode is immutable.** `FINTE_FLOW_MODE_SERIAL` is the default
+   for `finte_flow_create()`. `finte_flow_create_mode()` selects either
+   `FINTE_FLOW_MODE_SERIAL` or `FINTE_FLOW_MODE_PARALLEL`; any other mode is
+   rejected with `FINTE_HANDLE_NONE`. Serial and Parallel Flows share the same
+   lifecycle, Fuel and cancellation rules.
+4. **Flow start is one-shot.** `finte_flow_start()` starts the primary and all
+   Threads created while the Flow was unstarted. A second start returns
+   `FINTE_ERR_STATE`. Restart requires a new Flow.
+5. **Flow exit/termination drops all capabilities and wakes waiters.** A Flow
+   is `DEAD` only after its last live Thread has exited or been reaped.
+6. **Suspend/resume and termination are explicit and quiescent.** Both are
+   implemented with legal-transition checks, Thread-level queue cleanup and
+   external quiescence waits.
+7. **Flow Groups are organization only.** Group membership never grants
+   capabilities, Fuel or authority.
+8. **Capabilities remain Flow-owned.** Threads execute with their Flow's
+   capability table; creating a Thread adds no authority and no capability
+   slot. Per-Thread capability restrictions remain deferred.
 
 ## 1. Definition
 
 A **Flow** is a unit of work and task-level identity. It owns or references:
 
 - a capability set;
-- a Fuel budget;
-- a set of Channels;
-- a set of Arenas;
-- task-level state and a persona;
-- zero or more Threads (target model).
+- a Fuel budget shared by all its Threads;
+- a set of Channels and Arenas (through capabilities);
+- task-level state, exit code, persona and name;
+- an immutable concurrency mode and a bounded set of Threads.
 
 A Flow is not a CPU register context. The CPU context belongs to a Thread.
-A Flow may exist without a running Thread, for example while blocked, sleeping,
-suspended, or waiting to be created.
 
-**Current implementation:** `fflow_t` owns task state and a pointer to one
-primary `fthread_t`. The Thread owns the execution context, stack, CPU affinity
-and scheduler links. Each Flow has exactly one Thread in the serial-only stage;
-the Flow state mirrors it for compatibility. See [Thread](thread.md).
+## 2. Object model
 
-## 2. Current object model
+`fflow_t` in `src/include/finte/object.h` contains:
 
-`fflow_t` in `src/include/finte/object.h` now contains task state only:
-
-| Field group | Current fields | Owner |
+| Field group | Fields | Owner |
 | --- | --- | --- |
 | Identity | `self`, `slot`, `name`, `prog`, `persona` | Flow |
-| Lifecycle | `state`, `started`, `exit_code` | Flow |
+| Lifecycle | `state`, `started`, `suspended`, `terminating`, `abort`, `exit_code`, `terminate_code` | Flow |
+| Concurrency | `mode`, `thread`, `threads[]`, `thread_count`, `live_threads`, `running_threads`, `thread_started_mask`, `thread_done_mask`, `thread_exit_code[]`, serial queue links | Flow |
 | Authority | `caps[]`, `cap_count` | Flow |
 | Budget | `fuel`, `fuel_max` | Flow |
-| Thread linkage | `thread` | Flow |
-| Waiter list | `waiters` (Thread list) | Flow |
+| Waiters | `waiters` (Thread list) | Flow |
 | Accounting | `stats` | Flow aggregate |
 | Persona | `linux` | Flow |
-| User binding | `user` | Flow |
+| User binding | `user`, `space` | Flow |
 
-`fthread_t` now holds the primary Thread:
+`fthread_t` owns identity (`slot`, `id`, `flow`), execution state (`state`,
+`queued`, `serial_queued`, `blocking`, `wake_pending`, `suspended_ready`,
+`started`), entry/argument (`entry`, `arg`), context (`ctx`, `cycles`, `cpu`,
+`priority`, `quantum`) and scheduler/wait links (`next_run`, `next_sleep`,
+`next_throttle`, `wait_next`, `serial_next`, `wait_chan`, `wait_flow`).
 
-| Field group | Current fields |
-| --- | --- |
-| Identity | `slot`, `flow` |
-| State | `state`, `queued`, `blocking`, `wake_pending`, `wait_send` |
-| Execution | `ctx`, `cycles`, `cpu`, `priority`, `quantum` |
-| Scheduler links | `next_run`, `next_sleep`, `next_throttle`, `wait_next`, `wait_chan` |
+`fflow_group_t` owns a small fixed pool (`FINTE_MAX_FLOW_GROUPS = 16`,
+`FINTE_FLOW_GROUP_MEMBERS = 16`) with `self`, `name`, `members[]` and
+`member_count`. A Flow Group is a node of type `FINTE_NODE_FLOW_GROUP` and
+holds node references to its members so their handles remain valid for group
+cleanup.
 
-The Thread context is created by `finte_flow_start()` with a 32 KiB stack and a
-trampoline that calls `prog->entry(f)` and then `finte_flow_exit(f, 0)`. The
-Flow state mirrors the primary Thread state in this serial-only stage.
+`fflow_info_t` (verb `FLOW_INFO`, 11) now also reports `mode`, `threads`,
+`live_threads`, `running_threads` and `flags` (`FINTE_FLOW_INFO_SUSPENDED`,
+`FINTE_FLOW_INFO_TERMINATING`).
 
-## 3. Current lifecycle
-
-The implemented states are:
+## 3. State machine
 
 ```text
 FREE
-  |
-  | finte_flow_start()
+  |  create
   v
-READY <-------------------------------+
-  |                                   |
-  | dispatch                          | wake / enqueue
-  v                                   |
-RUNNING --- yield --------------------+
-  |                                   |
-  +--- block on Channel -------------> BLOCKED
-  |                                   |
-  +--- sleep ------------------------> SLEEPING
-  |                                   |
-  +--- fuel exhausted ---------------> THROTTLED
-  |                                   |
-  +--- exit -------------------------> DEAD
+CREATED --suspend--> SUSPENDED --resume--> CREATED   (before start)
+  |  |                    |
+  |  |  start             | start (stays suspended)
+  |  v                    v
+  | READY <---resume--- SUSPENDED
+  |  |                    ^
+  |  v                    |
+  | RUNNING --suspend-----+
+  |  |  ^
+  |  |  +-- yield/preempt/wake
+  |  +----> BLOCKED / SLEEPING / THROTTLED
+  |  |
+  |  +----> TERMINATING --last Thread reaped--> DEAD
+  |
+  +--terminate (unstarted, immediate)----------> DEAD
 ```
 
-| State | Meaning | Exit paths |
+| State | Meaning | Entry paths |
 | --- | --- | --- |
-| `FREE` | Slot unused | `finte_flow_create()` |
-| `READY` | Runnable, queued on a CPU | dispatch, migration |
-| `RUNNING` | Currently executing on one CPU | yield, block, sleep, preempt, exit |
-| `BLOCKED` | Waiting on a Channel or another Flow | wake, peer exit |
-| `SLEEPING` | Waiting for `wake_ns` | timer wake |
-| `THROTTLED` | Fuel exhausted | epoch refill |
-| `DEAD` | Exited; scheduler owns final release | never resumed |
+| `FINTE_FLOW_FREE` (0) | Pool slot unused | Reset/release |
+| `FINTE_FLOW_READY` (1) | Runnable Threads exist; none running | Start, wake, resume, yield |
+| `FINTE_FLOW_RUNNING` (2) | At least one Thread is executing or dispatched | Dispatch |
+| `FINTE_FLOW_BLOCKED` (3) | No runnable Thread; live Threads blocked on waits | Block on Channel/Flow |
+| `FINTE_FLOW_SLEEPING` (4) | Live Threads sleeping on timers | Sleep |
+| `FINTE_FLOW_THROTTLED` (5) | Live Threads waiting for a Fuel epoch | Fuel exhaustion |
+| `FINTE_FLOW_DEAD` (6) | Terminal/terminated state; never scheduled | Last exit or unstarted terminate |
+| `FINTE_FLOW_CREATED` (7) | Allocated, not started | Flow creation; resume before start |
+| `FINTE_FLOW_SUSPENDED` (8) | Suspended; no Thread may execute | Suspend |
+| `FINTE_FLOW_TERMINATING` (9) | Cancellation requested; Threads being reaped | Terminate on started Flow |
 
-Current transition rules:
+When a Flow has multiple Threads, its state is derived from the whole Thread
+set: `CREATED` before start; `TERMINATING` while terminating; `SUSPENDED`
+while suspended; `DEAD` when `live_threads == 0`; otherwise `RUNNING` if any
+Thread is running/dispatched, else `READY`, else `BLOCKED`, else `SLEEPING`,
+else `THROTTLED`. `FINTE_FLOW_DEAD` is the terminal "terminated" state.
 
-- `finte_flow_start()` is one-shot. A second start returns `FINTE_ERR_STATE`.
-- `finte_flow_yield()` sets `READY` and switches to the CPU scheduler context.
-- `finte_flow_block()` records the Channel and direction, then switches out.
-  A wake that races the switch sets `wake_pending`; the scheduler re-enqueues
-  the Flow when the switch returns.
-- `finte_flow_wait_for()` puts the Flow on the target Flow's `waiters` list.
-- `finte_flow_exit()` marks the Flow `DEAD`, wakes waiters, drops all caps and
-  switches out permanently. A resumed dead Flow is a kernel panic.
-- The scheduler owns one node reference while the Flow is started. Final
-  release happens in `finish_dead()`.
+### Transition API and errors
 
-There is no `SUSPENDED` state in the current kernel. Suspension and resume are
-target features.
+The core control API is trusted kernel/control-plane code. Transition methods
+return `fret_t`; invalid handles return `FINTE_ERR_NOENT`, and illegal state
+transitions return `FINTE_ERR_STATE`:
 
-## 4. Target lifecycle
+- `finte_flow_start(flow)`: legal once from `CREATED` or a pre-start suspended
+  Flow; second start, start after `DEAD`, or start while terminating returns
+  `FINTE_ERR_STATE`.
+- `finte_flow_suspend(flow)`: legal from `CREATED`, `READY`, `RUNNING`,
+  `BLOCKED`, `SLEEPING`, `THROTTLED`; already `SUSPENDED`, `TERMINATING`, or
+  `DEAD` returns `FINTE_ERR_STATE`. Returns `FINTE_ERR_BUSY` only if a caller
+  outside a Flow context cannot cooperatively wait for active Threads.
+- `finte_flow_resume(flow)`: legal only from `SUSPENDED`; otherwise
+  `FINTE_ERR_STATE`.
+- `finte_flow_terminate(flow, code)`: legal from any non-`DEAD`, non-`FREE`
+  state. Repeating termination while `TERMINATING` is idempotent (`FINTE_OK`);
+  terminating a `DEAD` Flow returns `FINTE_ERR_STATE`.
+- `finte_flow_thread_create(flow, name, entry, arg, priority, cpu, &id)`:
+  rejected with `FINTE_ERR_STATE` on a terminating/dead Flow,
+  `FINTE_ERR_INVAL` for a null entry, `FINTE_ERR_LIMIT` at the Thread bound.
+- `finte_flow_thread_join(flow, id, &code)`: returns `FINTE_ERR_NOENT` for an
+  unknown ID, `FINTE_ERR_STATE` before the Flow/Thread starts,
+  `FINTE_ERR_DEADLOCK` when a Thread joins itself, and `FINTE_ERR_AGAIN` when
+  called outside a schedulable Flow context while the target is still live.
 
-The target contract adds explicit suspended and terminating states:
+Thread IDs are 1-based in the public API: the primary Thread is ID 1; created
+Threads receive the next free ID + 1 (normally 2, 3, ...). IDs are bounded by
+`FINTE_MAX_FLOW_THREADS`; an ID may be reused after its prior Thread exits.
 
-```text
-CREATED
-   |
-   v
-READY <-------------------+
-   |                      |
-   v                      |
-RUNNING                   |
-   |                      |
-   +----> BLOCKED --------+
-   |
-   +----> SUSPENDED ------+
-   |
-   +----> TERMINATING
-              |
-              v
-          TERMINATED
-```
-
-The final state machine must specify:
-
-- who may request each transition;
-- which transitions are legal from `BLOCKED` and `SUSPENDED`;
-- what happens to associated Threads;
-- what happens to queued Channel messages and in-flight operations;
-- how Fuel is handled while suspended;
-- how termination waits for active Threads.
-
-## 5. Concurrency mode
-
-A Flow selects its concurrency mode at creation. The mode is intended to be
-immutable after creation until quiescence and synchronization semantics are
-well defined.
+## 4. Concurrency modes
 
 ### Serial Flow
 
-- At most one Thread of the Flow executes at a time.
-- Multiple Threads may exist, but execution is serialized.
-- Task-level mutable state needs no additional kernel-imposed locking.
-- This is the first implementation target.
+- At most one Thread is dispatched at a time.
+- Multiple Threads may exist; ready Threads wait in a per-Flow FIFO serial
+  queue (`serial_head`/`serial_tail`), and `serial_scheduled` tracks the one
+  Thread currently dispatched/running.
+- Yielding, blocking, sleeping, throttling or exiting gives the next ready
+  serial Thread its turn.
+- Task-level mutable state needs no additional kernel locking.
 
 ### Parallel Flow
 
-- Multiple Threads may execute simultaneously on different CPUs.
-- Shared state requires explicit synchronization.
-- Fuel is shared by the Flow or divided into explicitly accounted sub-budgets.
-- Cancellation must coordinate all executing Threads.
-- A Thread fault must have a defined effect on the Flow.
-- Capability access is governed by the Flow's authority context, with any
-  per-Thread restrictions represented explicitly.
+- Multiple Threads may be dispatched simultaneously on different CPUs.
+- Each Thread retains its own context, stack, CPU affinity and runtime
+  counters; shared state requires explicit user synchronization.
+- Fuel charging is serialized under the scheduler state lock and uses atomic
+  decrement/read, so the Flow's `fuel`/`fuel_max` budget is shared.
+- Cancellation marks the Flow terminating and cancels all Threads; an external
+  caller waits until every Thread is reaped and the Flow finalizer has run.
 
-**Current implementation:** one primary Thread per Flow. The Thread object and
-serial scheduling exist; there is no parallel mode and no user-visible
-concurrency selector. Parallel Flow is **Proposed**, not implemented.
+## 5. Fuel rules
 
-## 6. Creation and authority
+- Fuel is Flow-owned and shared by all Threads in both modes.
+- Each dispatch charges `min(Thread.quantum, Flow.fuel)` from the shared
+  budget before switching into the Thread; accounting is atomic across CPUs.
+- When shared Fuel reaches zero, runnable Threads become `THROTTLED`; epoch
+  refill restores `fuel_max` and makes throttled Threads runnable again.
+- Suspended Flows are never dispatched and therefore burn no Fuel. A Thread
+  that was already throttled when its Flow was suspended may be refilled by a
+  later epoch, but it remains `SUSPENDED`/`suspended_ready` until resume.
 
-A Flow is created by an authorized component. Creation must not grant ambient
-authority:
+## 6. Thread lifecycle, join and fault policy
 
-- the new Flow starts with no capabilities unless explicitly installed;
-- capabilities are installed from the creator's table with rights at most
-  equal to the source;
-- the Flow receives a Fuel budget at creation;
-- Channels and Arenas must be installed explicitly;
-- the Flow's persona is selected at creation and does not grant authority.
+- A Flow is created with a primary Thread (ID 1, entry `prog->entry`); it runs
+  when the Flow starts. Additional Threads run `entry(flow, arg)`.
+- A Thread that returns normally records exit code 0. A Thread may call
+  `finte_flow_exit(flow, code)` (or send `FLOW_EXIT`) to exit only itself with
+  that code. The Flow remains live until its last started Thread exits.
+- `finte_flow_thread_join(flow, id, &code)` waits for that Thread's exit and
+  returns its exit code. Joining an already-exited Thread returns the recorded
+  code again; joining a Thread of a dead Flow reports the Flow exit code if
+  the per-Thread record was not set.
+- **Fault policy:** a fatal Thread fault or explicit self-termination
+  (`finte_flow_terminate(finte_flow_handle(flow), code)` from a Thread)
+  escalates to terminating the whole Flow with `code`: sibling Threads are
+  cancelled, waiters wake, capabilities drop, and all joined Threads report
+  the termination code. Kernel faults still panic; user faults retain the
+  process/Flow kill path.
+- Thread creation inherits the Flow's capability context and does not alter
+  `cap_count` or grant new capabilities.
 
-Current `finte_flow_create()` takes `name`, `prog`, `fuel` and `persona`. It
-allocates a node, assigns a per-CPU round-robin affinity, and initializes the
-Fuel budget to `fuel ? fuel : 1024`. It does not take a capability list; the
-creator installs caps afterwards.
+## 7. Suspend, resume and termination quiescence
 
-## 7. Blocking, waiting and exit
+### Suspend/resume
 
-### Channel blocking
+- `finte_flow_suspend()` sets the Flow `suspended` flag and `SUSPENDED` state.
+  Ready Threads are removed from CPU run queues or the serial queue and marked
+  `FINTE_THREAD_SUSPENDED` with `suspended_ready = 1`.
+- Threads already running return to the scheduler at their next dispatch
+  boundary and are parked `SUSPENDED` without resuming user execution.
+- Blocked/sleeping Threads keep their wait registration; a wake that arrives
+  while suspended marks the Thread `SUSPENDED`/`suspended_ready` instead of
+  running it.
+- When called from another Flow, suspend waits for active Threads to quiesce
+  before returning. When a Flow suspends itself, it suspends at its next
+  scheduling point. Suspending before start is allowed and remains suspended
+  across `finte_flow_start()`.
+- `finte_flow_resume()` clears suspension and enqueues `suspended_ready`
+  Threads through the normal Serial/Parallel enqueue path.
 
-A Flow may block for send or receive on a Channel. The wait list is per
-Channel and per direction. Waking one waiter is the current policy; fairness
-across waiters is FIFO insertion order.
+### Terminate/cancel
 
-### Waiting for another Flow
+- Terminating a started Flow sets `TERMINATING`/`abort`, removes non-running
+  Threads from waits, sleep/throttle lists and run/serial queues, and
+  re-enqueues them to be reaped by the scheduler without ever switching into
+  their user context.
+- Running Threads are killed when they next return to the scheduler (timer
+  preemption/yield/block/syscall boundary); their context and stack are
+  destroyed by the scheduler's finalizer.
+- An external caller waits until the Flow state is `DEAD`, its last Thread
+  has been reaped, capabilities are dropped and waiters are woken. A Flow
+  cancelling itself returns immediately and unwinds with `terminate_code` at
+  its next scheduling point.
+- Terminating an unstarted Flow is synchronous: all Thread records are
+  released, capabilities dropped, waiters woken, done records populated, and
+  state becomes `DEAD`.
+- A dead Flow is never restarted, resumed, suspended or scheduled again.
 
-`finte_flow_wait_for()` attaches the caller to the target's `waiters` list.
-When the target exits, all waiters are woken. A target that is already dead
-returns immediately.
+## 8. Flow Groups
 
-### Exit
+- `finte_flow_group_create(name)` allocates a `FINTE_NODE_FLOW_GROUP` object
+  (pool size 16).
+- `finte_flow_group_add/remove/count` manage up to 16 member Flow handles.
+  Adding is idempotent; adding a dead/free Flow returns `FINTE_ERR_STATE`;
+  duplicate/limit/error paths leave membership unchanged. Membership holds a
+  node reference to each member.
+- `finte_flow_group_suspend/resume` operate on all live members, skip dead or
+  already-in-target-state members (idempotent group operations), and defer a
+  member that is the calling Flow until last.
+- `finte_flow_group_terminate(group, code)` is two-phase and deterministic:
+  it first marks every live member `TERMINATING` (non-blocking), then waits
+  for each started member to reach `DEAD`, and finally terminates a calling
+  Flow member last. Repeated group termination is idempotent for dead members.
+- Groups grant no capabilities, Fuel, Channels, Arenas or namespace access and
+  never transfer authority between members.
 
-On exit:
+## 9. Linux compatibility mapping
 
-1. The Flow becomes `DEAD`.
-2. All waiters are woken.
-3. All capabilities are dropped.
-4. The scheduler switches away and never resumes the Flow.
-5. The scheduler finalizes the context and drops its node reference.
+Linux `clone(CLONE_VM)` compatibility still creates a separate compatibility
+Flow per Linux thread sharing the process object (`fproc_t`). This is an
+explicit documented compatibility mapping rather than a multi-Thread native
+Flow; it preserves Linux pthread behavior and x86_64-only compatibility scope.
+Native multi-Thread Flows are the target model for Finte-native programs.
 
-Queued Channel messages and their attached capabilities are owned by the
-Channel, not the exiting sender, and are released when the Channel is
-destroyed.
+## 10. Invariants
 
-## 8. Invariants
+1. A Flow has exactly one persona and one immutable concurrency mode.
+2. Capability rights never exceed granted rights; Thread creation grants none.
+3. A Flow starts at most once; a dead Flow is never scheduled or resumed.
+4. A Serial Flow never has two Threads executing simultaneously.
+5. A Parallel Flow's Threads share one Fuel budget charged under lock/atomics.
+6. A Thread never outlives its owning Flow; the Flow finalizer runs only after
+   the last live Thread is reaped.
+7. Suspended Flows execute no user code and burn no Fuel.
+8. Termination waits for quiescence externally; cancellation never destroys a
+   running stack asynchronously.
+9. Flow Group operations never add authority and release member references on
+   group destruction.
 
-1. A Flow has exactly one persona for its lifetime.
-2. A Flow's capability rights never exceed the rights it was granted.
-3. A Flow cannot be started twice.
-4. A dead Flow is never scheduled again.
-5. Fuel exhaustion throttles a Flow; it does not silently destroy it.
-6. A Flow's capabilities are dropped before final release.
-7. Wake-after-block races must not allow two CPUs to run the same Flow
-   context concurrently. The current `blocking` / `wake_pending` handshake
-   exists for this reason.
+## 11. Remaining open questions / partial ABI
 
-## 9. Remaining open questions (post-v0.1)
+- Native user-visible Thread creation/join and Flow Group/suspend/terminate
+  verbs are not exposed yet; the core APIs and extended `FLOW_INFO` fields are
+  implemented. User Thread handles should remain capability-checked.
+- Per-Thread capability restrictions are deferred; all Threads currently use
+  the Flow's capability table.
+- Linux compatibility threads remain separate compatibility Flows until they
+  are migrated onto the multi-Thread model.
+- More granular fault policies (kill-only-Thread, fault events to a
+  supervisor) remain future work; current fault policy terminates the Flow.
+- User-space synchronization primitives and stress/lockdep coverage for
+  concurrent Parallel Flows remain planned.
 
-- How a Parallel Flow cancels and waits for active Threads.
-- How a Thread fault affects the Flow's other Threads.
-- Whether individual Threads may hold narrower capabilities.
-- How Flow Groups interact with Flow lifecycle.
-- How a Flow's Fuel is replenished while suspended.
-- Whether Flow creation can atomically install an initial capability set.
-- When and how a user-visible Thread handle and join operation are exposed.
+## 12. Test evidence
 
-## 10. Test evidence
-
-- `src/tests/test_main.c`: Flow lifecycle, the Flow/Thread split test,
-  capability installation, Channel and Arena integration.
-- `src/core/selftest.c`: 147 core checks across six sections.
-- `make qemu-test` / `make qemu-uefi-test`: shell and `demo` pipeline.
-- `make qemu-disk-test`: `procs` and `services` flows.
-- `make arm64-test`: the same core checks on arm64.
-
-There is no test yet for suspend/resume, parallel Flows, or thread-level
-capability restrictions.
+- `src/tests/test_main.c`: 29 host tests including `flow lifecycle`,
+  `flow threads/fuel`, `flow suspend/cancel`, `flow groups` covering:
+  transition matrix/illegal transitions, limits, Serial ordering, Parallel
+  overlap, shared capability context, shared Fuel accounting/epochs, Thread
+  join codes/self-join rejection, suspend of runnable and Channel-blocked
+  Flows with pending waits, terminate quiescence/waiter wake/cap drop, Thread
+  fault escalation, group suspend/resume/terminate/cleanup and no-authority
+  membership.
+- `src/core/selftest.c`: 9 sections, 372 core checks (shared by x86_64 and
+  arm64) including the same Flow lifecycle, Thread, Fuel, suspend/cancel and
+  group scenarios.
+- `make abi-test`, `make qemu-test` (`hwtest` reruns the 9-section suite with
+  4 CPUs online), `make arm64-test` (arm64 4-CPU boot; `arm64 smp flow:
+  serial=OK parallel=OK fuel=OK status=OK max=4 cpus=f`).
+- `make usersh-test`, `make linux-test`, `make aout-test`: existing pipeline,
+  pthread/Linux compatibility and a.out regressions remain green.

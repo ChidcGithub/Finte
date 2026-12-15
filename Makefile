@@ -115,6 +115,12 @@ $(BUILD)/arm64/obj/%.o: %.c $(HEADERS) $(VERSION_HEADER)
 	@mkdir -p $(dir $@)
 	$(ARM64_CC) $(ARM64_CFLAGS) -c $< -o $@
 
+# The kernel self-check is only run during startup/tests; optimize it for size
+# so the x86_64 BIOS image keeps its kernel window below 0x60000.
+$(BUILD)/arm64/obj/src/core/selftest.o: src/core/selftest.c $(HEADERS) $(VERSION_HEADER)
+	@mkdir -p $(dir $@)
+	$(ARM64_CC) $(ARM64_CFLAGS) -Os -c $< -o $@
+
 $(BUILD)/arm64/obj/%.o: %.S
 	@mkdir -p $(dir $@)
 	$(ARM64_CC) --target=$(ARM64_TARGET) -c $< -o $@
@@ -171,6 +177,7 @@ arm64-test: arm64 $(BUILD)/disk-test.img $(BUILD)/swap.img
 	    grep -q "arm64 timer: gic=v2 ticks=[1-9]" $(BUILD)/arm64.log && \
 	    grep -q "arm64 smp: 3 application processor(s) online, 4 cpu(s) total" $(BUILD)/arm64.log && \
 	    grep -q "arm64 smp: hits=2/2/2/2" $(BUILD)/arm64.log && \
+	    grep -q "arm64 smp flow: serial=OK parallel=OK fuel=OK status=OK" $(BUILD)/arm64.log && \
 	    grep -q "arm64 user: init.elf PASS" $(BUILD)/arm64.log && \
 	    grep -q "arm64 procs: PASS" $(BUILD)/arm64.log && \
 	    grep -q "arm64 abi: PASS" $(BUILD)/arm64.log && \
@@ -254,6 +261,10 @@ $(BUILD)/finte: $(HOST_SRC) $(HEADERS) $(VERSION_HEADER)
 $(BUILD)/kobj/%.o: %.c $(HEADERS) $(VERSION_HEADER)
 	@mkdir -p $(dir $@)
 	$(CC) $(KCFLAGS) -c $< -o $@
+
+$(BUILD)/kobj/src/core/selftest.o: src/core/selftest.c $(HEADERS) $(VERSION_HEADER)
+	@mkdir -p $(dir $@)
+	$(CC) $(KCFLAGS) -Os -c $< -o $@
 
 $(BUILD)/kobj/asm/%.o: %.S
 	@mkdir -p $(dir $@)

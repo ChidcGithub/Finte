@@ -1,9 +1,9 @@
 # Scheduler contract
 
-> **Status:** Partial — per-CPU Thread run queues, affinity, migration and timer
-> preemption exist. Work stealing is present in code but currently disabled.
-> Each Flow has exactly one primary Thread; multi-Thread and Parallel Flows are
-> deferred.
+> **Status:** Implemented core — per-CPU Thread run queues, Serial/Parallel
+> Flow dispatch, shared Fuel charging, affinity, migration, timer preemption,
+> suspend/resume parking and termination reaping exist. Work stealing is present
+> in code but currently disabled; advanced policy scheduling remains partial.
 >
 > **Normative for:** run queues, dispatch, affinity, migration, preemption,
 > sleep/throttle handling and idle behavior.
@@ -25,10 +25,13 @@ A smaller global state lock protects:
 
 - sleep and throttle lists;
 - blocked/ready transitions;
-- queue insertion and wake races;
-- the `queued` flag.
+- queue insertion, serial Flow queues and wake races;
+- the `queued` / `serial_queued` flags.
 
-Run-queue pops do not take the global state lock.
+Run-queue pops do not take the global state lock. Flow lifecycle state
+(`SUSPENDED`, `TERMINATING`, `DEAD`) and derived Thread-set aggregates are
+updated alongside these queues so an external suspend/terminate can quiesce
+all Threads before returning.
 
 ## 2. Run-queue bands
 
@@ -41,35 +44,49 @@ Run-queue pops do not take the global state lock.
 fair share or priority inheritance. A continuous band-0 workload can starve
 band 1.
 
-Each primary Thread is assigned a CPU at Flow creation by a round-robin
-`g_next_cpu` hint. `thread_cpu()` falls back to CPU 0 if the assigned CPU is
-offline.
+Each primary Thread is assigned a CPU at Flow creation (and each additional
+Thread at creation) by a round-robin `g_next_cpu` hint; explicit
+`finte_flow_thread_create(..., cpu, ...)` can pin a Thread below the online CPU
+count. `thread_cpu()` falls back to CPU 0 if the assigned CPU is offline.
+A Parallel Flow can place several Threads on different CPUs; a Serial Flow
+keeps all but one ready Thread in its per-Flow FIFO serial queue.
 
 ## 3. Enqueue and dispatch
 
 `finte_sched_enqueue_thread()`:
 
-1. rejects dead/free Threads;
+1. rejects dead/free/created Threads;
 2. takes the state lock;
-3. calls `enqueue_locked()`, which takes the target CPU's run-queue lock;
-4. sets the Thread `READY`, the Flow `READY`, `queued = 1`, and appends to the
-   band tail;
-5. wakes the target CPU only when the scheduler batch is active.
+3. if the Flow is suspended, marks the Thread `SUSPENDED`/`suspended_ready`
+   without queueing it;
+4. in Serial mode appends the Thread to the Flow FIFO serial queue and
+   schedules at most one `serial_scheduled` Thread into a CPU run queue;
+5. in Parallel mode calls `enqueue_raw_locked()`: sets the Thread `READY`,
+   `queued = 1`, appends to the target CPU band tail, refreshes the derived
+   Flow state, and wakes the target CPU when a scheduler batch is active.
 
 `run_thread()`:
 
-1. sets `cpu->current = f` and `cpu->current_thread = t`, increments switches,
-   sets both Thread and Flow `RUNNING`;
-2. clamps the Thread quantum to the Flow's remaining Fuel and charges it;
-3. starts the CPU timer;
-4. switches from the scheduler context to the Thread context;
-5. stops the timer and records Thread cycles;
-6. resolves the blocking handshake;
-7. runs the Thread-state finish operation.
+1. under the state lock rejects/culls a `TERMINATING` Flow's Thread directly
+   into `DEAD` (no user-context switch), or parks a `SUSPENDED` Flow's Thread
+   `SUSPENDED`/`suspended_ready` with cleanup of serial scheduling state;
+2. checks remaining shared Flow Fuel under the state lock (throttling if
+   zero); clamps the Thread quantum to remaining Fuel and atomically charges
+   the Flow, increments `running_threads`, and marks Thread/Flow `RUNNING`;
+3. starts the CPU timer and switches from scheduler context to Thread context;
+4. stops the timer and records Thread cycles;
+5. resolves termination/suspend/blocking handshakes and decrements
+   `running_threads`;
+6. runs the Thread-state finish operation (`READY` -> throttle/re-enqueue;
+   `DEAD` -> destroy context and drop the scheduler's Flow-node reference) and
+   schedules the next Serial Thread when appropriate.
 
-`finish_ready()` throttles a Thread at zero Flow Fuel, otherwise re-enqueues it.
-`finish_dead()` destroys the Thread context and drops the scheduler's Flow node
-reference.
+`finish_ready()` throttles a Thread at zero shared Flow Fuel, otherwise
+re-enqueues it through the Serial/Parallel path. `finish_dead()` destroys the
+Thread context, releases any deferred address-space reference and drops the
+scheduler's Flow node reference; the last Thread triggers Flow finalization
+under the core lock (address space/user cleanup, waiter wake, capability drop,
+`flows_finished`).
 
 ## 4. Preemption
 
@@ -89,13 +106,18 @@ disabled.
 - `finte_sched_sleep_thread()` puts a Thread on the sleep list with `wake_ns`.
 - `wake_sleepers()` moves expired sleepers to the ready queues, or sets
   `wake_pending` if the Thread is still switching out.
-- `finte_sched_throttle_thread()` puts a Thread with zero Flow Fuel on the
-  throttle list.
-- `throttle_refill()` restores the Flow Fuel and re-enqueues the whole throttle
-  list when the scheduler has no runnable work.
+- `finte_sched_throttle_thread()` puts a Thread with zero shared Flow Fuel on
+  the throttle list.
+- `throttle_refill()` restores `fuel_max` for throttled Flows and re-enqueues
+  the whole throttle list when the scheduler has no runnable work; Parallel
+  Threads of one Flow compete for the single shared budget.
+- Sleep/suspend/terminate transition helpers remove Threads from wait, sleep,
+  throttle, run and serial queues as required. `finte_sched_flow_busy()`
+  reports running/queued/ready Threads for suspend quiescence waits.
 - If the owner CPU has no runnable work, no sleepers, and blocked Flows exist,
   it increments `stats.deadlocks`, sets `FINTE_ERR_DEADLOCK`, and records a
-  watchdog strike.
+  watchdog strike. Running, ready, terminating and `running_threads != 0`
+  Flows/Threads keep the batch alive until their work drains.
 - The owner CPU exits the batch loop; APs park until the next batch.
 
 ## 6. Affinity and migration
@@ -109,10 +131,12 @@ disabled.
 - sets `t->cpu = target` and increments the target's migration counter;
 - re-enqueues the Thread if it is `READY`;
 - for running, blocked or sleeping Threads, changes affinity for the next
-  enqueue.
+  enqueue;
+- for a Parallel Flow, updates Thread affinity across the Flow's Thread set
+  before the primary Thread migration check.
 
 Migration does not move memory, capabilities, Channels or Arenas. It only
-changes where the Flow's Thread will run.
+changes where the Flow's Threads will run.
 
 ## 7. Work stealing — currently disabled
 
@@ -147,16 +171,21 @@ the docs with the result.
 - IPIs target CPUs parked with queued work. A wake targeting a running CPU
   waits for its next yield or timer tick.
 
-## 9. Target model
+## 9. Implemented model and remaining target
 
-The first stage now dispatches **Threads**. The target adds:
+Implemented:
 
-- Multiple Threads per Flow, with Serial and Parallel semantics.
-- A Flow's Fuel charged when any of its Threads runs.
-- A Serial Flow ensuring at most one of its Threads is runnable.
-- A Parallel Flow placing multiple Threads on different CPUs.
-- Work stealing moving Threads.
-- Migration moving a Thread, not the Flow's authority or memory.
+- Thread dispatch with multiple Threads per Flow, Serial and Parallel modes.
+- Shared Flow Fuel charged when any Thread is dispatched, with epoch refill.
+- Serial Flow FIFO scheduling ensuring at most one executing Thread.
+- Parallel Flow dispatch across different CPUs with per-Thread affinity/join.
+- Explicit suspend parking, termination reaping and external quiescence waits.
+- Migration of a Flow's primary Thread (and Parallel affinity updates);
+  migration does not move authority or memory.
+
+Remaining target work:
+
+- Work stealing moving Threads under stress coverage.
 - Scheduling policy separated from dispatch mechanism.
 - Fair, priority, fuel-aware and deadline classes sharing the same run-queue
   and accounting foundations.
@@ -178,11 +207,12 @@ The first stage now dispatches **Threads**. The target adds:
 ## 11. Current limitations
 
 - Work stealing is disabled.
-- Static affinity; no load balancing.
+- Static affinity; no load balancing across CPUs for Parallel Flow Threads.
 - Two strict bands; no aging or fair share.
-- Only one Thread per Flow; no Parallel Flows.
+- Serial/Parallel modes work in core; native user Thread-control verbs are not
+  exposed yet.
 - No deadline or priority-inheritance policy.
-- Global state lock for sleep/throttle/blocked transitions.
+- Global state lock for sleep/throttle/blocked/serial transitions.
 - Global core lock serializes verbs across CPUs.
 - A busy system can delay throttle refill.
 - No CPU hotplug or offline path beyond boot.
@@ -190,8 +220,8 @@ The first stage now dispatches **Threads**. The target adds:
 ## 12. Open questions
 
 - When to re-enable work stealing and with what stress coverage.
-- How multiple Threads of one Flow should be placed across run queues.
-- How Parallel Flow Threads share Fuel and cancellation.
+- How multiple Threads of one Flow should be placed across run queues for
+  load balancing (current assignment is round-robin/pinned at creation).
 - Whether priority is per-Flow, per-Thread or both.
 - How to prevent band starvation without adding unbounded complexity.
 - What load-balancing policy is appropriate for the first release.
@@ -199,11 +229,16 @@ The first stage now dispatches **Threads**. The target adds:
 
 ## 13. Test evidence
 
-- `src/tests/test_main.c`: Flow/Thread split, queue, migration, Fuel and
-  throttle behavior (25 host tests).
-- `src/core/selftest.c`: scheduler checks.
+- `src/tests/test_main.c`: 29 host tests including Flow/Thread split,
+  lifecycle, Serial/Parallel Threads, shared Fuel/throttle, suspend/cancel and
+  Flow Groups.
+- `src/core/selftest.c`: 9 sections, 372 core checks (shared x86_64/arm64).
 - `preempt`: timer preemption against a spinning Flow.
 - `smp`: per-CPU ticks, IPIs, switches, steals and migrations.
+- `arm64 smp flow: serial=OK parallel=OK fuel=OK status=OK max=4 cpus=f`:
+  4-CPU arm64 simultaneous Parallel Flow execution, Serial non-overlap and
+  shared Fuel accounting.
 - `services`: multi-CPU service run and migration exercise.
-- `make qemu-test` / `make qemu-uefi-test`: shell and demo under SMP.
+- `make qemu-test` / `make qemu-uefi-test`: shell, `hwtest` SMP selfcheck and
+  demo under SMP.
 - No stress test yet for re-enabled work stealing.

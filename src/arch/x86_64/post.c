@@ -151,7 +151,7 @@ void finte_kernel_post(uint64_t boot_arg, uint64_t magic)
     fselftest_report_t report;
     int rc = finte_selftest_run(2, &report);
     post_check("core self-check", rc == 0 && report.failures == 0,
-               report.failed_section[0] ? report.failed_section : "6 sections");
+               report.failed_section[0] ? report.failed_section : "9 sections");
 
     post_print("[post] startup: %s (%d POST checks, %u core checks)\n",
                p_fails == 0 && report.failures == 0 ? "PASS" : "FAIL",

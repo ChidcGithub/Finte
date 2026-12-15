@@ -20,10 +20,10 @@ Finte is a from-scratch x86_64/arm64 system core and a small CLI OS. It has its 
 
 ## Status
 
-- **v0.0.2** (nickname **base**), built as `0.0.2-<short commit>`, 25 self-tests passing on Linux/WSL and Windows.
+- **v0.0.2** (nickname **base**), built as `0.0.2-<short commit>`, 29 self-tests passing on Linux/WSL and Windows.
 - **Own boot path**, no GRUB: 512-byte MBR boot sector + CHS stage2 for BIOS, PE32+ UEFI loaders for x86_64 and arm64, and FAT ESPs. `make images` produces x86_64 BIOS/UEFI hybrid media and arm64 UEFI ISO/IMG media.
 - **Boots in QEMU** under SeaBIOS and OVMF, and runs a **CLI shell** with VGA text (BIOS) or a GOP framebuffer (UEFI).
-- **Startup POST** checks boot protocol, boot info, CPU mode, GDT/IDT, kernel mapping, TSC and heap, then runs **147 core checks** before the shell starts.
+- **Startup POST** checks boot protocol, boot info, CPU mode, GDT/IDT, kernel mapping, TSC and heap, then runs **372 core checks** (9 sections) before the shell starts.
 - **Disk manager** with MBR/GPT partitions, ATA PIO (BIOS), AHCI (UEFI; firmware Block I/O only if `fw_services`), writable **lfc1 v5** with mode/uid/gid/mtime metadata, a data redo record and incremental sync, writable **ext4** for extent volumes with a clean journal, writable **FAT32**, and writable **NTFS** files (resident and allocated non-resident data). An 8-entry read cache, superblock-last sync, host `lfc1ck.py` validation/compaction, and capability-backed file handles.
 - **Networking**: PCI configuration space discovery of the AMD PCnet-PCI NIC, a polled Ethernet driver, ARP, IPv4, ICMP echo, a DHCP client, DNS A-record resolution, IPv6 link-local addressing, NDP neighbor solicitation/advertisement, and TCP/UDP sockets over both families, including TCP listeners and loopback delivery. The shell's `net` command prints the MAC/address, runs DHCP or configures a static IPv4 address, sets the resolver, resolves host names, resolves ARP, pings, and runs a TCP exchange. Native `socket`/`bind`/`connect`/`sendto`/`recvfrom`/`recvmsg`/`poll` syscalls expose TCP and UDP to user programs; the Linux persona also has `listen`/`accept`/`accept4` and AF_INET6, so a musl program can run IPv4 or IPv6 loopback servers. `netuser` and `netudp` run ring-3 clients (`user net.elf`, `user udp.c`). `make net-test` obtains a QEMU DHCP lease, then runs both clients against host loopback peers; `make linux-test` runs musl IPv4 TCP, IPv6 TCP/UDP and `getaddrinfo` checks; `make net-iommu-test` runs the same exchange with the NIC behind a VT-d second-level domain.
 - **Static and dynamic Linux userspace**: the `linux` shell command runs real static-pie musl binaries and dynamically linked musl binaries in a private ring-3 address space with a Linux initial stack/auxv, `syscall` entry, FS-based TLS, `clone(CLONE_VM)` threads and a scheduler-backed `futex` wait/wake queue. `openat`/`read`/`fstat` and file-backed `mmap` work against initrd and disk files; `execve` replaces the image, standard non-PIE ET_EXEC images load at `0x400000`, and `PT_INTERP` loads `/lib/ld-musl-x86_64.so.1` from the mounted disk, the musl loader opens/maps `/lib/libfoo.so` through the file-backed syscalls and finds `/opt/finte/lib/libbar.so` through `/etc/ld-musl-x86_64.path`, and the initial stack top is randomized over a 16 MiB window. `make linux-test` validates a musl hello (TLS/malloc/clock/getrandom/file mmap), an `execve` transition, dynamic, shared-library and non-PIE+configured-path musl programs, a `pthread_create`/`pthread_join`, a `fork`/`wait4`/`SIGUSR1` exchange, `SA_SIGINFO`/`sigaltstack`, a two-waiter `FUTEX_WAIT`/`FUTEX_WAKE` contention test, and a musl `getaddrinfo`/UDP exchange. This is separate from the older capability-flow `compat` persona.
@@ -33,7 +33,7 @@ Finte is a from-scratch x86_64/arm64 system core and a small CLI OS. It has its 
 - **Shell** with `cd`/`pwd`, `write`, `mkdir`, `rm`, `touch`, `cp`, `mv`, `head`, `tail`, `wc`, `hexdump`, `tree`, `df`, `sync`, history, arrows, home/end/delete and tab completion, in addition to the diagnostic commands.
 - **Accounts and sessions**: `/etc/passwd` and `/etc/shadow` (SHA-256 passwords), `login`/`logout`/`id`/`whoami`, per-session uid/gid, home-directory selection, and owner/group/other checks on shell file operations. New files and directories inherit the session owner on lfc1/ext4; FAT/NTFS do not store POSIX ownership. `make account-test` boots a two-user lfc1 image and proves that neither user can read, list or write the other's home.
 - **Timer preemption**: PIT at 100 Hz on the x86 BSP, calibrated LAPIC timers on x86 APs, and the AArch64 generic timer through GICv2 PPI 30. Flows run with interrupts enabled; the scheduler and verb dispatcher run with them off. The `preempt` command proves two non-yielding flows make progress.
-- **Flow/Thread split**: each Flow now owns an internal `fthread_t` with its own context, stack, CPU affinity, scheduling state and runtime accounting; Fuel, capabilities and task state stay on the Flow. User-visible Thread creation and Parallel Flows are future work.
+- **Flow execution model**: each Flow owns a bounded set of `fthread_t`s with per-Thread context, stack, CPU affinity, ID, scheduling state and runtime accounting; Fuel, capabilities, lifecycle state and immutable Serial/Parallel mode stay on the Flow. Explicit `CREATED`/`SUSPENDED`/`TERMINATING`/`DEAD` states, joinable Threads, shared Fuel, suspend/resume, quiescent termination, whole-Flow fault escalation and authority-free Flow Groups are implemented and tested; native user-visible Thread/group control verbs remain partial.
 - **SMP / multi-core scheduling**: a SIPI trampoline starts up to 8 CPUs, each with per-CPU thread run queues and locks, local APIC timers, idle IPIs and a per-CPU GDT/TSS. `finte_sched_migrate()` moves flows between CPUs; work-stealing code exists but is currently disabled (`smp` reports `steals=0`). Per-CPU page/stack caches reduce allocator contention. A global core object lock still serializes verbs while flows compute in parallel. `smp` shows per-CPU ticks, IPIs, switches, steals and migrations.
 - **Color console**: the VGA text and GOP framebuffer consoles parse ANSI SGR sequences (`30`–`37`, `90`–`97`, bold) and expose a `color` palette command. Shell prompts, errors and results use color on real hardware as well as in QEMU.
 - **Scrollback**: both consoles keep a 512-line text history. `PageUp`/`PageDown`, `Shift+Up/Down`, `Home`/`End` and the PS/2 mouse wheel scroll it; any other key returns to the live prompt. `help` prints a compact multi-column command grid, and `help -v` keeps the description list.
@@ -44,7 +44,7 @@ Finte is a from-scratch x86_64/arm64 system core and a small CLI OS. It has its 
 - **Shared process core**: ELF loading, user-copy validation, syscall dispatch, fault policy, demand-paged anonymous and file-backed mappings, `mincore`, `MADV_PAGEOUT`, raw-block swap, dynamic per-process fd tables with shared open-file descriptions, `dup`/`dup2`/`fcntl(F_DUPFD)`, `mmap`/`munmap`, copy-on-write `fork`, `waitpid` with child reaping, `exec`, signal masks, pending sets, default actions, SIGSTOP/SIGCONT job control, process groups with `setpgid`/`getpgrp` and group `kill`/`waitpid`, SIGALRM and CPU-time interval timers (`alarm`/`setitimer`/`getitimer`), user-to-user cap transfer, a capability-based service registry, fixed-address ET_DYN shared-object loading and the `init`/`procs` orchestration live in `src/core/process.c`; x86_64 and arm64 keep only page-table, root-switch, trap-frame and EL0/ring-3 entry backends.
 - **Flow-owned address spaces**: a refcounted `faddr_space_t` is owned by the Flow. Flow exit queues it for release after switching to the scheduler root, so page tables are freed even if the caller forgets `proc_destroy()`. arm64 uses per-process ASIDs and ASID/TLB invalidation; x86_64 relies on non-global user PTEs and CR3 reload on every root switch. User pages are RX/RW-NX with read-only code mappings.
 - **3-strike watchdog**: unexpected user faults, scheduler deadlocks and disk-sync failures add a strike. On the third, the kernel prints a red panic and powers off. `selfcheck` and the expected `procs` fault are excluded. `watchdog` shows the state, `watchdog test` injects a strike, and `watchdog reset` clears it.
-- **Portable HAL**: the core builds against a platform-neutral `finte/hal.h`. The x86_64 backend keeps VGA/GOP, PIT/LAPIC/TSC, CR3 and ATA/AHCI; the arm64 QEMU `virt` backend has MMU/page tables, exception vectors, GICv2, the generic timer IRQ, PSCI CPU_ON, per-CPU state, EL0 processes with `svc #0`, and a legacy/modern virtio-mmio block driver. `make arm64-test` runs 4 CPUs, the 147 core checks, MMU/timer/SMP probes, per-CPU flow distribution, `init.elf` at EL0 and the full `procs` IPC demo. `make arm64-uefi-test` runs the same platform checks under AAVMF; `make arm64-disk-test` and `make arm64-uefi-disk-test` mount lfc1/ext4/NTFS over virtio.
+- **Portable HAL**: the core builds against a platform-neutral `finte/hal.h`. The x86_64 backend keeps VGA/GOP, PIT/LAPIC/TSC, CR3 and ATA/AHCI; the arm64 QEMU `virt` backend has MMU/page tables, exception vectors, GICv2, the generic timer IRQ, PSCI CPU_ON, per-CPU state, EL0 processes with `svc #0`, and a legacy/modern virtio-mmio block driver. `make arm64-test` runs 4 CPUs, the 372 core checks, MMU/timer/SMP probes, per-CPU flow distribution, a 4-CPU Serial/Parallel/shared-Fuel Flow test, `init.elf` at EL0 and the full `procs` IPC demo. `make arm64-uefi-test` runs the same platform checks under AAVMF; `make arm64-disk-test` and `make arm64-uefi-disk-test` mount lfc1/ext4/NTFS over virtio.
 - **Ring 3 / ELF64**: `user` loads `init.elf` from the initrd as an isolated process, enters CPL3 through a GDT/TSS and `int 0x80` gate, and returns to the shell when the process exits.
 - **Boot Protocol v1**: x86 BIOS, x86 UEFI and arm64 UEFI produce one validated structure with kernel/ramdisk, E820 or UEFI memory map, ACPI/DTB, modules and framebuffer. Both UEFI loaders call `ExitBootServices`; the kernel no longer uses firmware Block I/O or ConIn.
 - **Physical page allocator**: PMM consumes the v1 memory map, reserves the kernel, ramdisk/modules, boot info, descriptor arrays, ACPI/DTB, framebuffer and page tables, and backs `hal_pages_alloc/free`. Flow stacks and process page tables return to the PMM on teardown; the static heaps and stack caches remain only as a no-boot-info fallback. `make test` includes a churn/fragmentation suite.
@@ -116,7 +116,7 @@ make nvme-test      # x86_64 UEFI + polled NVMe + lfc1 mount/read/write
 make nvme-iommu-test # same NVMe read/write with the queues behind VT-d
 make xhci-test      # x86_64 UEFI + USB HID keyboard + USB storage
 make xhci-iommu-test # same USB HID/storage test with xHCI behind VT-d
-make arm64-test     # 4-CPU MMU/timer/SMP + EL0 user/procs/ABI + 147 core checks
+make arm64-test     # 4-CPU MMU/timer/SMP + Parallel/Serial Flow + EL0 user/procs/ABI + 372 core checks
 make arm64-uefi-test # same platform checks through AAVMF
 make arm64-disk-test # arm64 virtio-mmio lfc1/ext4/NTFS (legacy + modern)
 make arm64-uefi-disk-test # arm64 UEFI disk boot through AAVMF
@@ -304,10 +304,10 @@ The kernel refuses to start user work until the core passes its POST:
 [    0.395512] #001 ok: ch != FINTE_HANDLE_NONE
 [    0.413487] #002 ok: finte_node_type(ch) == FINTE_NODE_CHANNEL
 ...
-[    4.253687] #147 ok: finte_linux_call(g, FINTE_NR_getpid, NULL) == (int64..
+[    4.253687] #372 ok: finte_linux_call(g, FINTE_NR_getpid, NULL) == (int64..
 [    4.289683] [post] linux persona: ok (19 checks, 0 failures)
-[    4.318785] [post] self-check PASS: 6 sections, 147 checks
-[    4.365978] [post] startup: PASS (9 POST checks, 147 core checks)
+[    4.318785] [post] self-check PASS: 9 sections, 372 checks
+[    4.365978] [post] startup: PASS (9 POST checks, 372 core checks)
    ___  _         _         
   / __\(_) _ __  | |_   ___ 
  / _\  | || '_ \ | __| / _ \
@@ -326,7 +326,7 @@ the art stays aligned. Every log line around it starts with
 `finte>` prompt and the command being typed are intentionally left raw, so
 history recall, backspace and cursor redraws never rewrite a timestamp. The TSC
 is calibrated against PIT channel 2, so the values track real time instead of
-assuming a fixed clock. The self-check prints **all 147 checks individually**
+assuming a fixed clock. The self-check prints **all 372 checks individually**
 (numbered, with long expressions truncated to keep one physical line),
 followed by a per-section summary.
 
@@ -603,8 +603,8 @@ The performance argument is structural: handles are direct indexes, capability c
   `echo`, `cal` and `hexdump` binaries with their original `ld.so` and
   `libc.so.4.5.23`.
 - Host simulator on Linux (ucontext) and Windows (fibers).
-- Startup POST (9 POST checks) and 147 core checks in the kernel.
-- 25 extended self-tests, BIOS/UEFI CLI boot tests, lfc1/ext4/NTFS/FAT32 disk
+- Startup POST (9 POST checks) and 372 core checks in the kernel.
+- 29 extended self-tests, BIOS/UEFI CLI boot tests, lfc1/ext4/NTFS/FAT32 disk
   tests, writable lfc1 persistence, ext4 writes checked with `e2fsck`, FAT32
   writes checked with `fsck.fat`, TCP over a PCI PCnet NIC in QEMU,
   timer-preemption, boot protocol v1, ring-3 tests,
@@ -624,7 +624,7 @@ The performance argument is structural: handles are direct indexes, capability c
   mounts/reads/writes lfc1 (`make xhci-test`); `make xhci-iommu-test` repeats
   it with the controller rings, contexts and buffers behind a VT-d domain.
 - VMware Workstation UEFI and physical x86_64 hardware: `hwtest` passes
-  (147 core checks, four-process demo and `init.elf`).
+  (372 core checks / 9 sections, four-process demo and `init.elf`).
 
 **Open limits and work**
 
@@ -646,7 +646,8 @@ The performance argument is structural: handles are direct indexes, capability c
 - **Fine-grained SMP scalability.** Up to 8 CPUs are started, but flows keep a
   static default affinity, verbs take one global core lock, and work stealing
   is currently disabled. `finte_sched_migrate()` can move flows between CPUs;
-  there is no general load balancer or Parallel Flow model yet.
+  Serial/Parallel Flow modes are implemented in the core, but there is no
+  general load balancer for Parallel Flow Threads yet.
 - **NTFS writes, Linux ABI and FAT naming.** lfc1, ext4 and FAT32 are
   writable; NTFS supports create/write/truncate/same-directory rename/unlink
   for files, growing resident data into one or more non-resident runs through

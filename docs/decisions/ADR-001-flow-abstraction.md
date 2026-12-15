@@ -1,6 +1,6 @@
 # ADR-001: Flow and Thread abstraction
 
-- **Status:** Accepted architecture direction; implementation partial (v0.0.2)
+- **Status:** Accepted architecture direction; core model implemented (v0.0.2), native user ABI partial
 - **Date:** 2026-12-15
 - **Related:** [Flow contract](../fnka/concepts/flow.md), [Thread contract](../fnka/concepts/thread.md), [Architecture assessment](../architecture/assessment-and-plan.md)
 
@@ -28,10 +28,12 @@ future parallel execution difficult to define consistently.
    transitions, ownership, cancellation/quiescence, fault handling, and
    deferred destruction. Cancellation must not free Flow resources while a
    Thread may still use them.
-5. **Incremental implementation:** v0.1/v0.0.2 starts with one internal
-   primary Thread per Flow and mirrors Flow state for compatibility. Multi-
-   Thread Flow, suspend/resume, Parallel Flow, and Flow Groups are target
-   features and must be implemented behind documented contracts and tests.
+5. **Incremental implementation:** the core now implements bounded Flow-owned
+   Thread sets, immutable Serial/Parallel modes, explicit `CREATED`/
+   `SUSPENDED`/`TERMINATING`/`DEAD` lifecycle, shared Fuel, joinable Threads,
+   suspend/resume and termination quiescence, fault escalation, and Flow
+   Groups. Native user-visible Thread/group control verbs remain a partial ABI
+   area and are added behind capability checks and documented contracts.
 
 ## Consequences
 
@@ -40,13 +42,15 @@ future parallel execution difficult to define consistently.
 - Fuel is charged to the owning Flow, never duplicated per Thread.
 - Capability ownership and inheritance are defined at Flow granularity;
   per-Thread restrictions, if added, must be explicit and narrower.
-- Current Linux `clone(CLONE_VM)` creates a separate Flow per thread while
-  sharing `fproc`; this is a compatibility adaptation and does not replace the
-  target multi-Thread Flow model. Reconciling it is tracked in the assessment
-  plan (T3.2).
-- The current Flow state still mirrors its single primary Thread, and
-  `CREATED`/`SUSPENDED`/`TERMINATING` semantics are incomplete; see
-  `docs/architecture/assessment-and-plan.md` §4 and §12.
+- Linux `clone(CLONE_VM)` keeps a documented separate compatibility Flow per
+  Linux thread sharing `fproc`; this preserves pthread compatibility and does
+  not replace the native multi-Thread Flow model. Long-term reconciliation is
+  tracked as remaining work.
+- Core Flow lifecycle, multi-Thread Serial/Parallel scheduling, shared Fuel,
+  suspend/resume/terminate quiescence, Flow Groups and extended `FLOW_INFO`
+  fields are implemented and tested on x86_64 and arm64; native user-visible
+  Thread/group control verbs and per-Thread capability restrictions remain
+  partial.
 
 ## Alternatives considered
 

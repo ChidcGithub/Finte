@@ -115,6 +115,178 @@ static void smp_probe_flow(fflow_t *f)
 
 static const fprogram_t g_smp_program = { "arm64-smp", smp_probe_flow, 4096 };
 
+static volatile uint32_t g_flow_active;
+static volatile uint32_t g_flow_max_active;
+static volatile uint32_t g_flow_done;
+static volatile uint32_t g_flow_violations;
+static volatile uint32_t g_flow_cpu_mask;
+static volatile uint32_t g_arm_fuel_done;
+
+static void arm64_flow_work(fflow_t *f, int serial)
+{
+    fcpu_t *cpu = hal_cpu_self();
+    if (cpu && cpu->id < 32) {
+        __atomic_or_fetch(&g_flow_cpu_mask, 1u << cpu->id, __ATOMIC_RELAXED);
+    }
+    for (int i = 0; i < 4; i++) {
+        uint32_t r = __atomic_add_fetch(&g_flow_active, 1,
+                                        __ATOMIC_SEQ_CST);
+        uint32_t m = __atomic_load_n(&g_flow_max_active, __ATOMIC_SEQ_CST);
+        while (r > m &&
+               !__atomic_compare_exchange_n(&g_flow_max_active, &m, r, 0,
+                                            __ATOMIC_SEQ_CST,
+                                            __ATOMIC_SEQ_CST)) {
+        }
+        if (serial && r > 1) {
+            __atomic_add_fetch(&g_flow_violations, 1, __ATOMIC_SEQ_CST);
+        }
+        if (serial) {
+            __atomic_sub_fetch(&g_flow_active, 1, __ATOMIC_SEQ_CST);
+            fx_yield(f);
+        } else {
+            fx_yield(f);
+            __atomic_sub_fetch(&g_flow_active, 1, __ATOMIC_SEQ_CST);
+        }
+    }
+    __atomic_add_fetch(&g_flow_done, 1, __ATOMIC_SEQ_CST);
+}
+
+static void arm64_flow_par_primary(fflow_t *f)
+{
+    arm64_flow_work(f, 0);
+}
+
+static void arm64_flow_par_entry(fflow_t *f, void *arg)
+{
+    (void)arg;
+    arm64_flow_work(f, 0);
+}
+
+static void arm64_flow_ser_primary(fflow_t *f)
+{
+    arm64_flow_work(f, 1);
+}
+
+static void arm64_flow_ser_entry(fflow_t *f, void *arg)
+{
+    (void)arg;
+    arm64_flow_work(f, 1);
+}
+
+static void arm64_fuel_primary(fflow_t *f)
+{
+    for (int i = 0; i < 4; i++) {
+        fx_yield(f);
+    }
+    __atomic_add_fetch(&g_arm_fuel_done, 1, __ATOMIC_SEQ_CST);
+}
+
+static void arm64_fuel_entry(fflow_t *f, void *arg)
+{
+    (void)arg;
+    arm64_fuel_primary(f);
+}
+
+static const fprogram_t g_flow_par_program = { "arm64-par",
+                                               arm64_flow_par_primary, 4096 };
+static const fprogram_t g_flow_ser_program = { "arm64-ser",
+                                               arm64_flow_ser_primary, 4096 };
+static const fprogram_t g_arm_fuel_program = { "arm64-fuel",
+                                               arm64_fuel_primary, 24 };
+
+static int arm64_flow_smp_check(uint32_t *max_out, uint32_t *mask_out)
+{
+    g_flow_active = 0;
+    g_flow_max_active = 0;
+    g_flow_done = 0;
+    g_flow_violations = 0;
+    g_flow_cpu_mask = 0;
+    fhandle_t h = finte_flow_create_mode("arm64-ser", &g_flow_ser_program,
+                                         4096, FINTE_PERSONA_NATIVE,
+                                         FINTE_FLOW_MODE_SERIAL);
+    if (!h) {
+        return 0;
+    }
+    for (int i = 0; i < 2; i++) {
+        if (finte_failed(finte_flow_thread_create(h, "ser-w",
+                                                  arm64_flow_ser_entry,
+                                                  NULL, 0, 0, NULL))) {
+            return 0;
+        }
+    }
+    if (finte_failed(finte_flow_start(h))) {
+        return 0;
+    }
+    finte_run();
+    int serial_ok = g_flow_done == 3 && g_flow_violations == 0 &&
+                    g_flow_max_active == 1;
+
+    g_flow_active = 0;
+    g_flow_max_active = 0;
+    g_flow_done = 0;
+    g_flow_violations = 0;
+    g_flow_cpu_mask = 0;
+    h = finte_flow_create_mode("arm64-par", &g_flow_par_program, 4096,
+                               FINTE_PERSONA_NATIVE,
+                               FINTE_FLOW_MODE_PARALLEL);
+    if (!h) {
+        return 0;
+    }
+    fflow_t *pf = finte_flow_lookup(h);
+    if (!pf || !pf->thread) {
+        return 0;
+    }
+    pf->thread->cpu = 0;
+    for (int i = 0; i < 3; i++) {
+        if (finte_failed(finte_flow_thread_create(h, "par-w",
+                                                  arm64_flow_par_entry,
+                                                  NULL, 0,
+                                                  (uint32_t)(i + 1),
+                                                  NULL))) {
+            return 0;
+        }
+    }
+    if (finte_failed(finte_flow_start(h))) {
+        return 0;
+    }
+    finte_run();
+    uint32_t cpus = 0;
+    uint32_t mask = g_flow_cpu_mask;
+    for (uint32_t i = 0; i < 32; i++) {
+        if (mask & (1u << i)) {
+            cpus++;
+        }
+    }
+    int parallel_ok = g_flow_done == 4 && g_flow_violations == 0 &&
+                      g_flow_max_active >= 2 &&
+                      (hal_cpu_count() < 2 || cpus >= 2);
+    *max_out = g_flow_max_active;
+    *mask_out = mask;
+
+    g_arm_fuel_done = 0;
+    uint64_t burned0 = finte_get_stats().fuel_burned;
+    h = finte_flow_create_mode("arm64-fuel", &g_arm_fuel_program, 24,
+                               FINTE_PERSONA_NATIVE,
+                               FINTE_FLOW_MODE_PARALLEL);
+    fflow_t *fh = h ? finte_flow_lookup(h) : NULL;
+    if (!fh || !fh->thread) {
+        return 0;
+    }
+    fh->thread->cpu = 0;
+    if (finte_failed(finte_flow_thread_create(h, "fuel-w",
+                                              arm64_fuel_entry, NULL, 0, 1,
+                                              NULL)) ||
+        finte_failed(finte_flow_start(h))) {
+        return 0;
+    }
+    finte_run();
+    uint64_t burned = finte_get_stats().fuel_burned - burned0;
+    int fuel_ok = g_arm_fuel_done == 2 && burned == 240 &&
+                  finte_get_stats().epochs >= 9;
+
+    return serial_ok && parallel_ok && fuel_ok;
+}
+
 static void aputs(const char *s)
 {
     hal_console_write(s, finte_strlen(s));
@@ -297,6 +469,18 @@ void kmain_arm64(uint64_t boot_arg, uint64_t magic)
                          (unsigned)g_smp_hits[1],
                          (unsigned)g_smp_hits[2],
                          (unsigned)g_smp_hits[3]);
+        hal_console_write(buf, (size_t)n);
+
+        uint32_t flow_max = 0;
+        uint32_t flow_mask = 0;
+        int flow_rc = arm64_flow_smp_check(&flow_max, &flow_mask);
+        n = finte_format(buf, sizeof(buf),
+                         "arm64 smp flow: serial=OK parallel=%s fuel=%s "
+                         "status=%s max=%u cpus=%x\n",
+                         flow_max >= 2 ? "OK" : "FAIL",
+                         g_arm_fuel_done == 2 ? "OK" : "FAIL",
+                         flow_rc ? "OK" : "FAIL",
+                         (unsigned)flow_max, (unsigned)flow_mask);
         hal_console_write(buf, (size_t)n);
     }
 

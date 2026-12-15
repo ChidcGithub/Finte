@@ -257,11 +257,16 @@ static faddr_space_t g_kernel_space;
 static int g_kernel_space_ready;
 static void proc_begin(void);
 
+static int proc_flow_live(const fflow_t *f)
+{
+    return f && f->state != FINTE_FLOW_DEAD && f->state != FINTE_FLOW_FREE &&
+           f->state != FINTE_FLOW_CREATED;
+}
+
 static void proc_abort_children(fproc_t *p)
 {
     for (fproc_t *c = p ? p->children : NULL; c; c = c->next_sibling) {
-        if (c->flow && c->flow->state != FINTE_FLOW_DEAD &&
-            c->flow->state != FINTE_FLOW_FREE) {
+        if (proc_flow_live(c->flow)) {
             finte_proc_abort(c);
         }
     }
@@ -270,8 +275,7 @@ static void proc_abort_children(fproc_t *p)
 static int proc_live_children(fproc_t *p)
 {
     for (fproc_t *c = p ? p->children : NULL; c; c = c->next_sibling) {
-        if (c->flow && c->flow->state != FINTE_FLOW_DEAD &&
-            c->flow->state != FINTE_FLOW_FREE) {
+        if (proc_flow_live(c->flow)) {
             return 1;
         }
     }
@@ -4057,8 +4061,7 @@ void finte_proc_reap_orphans(void)
     fproc_t **pp = &g_orphans;
     while (*pp) {
         fproc_t *p = *pp;
-        if (p->flow && p->flow->state != FINTE_FLOW_DEAD &&
-            p->flow->state != FINTE_FLOW_FREE) {
+        if (proc_flow_live(p->flow)) {
             pp = &p->next_orphan;
             continue;
         }
@@ -4089,8 +4092,7 @@ void finte_proc_destroy(fproc_t *p)
     }
     p->parent = NULL;
     p->next_sibling = NULL;
-    if (p->flow && p->flow->started && p->flow->state != FINTE_FLOW_DEAD &&
-        p->flow->state != FINTE_FLOW_FREE) {
+    if (p->flow && p->flow->started && proc_flow_live(p->flow)) {
         /* The live flow still owns this process object; abort it and defer
          * final teardown until the flow dies. */
         finte_proc_abort(p);
@@ -4102,8 +4104,7 @@ void finte_proc_destroy(fproc_t *p)
         p->children = child->next_sibling;
         child->next_sibling = NULL;
         child->parent = NULL;
-        if (child->flow && child->flow->state != FINTE_FLOW_DEAD &&
-            child->flow->state != FINTE_FLOW_FREE) {
+        if (proc_flow_live(child->flow)) {
             finte_proc_abort(child);
             proc_orphan_add(child);
             continue;

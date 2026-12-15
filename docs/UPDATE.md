@@ -2,6 +2,31 @@
 
 Short notes only. GitHub releases carry the per-commit changes.
 
+## 2026-12-15 — Flow execution model (Phase 3)
+- Added explicit Flow states `CREATED`, `SUSPENDED`, `TERMINATING` and
+  terminal `DEAD`, with legal-transition checks and deterministic errors for
+  start, suspend, resume, terminate and join; pre-start suspend/resume and
+  immediate unstarted termination drop caps and wake waiters.
+- Added bounded Flow-owned Thread sets (`FINTE_MAX_FLOW_THREADS = 8`),
+  immutable `SERIAL`/`PARALLEL` modes, per-Flow serial FIFO dispatch, joinable
+  1-based Thread IDs, dynamic Thread creation on started Flows, per-Thread
+  exit codes and whole-Flow fault escalation.
+- Shared Flow Fuel across Parallel Threads with locked/atomic dispatch
+  charging, shared stats, throttle/epoch refill, and no Fuel burn while
+  suspended.
+- Implemented suspend/resume with ready-queue/serial-queue parking and
+  pending-wait preservation, plus cancellation that reaps non-running Threads
+  without entering user context and makes external terminate wait for
+  quiescence (caps dropped, waiters woken, last Thread finalized).
+- Added authority-free Flow Groups (`FINTE_NODE_FLOW_GROUP`) with idempotent
+  membership, suspend/resume, and deterministic two-phase group termination.
+- Extended `fflow_info_t` / `FLOW_INFO` with mode, thread counts and
+  suspended/terminating flags; updated shell state names and docs.
+- Tests: 29 host tests; 9-section/372-check kernel self-check on x86_64 and
+  arm64; arm64 4-CPU `arm64 smp flow: serial=OK parallel=OK fuel=OK status=OK
+  max=4 cpus=f`; all existing ABI, BIOS/UEFI, user-shell, Linux/pthread,
+  a.out and account tests remain green.
+
 ## 2026-12-15 — User-space shell, pipes and Linux 1.0 a.out
 - Added shared byte-stream pipes, `dup`/`dup2`/`fcntl`, native console
   input, relative path resolution to a mounted root, `sync`, and

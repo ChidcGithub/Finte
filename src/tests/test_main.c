@@ -412,7 +412,7 @@ static void test_thread_model(void)
     }
     CHECK(f->thread->flow == f);
     CHECK(f->thread->state == FINTE_THREAD_CREATED);
-    CHECK(f->state == FINTE_FLOW_FREE);
+    CHECK(f->state == FINTE_FLOW_CREATED);
     CHECK_OK(finte_flow_start(h));
     CHECK(f->thread != NULL);
     CHECK(f->thread->state == FINTE_THREAD_READY);
@@ -583,6 +583,963 @@ static void test_flow_wait(void)
     CHECK(finte_run_status() == FINTE_OK);
     CHECK(g_target_done == 1);
     CHECK(g_wait_done == 1);
+}
+
+/* ---- Flow execution model: lifecycle, Threads, suspend/cancel, groups ---- */
+
+static void lc_noop_entry(fflow_t *f, void *arg)
+{
+    (void)f;
+    (void)arg;
+}
+
+static void lc_noop_prog(fflow_t *f)
+{
+    (void)f;
+}
+
+static const fprogram_t p_lc_noop = { "lc-noop", lc_noop_prog, 64 };
+
+static void test_flow_lifecycle(void)
+{
+    CHECK(finte_flow_create_mode("bad-mode", &p_lc_noop, 64,
+                                 FINTE_PERSONA_NATIVE, 9) ==
+          FINTE_HANDLE_NONE);
+
+    fflow_t *holder = flow_with_handle("life-holder", NULL, 1024);
+    CHECK(holder != NULL);
+    fhandle_t h = finte_flow_create_mode("life", &p_lc_noop, 64,
+                                         FINTE_PERSONA_NATIVE,
+                                         FINTE_FLOW_MODE_SERIAL);
+    fflow_t *f = finte_flow_lookup(h);
+    CHECK(h != FINTE_HANDLE_NONE && f != NULL);
+    if (!holder || !f) {
+        return;
+    }
+    CHECK(finte_cap_install(holder, h, FINTE_R_CONTROL) >= 0);
+    CHECK(f->state == FINTE_FLOW_CREATED);
+    CHECK(f->mode == FINTE_FLOW_MODE_SERIAL);
+    CHECK(f->thread_count == 1);
+    CHECK(f->thread && f->thread->state == FINTE_THREAD_CREATED);
+    CHECK(!finte_flow_alive(h));
+
+    CHECK_ERR(finte_flow_start(FINTE_HANDLE_NONE), FINTE_ERR_NOENT);
+    CHECK_ERR(finte_flow_suspend(FINTE_HANDLE_NONE), FINTE_ERR_NOENT);
+    CHECK_ERR(finte_flow_resume(FINTE_HANDLE_NONE), FINTE_ERR_NOENT);
+    CHECK_ERR(finte_flow_terminate(FINTE_HANDLE_NONE, 1), FINTE_ERR_NOENT);
+    CHECK_ERR(finte_flow_thread_create(FINTE_HANDLE_NONE, "x",
+                                       lc_noop_entry, NULL, 0, 0, NULL),
+              FINTE_ERR_NOENT);
+
+    /* Suspend/resume legal before start; duplicate transitions are rejected. */
+    CHECK_OK(finte_flow_suspend(h));
+    CHECK(f->state == FINTE_FLOW_SUSPENDED && f->suspended);
+    CHECK_ERR(finte_flow_suspend(h), FINTE_ERR_STATE);
+    CHECK_OK(finte_flow_resume(h));
+    CHECK(f->state == FINTE_FLOW_CREATED && !f->suspended);
+    CHECK_ERR(finte_flow_resume(h), FINTE_ERR_STATE);
+
+    CHECK_ERR(finte_flow_thread_create(h, "bad", NULL, NULL, 0, 0, NULL),
+              FINTE_ERR_INVAL);
+    uint32_t id = 0;
+    CHECK_OK(finte_flow_thread_create(h, "w", lc_noop_entry, NULL, 0, 0,
+                                      &id));
+    CHECK(id == 2);
+    CHECK(f->thread_count == 2);
+    for (uint32_t i = f->thread_count; i < FINTE_MAX_FLOW_THREADS; i++) {
+        CHECK_OK(finte_flow_thread_create(h, "w", lc_noop_entry, NULL, 0, 0,
+                                          NULL));
+    }
+    CHECK(f->thread_count == FINTE_MAX_FLOW_THREADS);
+    CHECK_ERR(finte_flow_thread_create(h, "w", lc_noop_entry, NULL, 0, 0,
+                                       NULL),
+              FINTE_ERR_LIMIT);
+    int code = -1;
+    CHECK_ERR(finte_flow_thread_join(h, 2, &code), FINTE_ERR_STATE);
+    CHECK_ERR(finte_flow_thread_join(h, 0, &code), FINTE_ERR_NOENT);
+    CHECK_ERR(finte_flow_thread_join(h, 99, &code), FINTE_ERR_NOENT);
+
+    CHECK_OK(finte_flow_start(h));
+    CHECK(f->state == FINTE_FLOW_READY);
+    CHECK_ERR(finte_flow_start(h), FINTE_ERR_STATE);
+    CHECK_OK(finte_flow_suspend(h));
+    CHECK(f->state == FINTE_FLOW_SUSPENDED);
+    for (uint32_t i = 0; i < FINTE_MAX_FLOW_THREADS; i++) {
+        CHECK(f->threads[i] &&
+              f->threads[i]->state == FINTE_THREAD_SUSPENDED);
+    }
+    CHECK_OK(finte_flow_resume(h));
+    CHECK(f->state == FINTE_FLOW_READY);
+    CHECK_OK(finte_flow_terminate(h, 9));
+    CHECK(f->state == FINTE_FLOW_TERMINATING);
+    finte_run();
+    CHECK(f->state == FINTE_FLOW_DEAD);
+    CHECK(f->exit_code == 9);
+    CHECK(!finte_flow_alive(h));
+    CHECK_ERR(finte_flow_start(h), FINTE_ERR_STATE);
+    CHECK_ERR(finte_flow_suspend(h), FINTE_ERR_STATE);
+    CHECK_ERR(finte_flow_resume(h), FINTE_ERR_STATE);
+    CHECK_ERR(finte_flow_terminate(h, 1), FINTE_ERR_STATE);
+    CHECK_OK(finte_flow_thread_join(h, 1, &code));
+    CHECK(code == 9);
+    CHECK_OK(finte_flow_thread_join(h, 2, &code));
+    CHECK(code == 9);
+    CHECK_ERR(finte_flow_thread_join(h, 99, &code), FINTE_ERR_NOENT);
+
+    /* Terminating an unstarted Flow is immediate and drops capabilities. */
+    fhandle_t ch = finte_channel_create("lc-cap", 2);
+    fhandle_t h2 = finte_flow_create("life-unstarted", &p_lc_noop, 64,
+                                     FINTE_PERSONA_NATIVE);
+    fflow_t *f2 = finte_flow_lookup(h2);
+    CHECK(ch != FINTE_HANDLE_NONE && h2 != FINTE_HANDLE_NONE && f2);
+    if (f2) {
+        CHECK(finte_cap_install(f2, ch, FINTE_R_SEND) == 0);
+        CHECK_OK(finte_flow_thread_create(h2, "w", lc_noop_entry, NULL, 0, 0,
+                                          NULL));
+        CHECK_OK(finte_flow_terminate(h2, 7));
+        CHECK(f2->state == FINTE_FLOW_DEAD);
+        CHECK(f2->exit_code == 7);
+        CHECK(f2->cap_count == 0);
+        CHECK(f2->thread_count == 0);
+        CHECK(f2->thread == NULL);
+        CHECK(finte_node_type(ch) == FINTE_NODE_FREE);
+        CHECK(!finte_flow_alive(h2));
+        CHECK_ERR(finte_flow_start(h2), FINTE_ERR_STATE);
+        CHECK_ERR(finte_flow_suspend(h2), FINTE_ERR_STATE);
+        CHECK_ERR(finte_flow_resume(h2), FINTE_ERR_STATE);
+        CHECK_ERR(finte_flow_terminate(h2, 1), FINTE_ERR_STATE);
+        CHECK_OK(finte_flow_thread_join(h2, 1, &code));
+        CHECK(code == 7);
+        CHECK_OK(finte_flow_thread_join(h2, 2, &code));
+        CHECK(code == 7);
+    }
+
+    /* A Flow suspended before start remains suspended across boot/start and
+     * resumes normally on request. */
+    fhandle_t h3 = finte_flow_create("life-suspend-start", &p_lc_noop, 64,
+                                     FINTE_PERSONA_NATIVE);
+    fflow_t *f3 = finte_flow_lookup(h3);
+    CHECK(f3 != NULL);
+    if (f3) {
+        CHECK_OK(finte_flow_suspend(h3));
+        CHECK_OK(finte_flow_start(h3));
+        CHECK(f3->state == FINTE_FLOW_SUSPENDED);
+        finte_run();
+        CHECK(f3->state == FINTE_FLOW_SUSPENDED);
+        CHECK_OK(finte_flow_resume(h3));
+        CHECK(f3->state == FINTE_FLOW_READY);
+        finte_run();
+        CHECK(f3->state == FINTE_FLOW_DEAD);
+        CHECK(f3->exit_code == 0);
+        CHECK(!finte_flow_alive(h3));
+    }
+}
+
+struct th_worker_arg {
+    int serial_check;
+    int exit_code;
+};
+
+static volatile int g_th_running;
+static volatile int g_th_max_running;
+static volatile int g_th_violations;
+static volatile int g_th_done;
+static volatile int g_th_runs;
+static volatile int g_th_cap_ok;
+
+static void th_work(fflow_t *f, int serial_check, int exit_code)
+{
+    for (int i = 0; i < 3; i++) {
+        int r = __atomic_add_fetch(&g_th_running, 1, __ATOMIC_SEQ_CST);
+        int m = __atomic_load_n(&g_th_max_running, __ATOMIC_SEQ_CST);
+        while (r > m &&
+               !__atomic_compare_exchange_n(&g_th_max_running, &m, r, 0,
+                                            __ATOMIC_SEQ_CST,
+                                            __ATOMIC_SEQ_CST)) {
+        }
+        if (serial_check && r > 1) {
+            __atomic_add_fetch(&g_th_violations, 1, __ATOMIC_SEQ_CST);
+        }
+        __atomic_add_fetch(&g_th_runs, 1, __ATOMIC_SEQ_CST);
+        if (serial_check) {
+            __atomic_sub_fetch(&g_th_running, 1, __ATOMIC_SEQ_CST);
+            fx_yield(f);
+        } else {
+            fx_yield(f);
+            __atomic_sub_fetch(&g_th_running, 1, __ATOMIC_SEQ_CST);
+        }
+    }
+    __atomic_add_fetch(&g_th_done, 1, __ATOMIC_SEQ_CST);
+    if (exit_code) {
+        finte_flow_exit(f, exit_code);
+    }
+}
+
+static void th_secondary_entry(fflow_t *f, void *arg)
+{
+    struct th_worker_arg *a = (struct th_worker_arg *)arg;
+    th_work(f, a ? a->serial_check : 0, a ? a->exit_code : 0);
+}
+
+static void th_primary_prog(fflow_t *f)
+{
+    th_work(f, 0, 0);
+}
+
+static const fprogram_t p_th_primary = { "th-primary", th_primary_prog, 4096 };
+
+static fhandle_t g_th_target;
+static int g_th_join_status[4];
+static int g_th_join_code[4];
+static int g_th_self_join_status;
+static int g_th_bad_join_status;
+
+static void th_join_controller(fflow_t *f)
+{
+    int code = -1;
+    fret_t r = finte_flow_thread_join(g_th_target, 1, &code);
+    g_th_join_status[0] = r.status;
+    g_th_join_code[0] = code;
+    r = finte_flow_thread_join(g_th_target, 2, &code);
+    g_th_join_status[1] = r.status;
+    g_th_join_code[1] = code;
+    r = finte_flow_thread_join(g_th_target, 3, &code);
+    g_th_join_status[2] = r.status;
+    g_th_join_code[2] = code;
+    r = finte_flow_thread_join(g_th_target, 2, &code);
+    g_th_join_status[3] = r.status;
+    g_th_join_code[3] = code;
+    g_th_self_join_status =
+        finte_flow_thread_join(finte_flow_handle(f), 1, &code).status;
+    g_th_bad_join_status =
+        finte_flow_thread_join(g_th_target, 99, &code).status;
+}
+
+static const fprogram_t p_th_join = { "th-join", th_join_controller, 4096 };
+
+static void th_cap_prog(fflow_t *f)
+{
+    char buf[8];
+    finte_memset(buf, 0, sizeof(buf));
+    if (!finte_failed(fx_file_read(f, 0, 0, buf, 6)) &&
+        finte_memcmp(buf, "SHARED", 6) == 0) {
+        __atomic_add_fetch(&g_th_cap_ok, 1, __ATOMIC_SEQ_CST);
+    }
+}
+
+static void th_cap_entry(fflow_t *f, void *arg)
+{
+    (void)arg;
+    th_cap_prog(f);
+}
+
+static const fprogram_t p_th_cap = { "th-cap", th_cap_prog, 4096 };
+
+static volatile int g_fuel_threads_done;
+
+static void fuel_worker_prog(fflow_t *f)
+{
+    for (int i = 0; i < 4; i++) {
+        fx_yield(f);
+    }
+    __atomic_add_fetch(&g_fuel_threads_done, 1, __ATOMIC_SEQ_CST);
+}
+
+static void fuel_worker_entry(fflow_t *f, void *arg)
+{
+    (void)arg;
+    fuel_worker_prog(f);
+}
+
+static const fprogram_t p_fuel_worker = { "fuel-worker", fuel_worker_prog,
+                                          24 };
+
+static void test_flow_threads(void)
+{
+    /* Serial mode: two secondary Threads and a trivial primary. At most one
+     * Thread executes at a time, even across yields. */
+    g_th_running = 0;
+    g_th_max_running = 0;
+    g_th_violations = 0;
+    g_th_done = 0;
+    g_th_runs = 0;
+    g_th_self_join_status = FINTE_OK;
+    g_th_bad_join_status = FINTE_OK;
+    for (int i = 0; i < 4; i++) {
+        g_th_join_status[i] = -1;
+        g_th_join_code[i] = -1;
+    }
+    fhandle_t th = finte_flow_create_mode("serial-flow", NULL, 4096,
+                                          FINTE_PERSONA_NATIVE,
+                                          FINTE_FLOW_MODE_SERIAL);
+    fhandle_t ctrl = finte_flow_create("th-join-ctrl", &p_th_join, 4096,
+                                       FINTE_PERSONA_NATIVE);
+    fflow_t *tf = finte_flow_lookup(th);
+    fflow_t *cf = finte_flow_lookup(ctrl);
+    CHECK(th != FINTE_HANDLE_NONE && ctrl != FINTE_HANDLE_NONE &&
+          tf != NULL && cf != NULL);
+    if (tf && cf) {
+        static struct th_worker_arg a0 = { 1, 0 };
+        static struct th_worker_arg a1 = { 1, 7 };
+        CHECK(finte_cap_install(cf, th, FINTE_R_CONTROL) == 0);
+        uint32_t id0 = 0, id1 = 0;
+        CHECK_OK(finte_flow_thread_create(th, "w0", th_secondary_entry, &a0,
+                                          0, 0, &id0));
+        CHECK_OK(finte_flow_thread_create(th, "w1", th_secondary_entry, &a1,
+                                          0, 0, &id1));
+        CHECK(id0 == 2 && id1 == 3);
+        CHECK(tf->thread_count == 3);
+        g_th_target = th;
+        CHECK_OK(finte_flow_start(th));
+        CHECK_OK(finte_flow_start(ctrl));
+        finte_run();
+        CHECK(finte_run_status() == FINTE_OK);
+        CHECK(g_th_done == 2);
+        CHECK(g_th_runs == 6);
+        CHECK(g_th_violations == 0);
+        CHECK(g_th_max_running == 1);
+        CHECK(g_th_join_status[0] == FINTE_OK && g_th_join_code[0] == 0);
+        CHECK(g_th_join_status[1] == FINTE_OK && g_th_join_code[1] == 0);
+        CHECK(g_th_join_status[2] == FINTE_OK && g_th_join_code[2] == 7);
+        CHECK(g_th_join_status[3] == FINTE_OK && g_th_join_code[3] == 0);
+        CHECK(g_th_self_join_status == FINTE_ERR_DEADLOCK);
+        CHECK(g_th_bad_join_status == FINTE_ERR_NOENT);
+        CHECK(tf->state == FINTE_FLOW_DEAD);
+        CHECK(!finte_flow_alive(th));
+    }
+
+    /* Parallel mode: Threads overlap at yield boundaries and share both the
+     * Flow's capability table and Fuel accounting. */
+    finte_reset();
+    g_th_running = 0;
+    g_th_max_running = 0;
+    g_th_violations = 0;
+    g_th_done = 0;
+    g_th_runs = 0;
+    g_th_cap_ok = 0;
+    fhandle_t ph = finte_flow_create_mode("parallel-flow", &p_th_primary, 4096,
+                                          FINTE_PERSONA_NATIVE,
+                                          FINTE_FLOW_MODE_PARALLEL);
+    fflow_t *pf = finte_flow_lookup(ph);
+    CHECK(ph != FINTE_HANDLE_NONE && pf != NULL);
+    if (pf) {
+        static struct th_worker_arg pa0 = { 0, 0 };
+        static struct th_worker_arg pa1 = { 0, 0 };
+        CHECK_OK(finte_flow_thread_create(ph, "pw0", th_secondary_entry, &pa0,
+                                          0, 0, NULL));
+        CHECK_OK(finte_flow_thread_create(ph, "pw1", th_secondary_entry, &pa1,
+                                          0, 0, NULL));
+        CHECK(pf->mode == FINTE_FLOW_MODE_PARALLEL);
+        CHECK(pf->thread_count == 3);
+        CHECK_OK(finte_flow_start(ph));
+        finte_run();
+        CHECK(g_th_done == 3);
+        CHECK(g_th_runs == 9);
+        CHECK(g_th_max_running >= 2);
+        CHECK(g_th_violations == 0);
+    }
+
+    /* Capability context stays Flow-owned: creating a Thread grants nothing
+     * extra and every Thread uses the same installed file capability. */
+    finte_reset();
+    g_th_cap_ok = 0;
+    fhandle_t file = finte_file_create("shared.txt", "SHARED", 6);
+    fhandle_t caph = finte_flow_create_mode("cap-flow", &p_th_cap, 4096,
+                                            FINTE_PERSONA_NATIVE,
+                                            FINTE_FLOW_MODE_PARALLEL);
+    fflow_t *capf = finte_flow_lookup(caph);
+    CHECK(file != FINTE_HANDLE_NONE && caph != FINTE_HANDLE_NONE &&
+          capf != NULL);
+    if (capf) {
+        CHECK(finte_cap_install(capf, file, FINTE_R_READ) == 0);
+        CHECK(capf->cap_count == 1);
+        CHECK_OK(finte_flow_thread_create(caph, "cap-w", th_cap_entry, NULL,
+                                          0, 0, NULL));
+        CHECK(capf->cap_count == 1);
+        CHECK_OK(finte_flow_start(caph));
+        finte_run();
+        CHECK(g_th_cap_ok == 2);
+    }
+
+    /* Shared Fuel: two parallel Threads share one budget. With a 24-unit
+     * budget every dispatch burns 24 units and epochs refill the Flow. */
+    finte_reset();
+    g_fuel_threads_done = 0;
+    uint64_t burned0 = finte_get_stats().fuel_burned;
+    fhandle_t fh = finte_flow_create_mode("fuel-flow", &p_fuel_worker, 24,
+                                          FINTE_PERSONA_NATIVE,
+                                          FINTE_FLOW_MODE_PARALLEL);
+    fflow_t *ff = finte_flow_lookup(fh);
+    CHECK(fh != FINTE_HANDLE_NONE && ff != NULL);
+    if (ff) {
+        CHECK_OK(finte_flow_thread_create(fh, "fuel-w", fuel_worker_entry,
+                                          NULL, 0, 0, NULL));
+        CHECK(ff->thread_count == 2);
+        CHECK(ff->fuel_max == 24 && ff->fuel == 24);
+        CHECK_OK(finte_flow_start(fh));
+        finte_run();
+        CHECK(finte_run_status() == FINTE_OK);
+        CHECK(g_fuel_threads_done == 2);
+        CHECK(ff->stats.slices == 10);
+        CHECK(ff->stats.fuel_used == 240);
+        CHECK(finte_get_stats().fuel_burned - burned0 == 240);
+        CHECK(finte_get_stats().epochs >= 9);
+        CHECK(ff->state == FINTE_FLOW_DEAD);
+    }
+}
+
+static volatile int g_sp_counter;
+static volatile int g_sp_finished;
+static fhandle_t g_sp_handle;
+static int g_sp_suspend_status;
+static int g_sp_suspend_state;
+static int g_sp_suspend_flag;
+static int g_sp_double_suspend_status;
+static int g_sp_frozen_ok;
+static int g_sp_resume_status;
+static int g_sp_join_status;
+static int g_sp_join_code;
+static int g_sp_final_state;
+
+static void sp_target_prog(fflow_t *f)
+{
+    for (int i = 0; i < 40; i++) {
+        __atomic_add_fetch(&g_sp_counter, 1, __ATOMIC_SEQ_CST);
+        fx_yield(f);
+    }
+    __atomic_store_n(&g_sp_finished, 1, __ATOMIC_SEQ_CST);
+}
+
+static const fprogram_t p_sp_target = { "sp-target", sp_target_prog, 4096 };
+
+static void sp_controller_prog(fflow_t *f)
+{
+    for (int i = 0; i < 200 &&
+                    __atomic_load_n(&g_sp_counter, __ATOMIC_SEQ_CST) < 2;
+         i++) {
+        fx_yield(f);
+    }
+    int before = __atomic_load_n(&g_sp_counter, __ATOMIC_SEQ_CST);
+    g_sp_suspend_status = finte_flow_suspend(g_sp_handle).status;
+    fflow_t *tf = finte_flow_lookup(g_sp_handle);
+    g_sp_suspend_state = tf ? (int)tf->state : -1;
+    g_sp_suspend_flag = tf ? (int)tf->suspended : -1;
+    g_sp_double_suspend_status = finte_flow_suspend(g_sp_handle).status;
+    for (int i = 0; i < 5; i++) {
+        fx_yield(f);
+    }
+    g_sp_frozen_ok =
+        __atomic_load_n(&g_sp_counter, __ATOMIC_SEQ_CST) == before;
+    g_sp_resume_status = finte_flow_resume(g_sp_handle).status;
+    int code = -1;
+    g_sp_join_status = finte_flow_thread_join(g_sp_handle, 1, &code).status;
+    g_sp_join_code = code;
+    fflow_t *tf2 = finte_flow_lookup(g_sp_handle);
+    g_sp_final_state = tf2 ? (int)tf2->state : -1;
+}
+
+static const fprogram_t p_sp_ctrl = { "sp-ctrl", sp_controller_prog, 8192 };
+
+static volatile int g_bw_got;
+static volatile int g_bw_done;
+static fhandle_t g_bw_handle;
+static uint16_t g_bw_send_cap;
+static int g_bw_pre_state;
+static int g_bw_suspend_status;
+static int g_bw_suspend_state;
+static int g_bw_send_status;
+static int g_bw_still_zero;
+static int g_bw_resume_status;
+static int g_bw_join_status;
+static int g_bw_join_code;
+static uint64_t g_bw_got_val;
+static int g_bw_final_state;
+
+static void bw_target_prog(fflow_t *f)
+{
+    fmsg_t m;
+    fret_t r = fx_recv(f, 0, &m);
+    if (!finte_failed(r)) {
+        uint64_t v = 0;
+        finte_memcpy(&v, m.data, sizeof(v));
+        __atomic_store_n(&g_bw_got, 1, __ATOMIC_SEQ_CST);
+        __atomic_store_n(&g_bw_got_val, v, __ATOMIC_SEQ_CST);
+    }
+    __atomic_store_n(&g_bw_done, 1, __ATOMIC_SEQ_CST);
+}
+
+static const fprogram_t p_bw_target = { "bw-target", bw_target_prog, 4096 };
+
+static void bw_controller_prog(fflow_t *f)
+{
+    for (int i = 0; i < 100; i++) {
+        fflow_t *tf = finte_flow_lookup(g_bw_handle);
+        if (tf && tf->state == FINTE_FLOW_BLOCKED) {
+            break;
+        }
+        fx_yield(f);
+    }
+    fflow_t *tf = finte_flow_lookup(g_bw_handle);
+    g_bw_pre_state = tf ? (int)tf->state : -1;
+    g_bw_suspend_status = finte_flow_suspend(g_bw_handle).status;
+    fflow_t *tf2 = finte_flow_lookup(g_bw_handle);
+    g_bw_suspend_state = tf2 ? (int)tf2->state : -1;
+    uint64_t val = 0xABCDEF1234567890ull;
+    g_bw_send_status =
+        fx_try_send(f, g_bw_send_cap, 7, &val, sizeof(val)).status;
+    for (int i = 0; i < 4; i++) {
+        fx_yield(f);
+    }
+    g_bw_still_zero = __atomic_load_n(&g_bw_got, __ATOMIC_SEQ_CST) == 0;
+    g_bw_resume_status = finte_flow_resume(g_bw_handle).status;
+    int code = -1;
+    g_bw_join_status = finte_flow_thread_join(g_bw_handle, 1, &code).status;
+    g_bw_join_code = code;
+    fflow_t *tf3 = finte_flow_lookup(g_bw_handle);
+    g_bw_final_state = tf3 ? (int)tf3->state : -1;
+}
+
+static const fprogram_t p_bw_ctrl = { "bw-ctrl", bw_controller_prog, 8192 };
+
+static volatile int g_tm_counter;
+static volatile int g_tm_waiter_done;
+static fhandle_t g_tm_handle;
+static fflow_t *g_tm_target_flow;
+static int g_tm_term_status;
+static int g_tm_state;
+static int g_tm_running;
+static int g_tm_caps;
+static int g_tm_frozen;
+static int g_tm_join_status;
+static int g_tm_join_code;
+static int g_tm_waiter_ok;
+
+static void tm_target_prog(fflow_t *f)
+{
+    for (int i = 0; i < 200; i++) {
+        __atomic_add_fetch(&g_tm_counter, 1, __ATOMIC_SEQ_CST);
+        fx_yield(f);
+    }
+}
+
+static const fprogram_t p_tm_target = { "tm-target", tm_target_prog, 8192 };
+
+static void tm_waiter_prog(fflow_t *f)
+{
+    finte_flow_wait_for(f, g_tm_target_flow);
+    __atomic_store_n(&g_tm_waiter_done, 1, __ATOMIC_SEQ_CST);
+}
+
+static const fprogram_t p_tm_waiter = { "tm-waiter", tm_waiter_prog, 4096 };
+
+static void tm_controller_prog(fflow_t *f)
+{
+    for (int i = 0; i < 200 &&
+                    __atomic_load_n(&g_tm_counter, __ATOMIC_SEQ_CST) < 2;
+         i++) {
+        fx_yield(f);
+    }
+    g_tm_term_status = finte_flow_terminate(g_tm_handle, 42).status;
+    fflow_t *tf = finte_flow_lookup(g_tm_handle);
+    g_tm_state = tf ? (int)tf->state : -1;
+    g_tm_running = tf ? (int)tf->running_threads : -1;
+    g_tm_caps = tf ? (int)tf->cap_count : -1;
+    int before = __atomic_load_n(&g_tm_counter, __ATOMIC_SEQ_CST);
+    for (int i = 0; i < 4; i++) {
+        fx_yield(f);
+    }
+    g_tm_frozen =
+        __atomic_load_n(&g_tm_counter, __ATOMIC_SEQ_CST) == before &&
+        before < 200;
+    int code = -1;
+    g_tm_join_status = finte_flow_thread_join(g_tm_handle, 1, &code).status;
+    g_tm_join_code = code;
+    for (int i = 0; i < 100 && !g_tm_waiter_done; i++) {
+        fx_yield(f);
+    }
+    g_tm_waiter_ok = __atomic_load_n(&g_tm_waiter_done, __ATOMIC_SEQ_CST);
+}
+
+static const fprogram_t p_tm_ctrl = { "tm-ctrl", tm_controller_prog, 8192 };
+
+static volatile int g_ft_primary_iters;
+static fhandle_t g_ft_handle;
+static int g_ft_join1_status;
+static int g_ft_join2_status;
+static int g_ft_join1_code;
+static int g_ft_join2_code;
+static int g_ft_state;
+static int g_ft_exit;
+static int g_ft_done;
+
+static void ft_primary_prog(fflow_t *f)
+{
+    for (int i = 0; i < 100; i++) {
+        __atomic_add_fetch(&g_ft_primary_iters, 1, __ATOMIC_SEQ_CST);
+        fx_yield(f);
+    }
+}
+
+static void ft_secondary_entry(fflow_t *f, void *arg)
+{
+    (void)arg;
+    fx_yield(f);
+    finte_flow_terminate(finte_flow_handle(f), 77);
+}
+
+static const fprogram_t p_ft_primary = { "ft-primary", ft_primary_prog, 8192 };
+
+static void ft_controller_prog(fflow_t *f)
+{
+    for (int i = 0; i < 100 && g_ft_primary_iters < 1; i++) {
+        fx_yield(f);
+    }
+    int c1 = -1, c2 = -1;
+    g_ft_join1_status =
+        finte_flow_thread_join(g_ft_handle, 1, &c1).status;
+    g_ft_join2_status =
+        finte_flow_thread_join(g_ft_handle, 2, &c2).status;
+    g_ft_join1_code = c1;
+    g_ft_join2_code = c2;
+    fflow_t *tf = finte_flow_lookup(g_ft_handle);
+    g_ft_state = tf ? (int)tf->state : -1;
+    g_ft_exit = tf ? (int)tf->exit_code : -1;
+    g_ft_done = 1;
+}
+
+static const fprogram_t p_ft_ctrl = { "ft-ctrl", ft_controller_prog, 8192 };
+
+static void test_flow_suspend_cancel(void)
+{
+    /* Suspend quiesces runnable Threads; resume continues and join succeeds. */
+    g_sp_counter = 0;
+    g_sp_finished = 0;
+    g_sp_suspend_status = -1;
+    g_sp_resume_status = -1;
+    g_sp_join_status = -1;
+    g_sp_handle = finte_flow_create("sp-target", &p_sp_target, 64,
+                                    FINTE_PERSONA_NATIVE);
+    fhandle_t sc = finte_flow_create("sp-ctrl", &p_sp_ctrl, 8192,
+                                     FINTE_PERSONA_NATIVE);
+    fflow_t *sf = finte_flow_lookup(g_sp_handle);
+    fflow_t *sctrl = finte_flow_lookup(sc);
+    CHECK(g_sp_handle != FINTE_HANDLE_NONE && sc != FINTE_HANDLE_NONE &&
+          sf && sctrl);
+    if (sf && sctrl) {
+        CHECK(finte_cap_install(sctrl, g_sp_handle, FINTE_R_CONTROL) == 0);
+        CHECK_OK(finte_flow_start(g_sp_handle));
+        CHECK_OK(finte_flow_start(sc));
+        finte_run();
+        CHECK(finte_run_status() == FINTE_OK);
+        CHECK(g_sp_suspend_status == FINTE_OK);
+        CHECK(g_sp_suspend_state == FINTE_FLOW_SUSPENDED);
+        CHECK(g_sp_suspend_flag == 1);
+        CHECK(g_sp_double_suspend_status == FINTE_ERR_STATE);
+        CHECK(g_sp_frozen_ok);
+        CHECK(g_sp_resume_status == FINTE_OK);
+        CHECK(g_sp_join_status == FINTE_OK);
+        CHECK(g_sp_join_code == 0);
+        CHECK(g_sp_final_state == FINTE_FLOW_DEAD);
+        CHECK(g_sp_counter == 40);
+        CHECK(g_sp_finished == 1);
+    }
+
+    /* Suspend a Channel-blocked Flow, queue a message while suspended, and
+     * verify it is delivered only after resume. */
+    finte_reset();
+    g_bw_got = 0;
+    g_bw_done = 0;
+    g_bw_join_status = -1;
+    fhandle_t ch = finte_channel_create("bw-chan", 2);
+    g_bw_handle = finte_flow_create("bw-target", &p_bw_target, 64,
+                                    FINTE_PERSONA_NATIVE);
+    fhandle_t bc = finte_flow_create("bw-ctrl", &p_bw_ctrl, 8192,
+                                     FINTE_PERSONA_NATIVE);
+    fflow_t *bf = finte_flow_lookup(g_bw_handle);
+    fflow_t *bctrl = finte_flow_lookup(bc);
+    CHECK(ch != FINTE_HANDLE_NONE && g_bw_handle != FINTE_HANDLE_NONE &&
+          bc != FINTE_HANDLE_NONE && bf && bctrl);
+    if (bf && bctrl) {
+        CHECK(finte_cap_install(bctrl, g_bw_handle, FINTE_R_CONTROL) == 0);
+        g_bw_send_cap = (uint16_t)finte_cap_install(bctrl, ch, FINTE_R_SEND);
+        CHECK(g_bw_send_cap == 1);
+        CHECK(finte_cap_install(bf, ch, FINTE_R_RECV) == 0);
+        CHECK_OK(finte_flow_start(g_bw_handle));
+        CHECK_OK(finte_flow_start(bc));
+        finte_run();
+        CHECK(finte_run_status() == FINTE_OK);
+        CHECK(g_bw_pre_state == FINTE_FLOW_BLOCKED);
+        CHECK(g_bw_suspend_status == FINTE_OK);
+        CHECK(g_bw_suspend_state == FINTE_FLOW_SUSPENDED);
+        CHECK(g_bw_send_status == FINTE_OK);
+        CHECK(g_bw_still_zero);
+        CHECK(g_bw_resume_status == FINTE_OK);
+        CHECK(g_bw_join_status == FINTE_OK);
+        CHECK(g_bw_join_code == 0);
+        CHECK(g_bw_final_state == FINTE_FLOW_DEAD);
+        CHECK(g_bw_done == 1);
+        CHECK(g_bw_got_val == 0xABCDEF1234567890ull);
+    }
+
+    /* Terminating a running/ready Flow waits for quiescence, drops caps,
+     * wakes Flow waiters, and freezes execution. */
+    finte_reset();
+    g_tm_counter = 0;
+    g_tm_waiter_done = 0;
+    g_tm_term_status = -1;
+    g_tm_join_status = -1;
+    g_tm_handle = finte_flow_create("tm-target", &p_tm_target, 128,
+                                    FINTE_PERSONA_NATIVE);
+    fhandle_t w = finte_flow_create("tm-waiter", &p_tm_waiter, 4096,
+                                    FINTE_PERSONA_NATIVE);
+    fhandle_t tc = finte_flow_create("tm-ctrl", &p_tm_ctrl, 8192,
+                                     FINTE_PERSONA_NATIVE);
+    fflow_t *tf = finte_flow_lookup(g_tm_handle);
+    fflow_t *wf = finte_flow_lookup(w);
+    fflow_t *tctrl = finte_flow_lookup(tc);
+    CHECK(g_tm_handle != FINTE_HANDLE_NONE && w != FINTE_HANDLE_NONE &&
+          tc != FINTE_HANDLE_NONE && tf && wf && tctrl);
+    if (tf && wf && tctrl) {
+        g_tm_target_flow = tf;
+        fhandle_t caph = finte_channel_create("tm-cap", 2);
+        CHECK(caph != FINTE_HANDLE_NONE);
+        CHECK(finte_cap_install(tf, caph, FINTE_R_SEND) == 0);
+        CHECK(finte_cap_install(tctrl, g_tm_handle, FINTE_R_CONTROL) == 0);
+        CHECK_OK(finte_flow_start(g_tm_handle));
+        CHECK_OK(finte_flow_start(w));
+        CHECK_OK(finte_flow_start(tc));
+        finte_run();
+        CHECK(finte_run_status() == FINTE_OK);
+        CHECK(g_tm_term_status == FINTE_OK);
+        CHECK(g_tm_state == FINTE_FLOW_DEAD);
+        CHECK(g_tm_running == 0);
+        CHECK(g_tm_caps == 0);
+        CHECK(g_tm_frozen);
+        CHECK(g_tm_join_status == FINTE_OK && g_tm_join_code == 42);
+        CHECK(g_tm_waiter_ok == 1);
+        CHECK(tf->state == FINTE_FLOW_DEAD && tf->exit_code == 42);
+    }
+
+    /* A Thread fault/self-terminate escalates to Flow termination, stops
+     * sibling Threads, and reports the termination code to every join. */
+    finte_reset();
+    g_ft_primary_iters = 0;
+    g_ft_done = 0;
+    g_ft_handle = finte_flow_create_mode("ft-flow", &p_ft_primary, 128,
+                                         FINTE_PERSONA_NATIVE,
+                                         FINTE_FLOW_MODE_PARALLEL);
+    fhandle_t fc = finte_flow_create("ft-ctrl", &p_ft_ctrl, 8192,
+                                     FINTE_PERSONA_NATIVE);
+    fflow_t *ftf = finte_flow_lookup(g_ft_handle);
+    fflow_t *fctrl = finte_flow_lookup(fc);
+    CHECK(g_ft_handle != FINTE_HANDLE_NONE && fc != FINTE_HANDLE_NONE &&
+          ftf && fctrl);
+    if (ftf && fctrl) {
+        CHECK_OK(finte_flow_thread_create(g_ft_handle, "ft-w",
+                                          ft_secondary_entry, NULL, 0, 0,
+                                          NULL));
+        CHECK(finte_cap_install(fctrl, g_ft_handle, FINTE_R_CONTROL) == 0);
+        CHECK_OK(finte_flow_start(g_ft_handle));
+        CHECK_OK(finte_flow_start(fc));
+        finte_run();
+        CHECK(finte_run_status() == FINTE_OK);
+        CHECK(g_ft_done == 1);
+        CHECK(g_ft_join1_status == FINTE_OK && g_ft_join1_code == 77);
+        CHECK(g_ft_join2_status == FINTE_OK && g_ft_join2_code == 77);
+        CHECK(g_ft_state == FINTE_FLOW_DEAD);
+        CHECK(g_ft_exit == 77);
+        CHECK(g_ft_primary_iters < 100);
+    }
+}
+
+static volatile int g_grp_c1;
+static volatile int g_grp_c2;
+static fhandle_t g_grp_handle;
+static fhandle_t g_grp_h1;
+static fhandle_t g_grp_h2;
+static int g_grp_susp_status;
+static int g_grp_susp_states;
+static int g_grp_double_susp;
+static int g_grp_frozen;
+static int g_grp_resume_status;
+static int g_grp_join1;
+static int g_grp_join2;
+static int g_grp_final_states;
+static int g_grp_term_status;
+static int g_grp_term_status2;
+static int g_grp_term_states;
+static int g_grp_term_frozen;
+static int g_grp_term_joins;
+
+static void grp_target1(fflow_t *f)
+{
+    for (int i = 0; i < 20; i++) {
+        __atomic_add_fetch(&g_grp_c1, 1, __ATOMIC_SEQ_CST);
+        fx_yield(f);
+    }
+}
+
+static void grp_target2(fflow_t *f)
+{
+    for (int i = 0; i < 20; i++) {
+        __atomic_add_fetch(&g_grp_c2, 1, __ATOMIC_SEQ_CST);
+        fx_yield(f);
+    }
+}
+
+static const fprogram_t p_grp1 = { "grp1", grp_target1, 4096 };
+static const fprogram_t p_grp2 = { "grp2", grp_target2, 4096 };
+
+static void grp_suspend_controller(fflow_t *f)
+{
+    for (int i = 0; i < 200 &&
+                    (g_grp_c1 < 1 || g_grp_c2 < 1);
+         i++) {
+        fx_yield(f);
+    }
+    g_grp_susp_status = finte_flow_group_suspend(g_grp_handle).status;
+    fflow_t *m1 = finte_flow_lookup(g_grp_h1);
+    fflow_t *m2 = finte_flow_lookup(g_grp_h2);
+    g_grp_susp_states =
+        m1 && m2 && m1->state == FINTE_FLOW_SUSPENDED &&
+        m2->state == FINTE_FLOW_SUSPENDED;
+    int b1 = g_grp_c1;
+    int b2 = g_grp_c2;
+    for (int i = 0; i < 4; i++) {
+        fx_yield(f);
+    }
+    g_grp_frozen = g_grp_c1 == b1 && g_grp_c2 == b2;
+    g_grp_double_susp = finte_flow_group_suspend(g_grp_handle).status;
+    g_grp_resume_status = finte_flow_group_resume(g_grp_handle).status;
+    int c1 = -1, c2 = -1;
+    g_grp_join1 = finte_flow_thread_join(g_grp_h1, 1, &c1).status;
+    g_grp_join2 = finte_flow_thread_join(g_grp_h2, 1, &c2).status;
+    fflow_t *m1b = finte_flow_lookup(g_grp_h1);
+    fflow_t *m2b = finte_flow_lookup(g_grp_h2);
+    g_grp_final_states =
+        m1b && m2b && m1b->state == FINTE_FLOW_DEAD &&
+        m2b->state == FINTE_FLOW_DEAD;
+}
+
+static const fprogram_t p_grp_sctrl = { "grp-sctrl", grp_suspend_controller,
+                                        8192 };
+
+static void grp_term_controller(fflow_t *f)
+{
+    for (int i = 0; i < 200 &&
+                    (g_grp_c1 < 1 || g_grp_c2 < 1);
+         i++) {
+        fx_yield(f);
+    }
+    g_grp_term_status = finte_flow_group_terminate(g_grp_handle, 55).status;
+    fflow_t *m1 = finte_flow_lookup(g_grp_h1);
+    fflow_t *m2 = finte_flow_lookup(g_grp_h2);
+    g_grp_term_states =
+        m1 && m2 && m1->state == FINTE_FLOW_DEAD &&
+        m2->state == FINTE_FLOW_DEAD && m1->exit_code == 55 &&
+        m2->exit_code == 55;
+    int b1 = g_grp_c1;
+    int b2 = g_grp_c2;
+    for (int i = 0; i < 4; i++) {
+        fx_yield(f);
+    }
+    g_grp_term_frozen =
+        g_grp_c1 == b1 && g_grp_c2 == b2 && b1 < 20 && b2 < 20;
+    g_grp_term_status2 = finte_flow_group_terminate(g_grp_handle, 55).status;
+    int c1 = -1, c2 = -1;
+    fret_t r1 = finte_flow_thread_join(g_grp_h1, 1, &c1);
+    fret_t r2 = finte_flow_thread_join(g_grp_h2, 1, &c2);
+    g_grp_term_joins =
+        !finte_failed(r1) && !finte_failed(r2) && c1 == 55 && c2 == 55;
+}
+
+static const fprogram_t p_grp_tctrl = { "grp-tctrl", grp_term_controller,
+                                        8192 };
+
+static void test_flow_groups(void)
+{
+    finte_reset();
+    g_grp_c1 = 0;
+    g_grp_c2 = 0;
+    g_grp_handle = finte_flow_group_create("grp-susp");
+    g_grp_h1 = finte_flow_create("grp1", &p_grp1, 4096,
+                                 FINTE_PERSONA_NATIVE);
+    g_grp_h2 = finte_flow_create("grp2", &p_grp2, 4096,
+                                 FINTE_PERSONA_NATIVE);
+    fhandle_t ctrl = finte_flow_create("grp-sctrl", &p_grp_sctrl, 8192,
+                                       FINTE_PERSONA_NATIVE);
+    fflow_t *g1 = finte_flow_lookup(g_grp_h1);
+    fflow_t *g2 = finte_flow_lookup(g_grp_h2);
+    fflow_t *cf = finte_flow_lookup(ctrl);
+    CHECK(g_grp_handle != FINTE_HANDLE_NONE && g_grp_h1 != FINTE_HANDLE_NONE &&
+          g_grp_h2 != FINTE_HANDLE_NONE && ctrl != FINTE_HANDLE_NONE &&
+          g1 && g2 && cf);
+    if (!g1 || !g2 || !cf) {
+        return;
+    }
+    CHECK(finte_flow_group_count(g_grp_handle) == 0);
+    CHECK_ERR(finte_flow_group_add(FINTE_HANDLE_NONE, g_grp_h1),
+              FINTE_ERR_NOENT);
+    CHECK_ERR(finte_flow_group_suspend(FINTE_HANDLE_NONE), FINTE_ERR_NOENT);
+    CHECK_OK(finte_flow_group_add(g_grp_handle, g_grp_h1));
+    CHECK_OK(finte_flow_group_add(g_grp_handle, g_grp_h2));
+    CHECK(finte_flow_group_count(g_grp_handle) == 2);
+    CHECK_OK(finte_flow_group_add(g_grp_handle, g_grp_h1));
+    CHECK(finte_flow_group_count(g_grp_handle) == 2);
+    /* Membership is organization only: no capabilities are granted. */
+    CHECK(g1->cap_count == 0 && g2->cap_count == 0);
+
+    CHECK_OK(finte_flow_start(g_grp_h1));
+    CHECK_OK(finte_flow_start(g_grp_h2));
+    CHECK_OK(finte_flow_start(ctrl));
+    finte_run();
+    CHECK(finte_run_status() == FINTE_OK);
+    CHECK(g_grp_susp_status == FINTE_OK);
+    CHECK(g_grp_susp_states == 1);
+    CHECK(g_grp_frozen == 1);
+    CHECK(g_grp_double_susp == FINTE_OK);
+    CHECK(g_grp_resume_status == FINTE_OK);
+    CHECK(g_grp_join1 == FINTE_OK && g_grp_join2 == FINTE_OK);
+    CHECK(g_grp_final_states == 1);
+    CHECK(g_grp_c1 == 20 && g_grp_c2 == 20);
+    CHECK(finte_flow_group_count(g_grp_handle) == 2);
+    CHECK_OK(finte_flow_group_terminate(g_grp_handle, 1));
+    CHECK_OK(finte_flow_group_remove(g_grp_handle, g_grp_h1));
+    CHECK_OK(finte_flow_group_remove(g_grp_handle, g_grp_h2));
+    CHECK(finte_flow_group_count(g_grp_handle) == 0);
+    finte_node_unref(g_grp_handle);
+
+    /* Group termination is deterministic and idempotent for live members. */
+    finte_reset();
+    g_grp_c1 = 0;
+    g_grp_c2 = 0;
+    g_grp_handle = finte_flow_group_create("grp-term");
+    g_grp_h1 = finte_flow_create("grp1", &p_grp1, 4096,
+                                 FINTE_PERSONA_NATIVE);
+    g_grp_h2 = finte_flow_create("grp2", &p_grp2, 4096,
+                                 FINTE_PERSONA_NATIVE);
+    ctrl = finte_flow_create("grp-tctrl", &p_grp_tctrl, 8192,
+                             FINTE_PERSONA_NATIVE);
+    g1 = finte_flow_lookup(g_grp_h1);
+    g2 = finte_flow_lookup(g_grp_h2);
+    cf = finte_flow_lookup(ctrl);
+    CHECK(g1 && g2 && cf && g_grp_handle != FINTE_HANDLE_NONE);
+    if (!g1 || !g2 || !cf) {
+        return;
+    }
+    CHECK_OK(finte_flow_group_add(g_grp_handle, g_grp_h1));
+    CHECK_OK(finte_flow_group_add(g_grp_handle, g_grp_h2));
+    CHECK_OK(finte_flow_start(g_grp_h1));
+    CHECK_OK(finte_flow_start(g_grp_h2));
+    CHECK_OK(finte_flow_start(ctrl));
+    finte_run();
+    CHECK(finte_run_status() == FINTE_OK);
+    CHECK(g_grp_term_status == FINTE_OK);
+    CHECK(g_grp_term_states == 1);
+    CHECK(g_grp_term_frozen == 1);
+    CHECK(g_grp_term_status2 == FINTE_OK);
+    CHECK(g_grp_term_joins == 1);
+    finte_node_unref(g_grp_handle);
 }
 
 static void test_persona(void)
@@ -1195,6 +2152,10 @@ static const struct testcase g_tests[] = {
     { "sleep/wake", test_sleep },
     { "fuel/throttle", test_fuel },
     { "flow wait/join", test_flow_wait },
+    { "flow lifecycle", test_flow_lifecycle },
+    { "flow threads/fuel", test_flow_threads },
+    { "flow suspend/cancel", test_flow_suspend_cancel },
+    { "flow groups", test_flow_groups },
     { "Linux persona", test_persona },
     { "no ambient authority", test_no_ambient_authority },
     { "native demo", test_demo },

@@ -76,7 +76,8 @@ _Static_assert(FINTE_FLOW_DEAD == 6,
 static const char *state_name(uint8_t state)
 {
     static const char *const names[] = {
-        "free", "ready", "running", "blocked", "sleeping", "throttled", "dead"
+        "free", "ready", "running", "blocked", "sleeping", "throttled",
+        "dead", "created", "suspended", "terminating"
     };
     return state < FINTE_ARRAY_SIZE(names) ? names[state] : "?";
 }

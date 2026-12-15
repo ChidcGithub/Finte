@@ -57,9 +57,10 @@ Flow Group is an optional organization layer:
 - Architectures: x86_64 and AArch64.
 - Primary validation: QEMU x86_64 (SeaBIOS and OVMF) and QEMU AArch64
   `virt` (direct ELF and AAVMF).
-- Core tests: 25 host tests; 147 core checks on x86_64 and arm64; x86_64
-  1-CPU process ABI suite; arm64 platform probes for MMU, GIC/timer, 4-CPU
-  SMP, EL0 user mode, the process ABI suite and virtio block storage.
+- Core tests: 29 host tests; 372 core checks (9 sections) on x86_64 and arm64;
+  x86_64 1-CPU process ABI suite; arm64 platform probes for MMU, GIC/timer,
+  4-CPU SMP including 4-CPU Serial/Parallel Flow and shared-Fuel checks, EL0
+  user mode, the process ABI suite and virtio block storage.
 - User mode: x86_64 ring 3 and arm64 EL0 share one process core with a fd
   table, `mmap`, `fork`, `exec`, signal masks/pending sets/default actions and
   cap transfer.
@@ -71,13 +72,14 @@ Flow Group is an optional organization layer:
 | --- | --- | --- | --- |
 | Node table and handles | Implemented | Keep generation-checked handles | `src/core/object.c`, host tests |
 | Capability authority | Partial | Default deny, derivation, transfer, revocation | `src/core/cap.c` (per-object masks, `FINTE_R_GRANT` transfer checks, node-wide epoch revocation), host tests, x86/arm64 ABI tests; transitive revocation domains and move semantics remain open |
-| Flow lifecycle | Partial | Multi-Thread, suspend/resume, termination | `src/core/flow.c`, core checks; waiter removal on external wake fixed; parallel Flow/suspend remain deferred |
-| Thread execution entity | Partial | Handles, multiple Threads, parallel execution | `fthread_t`, one primary Thread per Flow |
-| Flow concurrency | Partial | Serial and Parallel modes | one Thread per Flow; Serial only |
-| Fuel accounting | Partial | Flow-level CPU budget shared by Threads | `src/core/sched.c` |
+| Flow lifecycle | Implemented (core) | Multi-Thread, suspend/resume, termination | `src/core/flow.c`, host `flow lifecycle`/`flow suspend/cancel`, 9-section kernel self-check; native lifecycle verbs not exposed yet |
+| Thread execution entity | Implemented (core) | Handles, multiple Threads, parallel execution | `fthread_t` with bounded Flow Thread sets, joinable IDs, entry/arg, per-Thread context; native user Thread handles/verbs remain partial |
+| Flow concurrency | Implemented (core) | Serial and Parallel modes | immutable `fflow_mode_t`, Serial FIFO and Parallel multi-CPU dispatch, shared Fuel; arm64 4-CPU `arm64 smp flow` PASS |
+| Flow Groups | Implemented (core) | Organization layer without authority | `FINTE_NODE_FLOW_GROUP`, membership refs, suspend/resume, two-phase terminate; no user ABI verbs/accounting limits yet |
+| Fuel accounting | Implemented (core) | Flow-level CPU budget shared by Threads | `src/core/sched.c` atomic shared charging/epoch refill; host `flow threads/fuel`, arm64 SMP fuel check |
 | Channel transport | Partial | Separate endpoint authority; explicit ownership | `src/core/channel.c` |
 | Arena mapping | Partial | Explicit lifetime, revocation, cross-arch user maps | `src/core/arena.c`, both process backends |
-| Scheduler | Partial | Multi-Thread dispatch, work stealing, policies | `src/core/sched.c`; exit/reap split, orphan reaping, channel waiter cleanup and pipe OFD hold implemented; work stealing still disabled |
+| Scheduler | Partial | Multi-Thread dispatch, work stealing, policies | `src/core/sched.c`; Serial/Parallel dispatch, shared Fuel, suspend/terminate reaping, exit/reap split, orphan reaping, channel waiter cleanup and pipe OFD hold implemented; work stealing still disabled |
 | Physical/virtual memory | Partial | Both architectures own MMU and allocator | PMM; shared process core; Flow-owned refcounted spaces; x86 CR3 + arm64 ASID roots; W^X enforced in `finte_as_map` |
 | Interrupts and timers | Partial | IDT/GIC, timer IRQ, IPI on both | x86 IDT/APIC/PIT; arm64 GICv2/generic timer/PPI 30 |
 | SMP | Partial | Same semantics on both | 4-CPU x86 and 4-CPU arm64 PSCI; stealing disabled |
@@ -86,17 +88,18 @@ Flow Group is an optional organization layer:
 | Driver framework | Partial | Hybrid kernel/user drivers | in-kernel block/filesystem/network/input code; x86 VT-d partial DMA isolation only; no user-space driver framework |
 | Native ABI | Partial | Stable Finte ABI and native libc | `libfinte.a` strings/stdio/malloc/file wrappers and `crt0`; dynamic fd table with dup/dup2/fcntl and shared open-file descriptions, demand-paged and file-backed mmap, mincore/MADV_PAGEOUT/raw-block swap, COW fork, waitpid, exec, signal masks/pending sets/defaults, SIGSTOP/SIGCONT job control, process groups via setpgid/getpgrp and group kill/waitpid, SIGALRM and CPU-time timers, cap transfer with GRANT checks, cap drop/mask/revoke, namespace views and role policies, service registry scoped by namespace, and ET_DYN load on both arches |
 | Security model | Partial | Capability revocation, DMA isolation, measured TCB | this directory; console/signal/swap/dynsvc gating and namespace-bound path views implemented; revocation domains, arm64 IOMMU and user-space drivers remain targets |
-| Tests | Partial | Full cross-architecture semantic matrix | 25 host tests; 147 core checks; x86 BIOS/UEFI/disk + 1-CPU ABI; arm64 MMU/timer/SMP/user/ABI/disk direct + UEFI; negative tests now include malformed native ELF, namespace view/escape/write denial, injected shell pipe/fork failures, console-rights denial; SMP stress still limited |
+| Tests | Partial | Full cross-architecture semantic matrix | 29 host tests; 372 core checks (9 sections); x86 BIOS/UEFI/disk + 1-CPU ABI + 4-CPU `hwtest`; arm64 MMU/timer/4-CPU SMP including Parallel Flow + user/ABI/disk direct + UEFI; negative tests include malformed native ELF, namespace view/escape/write denial, injected shell pipe/fork failures, console-rights denial; broad SMP stress/lockdep still limited |
 
 ## P0 decisions
 
 The six P0 concept contracts now contain a **Resolved P0 decisions
 (2026-11-22)** section:
 
-- [Flow](concepts/flow.md) — task/Thread ownership, Serial-only v0.1, one-shot
-  start, exit and deferred suspend.
-- [Thread](concepts/thread.md) — internal one-per-Flow Thread, scheduler
-  dispatch, fault and cancellation policy, no per-Thread caps.
+- [Flow](concepts/flow.md) — task/Thread ownership, explicit lifecycle,
+  Serial/Parallel modes, shared Fuel, suspend/resume, termination quiescence
+  and Flow Groups.
+- [Thread](concepts/thread.md) — bounded Flow Thread sets, scheduler dispatch,
+  join/exit/fault escalation, cancellation, no per-Thread caps.
 - [Capability](concepts/capability.md) — frozen v0.1 rights, per-object masks,
   copy-only grant and individual revocation.
 - [Fuel](concepts/fuel.md) — abstract quantum unit, Flow ownership, event-driven
@@ -106,8 +109,11 @@ The six P0 concept contracts now contain a **Resolved P0 decisions
 - [Arena](concepts/arena.md) — writable scoped x86 mappings, no unmap/revocation
   in v0.1, deferred read-only and cross-arch mappings.
 
-The first-stage Flow/Thread refactor is implemented: `fthread_t` owns execution
-state and the scheduler dispatches Threads. See [Thread](concepts/thread.md).
+The multi-Thread Flow/Thread model is implemented in the core: `fthread_t`
+owns execution state, the scheduler dispatches Threads in Serial or Parallel
+Flows, and explicit suspend/terminate/group lifecycle operations are tested.
+Native user-visible Thread/group verbs remain partial. See
+[Thread](concepts/thread.md) and [Flow](concepts/flow.md).
 
 ## Known gaps and documentation debt
 
@@ -117,10 +123,14 @@ system:
 - **Work stealing is currently disabled.** `steal_one()` exists in
   `src/core/sched.c`, but the scheduler guards the call with `if (!t && 0)`.
   Current `smp` output therefore reports `steals=0`. Migration works.
-- **The first-stage Flow/Thread split is in place.** `fthread_t` owns the
-  context, stack, CPU affinity, scheduler links and blocking state; `fflow_t`
-  owns caps, Fuel, persona and task state. The Flow state still mirrors its
-  primary Thread, and each Flow has exactly one Thread.
+- **Multi-Thread Flow support is implemented in the core, native ABI partial.**
+  `fflow_t` owns caps, shared Fuel, persona, immutable concurrency mode and a
+  bounded Thread set; `fthread_t` owns context, stack, CPU affinity, ID,
+  scheduler links and blocking state. Explicit Flow states, suspend/resume,
+  termination quiescence, joinable Threads, fault escalation and Flow Groups
+  pass host and x86/arm64 kernel tests. Native user Thread/group verbs and
+  per-Thread capability restrictions remain future work; Linux `clone(CLONE_VM)`
+  keeps its documented separate compatibility-Flow mapping.
 - **Boot Protocol v1 is produced, validated and consumed by the PMM.** ACPI/DTB
   discovery is passed through but not parsed by the kernel. Both UEFI loaders
   call `ExitBootServices`; x86 UEFI input is serial/PS/2 until a native USB-HID

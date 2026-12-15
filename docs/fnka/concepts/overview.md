@@ -1,8 +1,9 @@
 # FNKA concepts overview
 
-> **Status:** Partial — the five mechanisms exist and the first-stage Flow/Thread
-> split is in place. Multi-Thread Flows and several ownership rules are still
-> targets.
+> **Status:** Partial — the five mechanisms exist; the multi-Thread Flow model
+> (Serial/Parallel, shared Fuel, lifecycle, Flow Groups) is implemented in the
+> core. Native user-visible Thread/group verbs and several ownership/policy
+> refinements remain targets.
 >
 > **Scope:** Shared vocabulary and relationships. Individual contracts are in
 > the linked documents.
@@ -68,11 +69,12 @@ A Flow may have zero, one, or many Threads. A Serial Flow permits at most one
 Thread to execute at a time. A Parallel Flow permits more than one, with
 explicit synchronization and shared-budget rules.
 
-**Current implementation:** the first-stage split is in place. `fflow_t` owns
-caps, Fuel, Channel/Arena references, persona and task state; `fthread_t` owns
-the context, stack, CPU affinity, scheduler links and blocking state. Each Flow
-has exactly one primary Thread in this serial-only stage, and the Flow state
-mirrors it.
+**Current implementation:** `fflow_t` owns caps, shared Fuel, Channel/Arena
+references, immutable concurrency mode, persona, lifecycle state and a bounded
+Thread set; `fthread_t` owns the context, stack, CPU affinity, ID, scheduler
+and blocking state. Flows support Serial and Parallel modes, joinable Threads,
+explicit suspend/resume/terminate quiescence, whole-Flow fault escalation and
+Flow Groups. Native user-visible Thread/group verbs remain a partial ABI area.
 
 ## Principles
 

@@ -99,21 +99,30 @@ The receiver cannot use an index from the sender; indices are local. If the rece
 
 ## 3. Flows
 
-A Flow owns task state; its primary Thread owns CPU execution state:
+A Flow owns task state and a bounded set of Threads; each Thread owns CPU
+execution state:
 
 ```c
 typedef struct fflow {
-    uint8_t state;          // mirrors the primary Thread in v0.1
+    uint8_t state;          // CREATED/READY/RUNNING/BLOCKED/SLEEPING/THROTTLED/SUSPENDED/TERMINATING/DEAD
+    uint8_t mode;           // SERIAL or PARALLEL (immutable)
+    uint8_t suspended;
+    uint8_t terminating;
     uint8_t persona;        // NATIVE or LINUX
-    uint32_t fuel;          // credits remaining
+    uint32_t fuel;          // credits remaining (shared by all Threads)
     uint32_t fuel_max;
     fcap_t caps[32];
-    fthread_t *thread;
+    fthread_t *thread;      // primary/first live Thread
+    fthread_t *threads[8];
+    uint32_t thread_count;
     ...
 } fflow_t;
 
 typedef struct fthread {
-    uint8_t state;          // CREATED, READY, RUNNING, BLOCKED, SLEEPING, THROTTLED, DEAD
+    uint8_t state;          // FREE, CREATED, READY, RUNNING, BLOCKED, SLEEPING, THROTTLED, SUSPENDED, TERMINATING, DEAD
+    uint8_t queued;         // in CPU run queue
+    uint8_t serial_queued;  // in Flow serial queue
+    uint32_t id;            // bounded internal ID (public ID = id + 1)
     uint32_t cpu;           // affinity
     uint32_t priority;
     uint32_t quantum;       // charged per dispatch
@@ -122,9 +131,18 @@ typedef struct fthread {
 } fthread_t;
 ```
 
-Each Flow has exactly one primary Thread in the serial-only stage. The Thread
-owns the context, stack, CPU affinity, scheduler links and blocking state. The
-Flow owns capabilities, Fuel, persona and task state.
+Every Flow is created with a primary Thread; additional Threads are created
+with `finte_flow_thread_create()`, up to 8 live Thread records. Serial Flows
+dispatch at most one Thread at a time through a per-Flow FIFO queue; Parallel
+Flows may execute multiple Threads on different CPUs while sharing the Flow's
+Fuel and capability table. Each Thread owns its context, stack, CPU affinity,
+scheduler links, entry/argument, ID and blocking state. The Flow owns
+capabilities, Fuel, persona, lifecycle state, Thread set and task state.
+
+Flow control includes legal-transition checks for `start`, `suspend`,
+`resume`, `terminate` and `join`; external suspend/terminate waits for Thread
+quiescence, Thread faults escalate to Flow termination, and Flow Groups group
+related Flows for lifecycle operations without granting authority.
 
 Flows are created from an in-image program:
 
@@ -159,10 +177,21 @@ inherit fds and mappings when they explicitly fork.
 Flow lifecycle:
 
 ```
-FREE -> READY -> RUNNING -> READY/BLOCKED/SLEEPING/THROTTLED -> ... -> DEAD
+FREE -> CREATED -> READY <-> RUNNING/BLOCKED/SLEEPING/THROTTLED
+                 \-> SUSPENDED -> (resume) READY
+                 \-> TERMINATING -> DEAD
+CREATED/SUSPENDED --terminate--> DEAD
 ```
 
-On exit, the flow drops every capability, returns to the scheduler, and the scheduler releases its ownership reference. If other caps still reference the flow, the flow node remains as a dead object until the last cap is dropped; this keeps handles safe.
+Before start a Flow is `CREATED`; `suspend` parks a Flow in `SUSPENDED`
+(preserving pending Channel waits and supporting pre-start suspend), and
+`terminate` marks `TERMINATING` until the last live Thread is reaped. The Flow
+state is derived from the whole Thread set (then fixed to `SUSPENDED`,
+`TERMINATING` or `DEAD` as appropriate). On exit/termination, the Flow drops
+every capability, wakes waiters, returns to the scheduler, and the scheduler
+releases its ownership reference. If other caps/groups still reference the
+Flow, the Flow node remains as a dead object until the last reference is
+dropped; this keeps handles safe.
 
 A flow that holds a `CONTROL` cap for another flow can wait for it to finish
 (`FLOW_WAIT`). Waiters are kept on the target's `waiters` list; exit wakes them
@@ -254,9 +283,16 @@ The scheduler is **timer-preemptive and SMP-aware**:
   not queue pops. A `queued` flag prevents double insertion.
 - `steal_one()` implements work stealing without taking the state lock, but
   the scheduler currently disables it with `if (!t && 0)`. `finte_sched_migrate()`
-  still moves a Flow's primary Thread between CPUs and changes affinity for
-  running/blocked/sleeping Threads; `smp` reports the steal and migration
-  counters per CPU.
+  moves a Flow's primary Thread (or updates Parallel Flow Thread affinity)
+  between CPUs and changes affinity for running/blocked/sleeping Threads; `smp`
+  reports the steal and migration counters per CPU.
+- Multi-Thread Flows use a per-Flow serial queue for Serial mode (one
+  `serial_scheduled` Thread at a time) and direct per-CPU run queues for
+  Parallel mode. Shared Fuel is charged under the state lock with atomic
+  accounting; suspend removes ready Threads from run/serial queues and parks
+  them `SUSPENDED`, while termination reaps non-running Threads without
+  switching into their context. The owner CPU batch loop waits for terminating
+  Flows and running/queued Threads to drain before returning.
 - Per-CPU page and 32 KiB stack caches absorb allocator traffic before the
   global free lists; node and Flow allocation scan from per-CPU hints.
 - The timer gate calls `finte_sched_preempt()`, which marks the running Thread
@@ -488,7 +524,7 @@ Finte does not use GRUB. One hybrid raw image contains two independent boot path
   gives each a per-CPU run queue, GS base, IDT/GDT and LAPIC timer, and parks
   idle CPUs in HLT until an IPI arrives.
 - startup POST: boot protocol, boot info, long mode, GDT/CS, IDT, 64 MiB mapping,
-  TSC, heap, then the shared core suite (**9 POST checks, 147 core checks**).
+  TSC, heap, then the shared core suite (**9 POST checks, 372 core checks**).
 - Console selection:
   - BIOS: 80x25 VGA text + COM1.
   - UEFI: GOP linear framebuffer + COM1. Console output never calls firmware.
@@ -736,9 +772,11 @@ firmware-call window. Platform-specific boot data and UEFI hooks live in
   per-process TTBR0 roots, packed context switch, EL0 exception vectors and
   `svc #0` syscalls, GICv2 timer/IPI, and a polled legacy/modern virtio-mmio
   block driver.
-- `make arm64-test` boots the arm64 ELF, runs the same **147** core checks, and
-  runs `init.elf` plus the four-process IPC/shared-memory/preemption demo at
-  EL0. The arm64 port has no shell; `arm64-disk-test` exercises lfc1/ext4/NTFS
+- `make arm64-test` boots the arm64 ELF, runs the same **372** core checks plus
+  a 4-CPU SMP Flow test (`arm64 smp flow: serial=OK parallel=OK fuel=OK
+  status=OK max=4 cpus=f`), and runs `init.elf` plus the four-process
+  IPC/shared-memory/preemption demo at EL0. The arm64 port has no shell;
+  `arm64-disk-test` exercises lfc1/ext4/NTFS
   directly from `kmain_arm64`. The Linux syscall persona remains
   x86_64-numbered.
 - The public CPU/context fields are neutral (`hw_id`, `timer_mode`,

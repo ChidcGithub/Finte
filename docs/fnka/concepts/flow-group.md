@@ -1,7 +1,9 @@
 # Flow Group contract
 
-> **Status:** Proposed — no Flow Group object exists. The first implementation
-> does not require one.
+> **Status:** Implemented in the core — `FINTE_NODE_FLOW_GROUP` objects,
+> membership references, suspend/resume and two-phase terminate exist and are
+> tested on x86_64 and arm64. Native user ABI verbs for groups are not exposed
+> yet; group Fuel accounting/limits and nested groups remain future work.
 >
 > **Normative for:** the optional organization layer for related Flows. It is
 > not an authority mechanism.
@@ -33,28 +35,38 @@ Flow Groups are not needed for:
 They become useful when a service has several Flows that should start, stop,
 account or fail together.
 
-## 3. Proposed model
+## 3. Implemented core model
+
+`fflow_group_t` in `src/include/finte/object.h` contains:
 
 | Field | Meaning |
 | --- | --- |
-| `group_id` | Stable identity |
+| `self` | Generation-checked Flow Group node handle |
 | `name` | Diagnostic name |
-| `state` | Creating, running, stopping, stopped, failed |
-| `parent` | Optional parent group |
-| `members` | Flows belonging to the group |
-| `fuel_limit` | Optional aggregate Fuel limit |
-| `fuel_used` | Aggregate accounting |
-| `exit_policy` | What happens when one member fails |
-| `stats` | Group-level counters |
+| `in_use` | Pool slot state (`FINTE_MAX_FLOW_GROUPS = 16`) |
+| `members[16]` | Member Flow handles (hold node references) |
+| `member_count` | Current membership count |
 
-Potential operations:
+Implemented core operations (`src/core/flow.c`):
 
-- create/destroy a group;
-- add/remove a member;
-- start/stop all members;
-- wait for group completion;
-- read aggregate statistics;
-- configure failure policy.
+- `finte_flow_group_create(name)`;
+- `finte_flow_group_add/remove(group, flow)` and `finte_flow_group_count`;
+- `finte_flow_group_suspend/resume(group)`;
+- `finte_flow_group_terminate(group, code)`.
+
+`add` is idempotent and rejects dead/free Flows; `remove` drops the membership
+node reference. `suspend`/`resume` skip dead members and members already in the
+target state (idempotent group operations), defer a calling-Flow member until
+last, and use each member's normal Flow control path. `terminate` is two-phase:
+it first marks every live member `TERMINATING` (non-blocking), then waits for
+each started member to become `DEAD`, and terminates a calling-Flow member last
+so the caller cannot block on itself. Repeated group termination skips already
+dead members and returns OK.
+
+Not yet implemented: direct group `start`/`wait` helpers, aggregate group Fuel
+accounting/limits/division, parent/nested groups, explicit failure/exit policy
+configuration, group-level statistics, and native user ABI verbs/capability
+representation for groups.
 
 ## 4. Invariants
 
@@ -77,8 +89,12 @@ Potential operations:
 - How group failure policy interacts with Flow fault policy.
 - Whether Flow Groups belong in the first native ABI.
 
-## 6. Current status
+## 6. Current status and evidence
 
-Not implemented. The current kernel has Flow-level objects only. A userland
-supervisor can approximate a group by holding Flow capabilities and waiting
-for them, but there is no kernel-enforced group accounting or lifecycle.
+The core Flow Group object and lifecycle operations are implemented. Tests in
+`src/tests/test_main.c` (`flow groups`) and `src/core/selftest.c` cover
+membership refs/count/idempotent add, no authority grant, group suspend/resume
+with frozen counters, calling-state restore, deterministic two-phase group
+terminate/freeze/idempotence, member join codes, removal and group destruction.
+Native user ABI exposure, aggregate accounting/exit policy, and nesting remain
+open.

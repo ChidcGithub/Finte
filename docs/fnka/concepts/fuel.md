@@ -1,8 +1,9 @@
 # Fuel contract
 
-> **Status:** Partial — Fuel is an abstract per-Flow quantum counter with
-> epoch refill. It is not yet CPU-time accounting and cannot be shared by
-> multiple Threads.
+> **Status:** Implemented core, partial accounting — Fuel is an abstract
+> per-Flow quantum counter with epoch refill and atomic shared accounting
+> across Serial/Parallel Flow Threads. It is not yet measured CPU-time
+> accounting and has no per-Thread sub-budgets.
 >
 > **Normative for:** resource budgeting, exhaustion behavior, replenishment
 > and the relation between Fuel and scheduling policy.
@@ -14,13 +15,15 @@
 1. **v0.1 Fuel is an abstract dispatch-quantum budget, not measured CPU time.**
    The unit is one scheduler quantum. Defaults remain `fuel_max = 1024` and
    `quantum = FINTE_FUEL_QUANTUM` (24).
-2. **Fuel belongs to the Flow.** One Thread charges the owning Flow. There are
-   no per-Thread sub-budgets in v0.1.
-3. **Parallel sharing is deferred.** Since v0.1 is Serial-only, the shared-budget
-   question is not exercised yet. The target rule remains: creating Threads
-   must not create free Fuel.
-4. **Exhaustion throttles, never kills.** A Flow at zero Fuel enters
-   `THROTTLED`; a later epoch restores `fuel_max` and re-enqueues it.
+2. **Fuel belongs to the Flow.** Every dispatched Thread charges the owning
+   Flow's single shared budget under the scheduler state lock with atomic
+   accounting. There are no per-Thread sub-budgets.
+3. **Parallel sharing is implemented.** Multiple Threads of a Parallel Flow
+   share one Fuel budget; creating a Thread creates no Fuel. Suspended Flows
+   execute no code and burn no Fuel.
+4. **Exhaustion throttles, never kills.** Runnable Threads at zero shared Fuel
+   become `THROTTLED`; a later epoch restores `fuel_max` and re-enqueues them
+   through the Serial/Parallel path.
 5. **Replenishment is event-driven.** The scheduler refills the throttle list
    when the CPU has no runnable work, before servicing sleepers. There is no
    periodic per-Flow refill timer in v0.1.
@@ -149,7 +152,7 @@ future classes impossible.
 - Fuel is an abstract quantum count, not measured CPU time.
 - Replenishment is event-driven, not periodic.
 - A busy system can delay refill of throttled Flows indefinitely.
-- There is no per-Thread sub-budget.
+- There is no per-Thread sub-budget; all Threads of a Flow share its budget.
 - There is no deadline or fair-share policy.
 - Band 0 can starve band 1.
 - The kernel does not expose a policy for choosing how much Fuel a new Flow
@@ -162,14 +165,18 @@ future classes impossible.
 - Fairness and maximum wait for throttled Flows.
 - Interaction between Fuel and priorities.
 - Starvation prevention and deadline scheduling.
-- Behavior when a Flow has multiple runnable Threads but insufficient budget.
-- Whether Fuel can be donated, borrowed or transferred between Flows.
+- Whether Fuel can be donated, borrowed or transferred between Flows, and
+  whether Parallel Flows need explicit sub-budgets or reservations.
 - Whether Fuel dimensions beyond CPU are needed before v0.2.
 
 ## 8. Test evidence
 
-- `src/tests/test_main.c`: Fuel accounting and throttling paths.
-- `src/core/selftest.c`: scheduler and Fuel checks.
+- `src/tests/test_main.c`: Fuel accounting, throttling and shared Parallel Flow
+  budget/epoch paths (`flow threads/fuel`).
+- `src/core/selftest.c`: scheduler, Fuel and shared-Fuel checks (9 sections,
+  372 checks).
 - `preempt` shell command: measures preemption while a Flow spins.
 - `smp` command: reports per-CPU switches, steals and migrations.
-- No test yet for parallel Thread budgets or measured CPU-time accounting.
+- `arm64 smp flow`: 4-CPU arm64 Parallel Flow shared-Fuel accounting check.
+- No test yet for measured CPU-time accounting or explicit per-Thread
+  sub-budgets.
