@@ -501,7 +501,11 @@ gates are closed to Linux-persona flows. See [compat.md](compat.md).
   keyed by `(fproc, user address)`, blocks the calling Thread through the
   scheduler, and `FUTEX_WAKE` removes up to the requested number of matching
   waiters and wakes them. Timeouts use the scheduler sleeper list; waiters
-  clean their slot on wake, timeout, Thread release or abort.
+  clean their slot on wake, timeout, Thread release or abort. Ring-3 file and
+  query syscalls include `dup`/`dup2`, `fcntl`, `readv`, positional
+  `pread64`/`pwrite64`, `gettimeofday` and `readlink=EINVAL`; every
+  `FINTE_NR_*` enum entry has an explicit x86_64 handler, and the native
+  101-syscall conformance matrix is documented in `docs/syscall-matrix.md`.
 - `make linux-test` runs static-pie hello/exec/perm/stack/pthread fixtures, a
   dynamically linked `dyn_hello.elf` against the bundled musl `libc.so` on a
   mounted lfc1 disk, and a `dyn_shared.elf` that makes musl load

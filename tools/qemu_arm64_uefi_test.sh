@@ -90,7 +90,7 @@ if ! grep -Fq 'procs] ipc=OK isolation=OK shm=OK arena=OK time=OK preempt=OK fau
     echo "missing: full procs demo"
     ok=0
 fi
-if ! grep -Fq 'abi] space=OK user=OK thread=OK fork=OK wait=OK cow=OK filemap=OK exec=OK signal=OK sigset=OK job=OK pgroup=OK alarm=OK cputime=OK fdtab=OK vm=OK cap=OK service=OK bad=OK dyn=OK libc=OK churn=OK blocked=OK' "$LOG"; then
+if ! grep -Fq 'abi] space=OK user=OK conform=OK thread=OK fork=OK wait=OK cow=OK filemap=OK exec=OK signal=OK sigset=OK job=OK pgroup=OK alarm=OK cputime=OK fdtab=OK vm=OK cap=OK service=OK bad=OK dyn=OK libc=OK churn=OK blocked=OK' "$LOG"; then
     echo "missing: full process ABI suite"
     ok=0
 fi
@@ -104,6 +104,10 @@ if ! grep -Fq '[fdtab] pipe=OK' "$LOG"; then
 fi
 if ! grep -Fq '[fdtab] elf=OK' "$LOG"; then
     echo "missing: malformed ELF rejection test"
+    ok=0
+fi
+if ! grep -Fq '[conform] matrix=101 arch=arm64 OK' "$LOG"; then
+    echo "missing: native per-syscall conformance matrix"
     ok=0
 fi
 

@@ -4555,6 +4555,79 @@ int finte_proc_fd_write(fproc_t *p, uint64_t fd, uint64_t uva, uint64_t len)
     return fd_write_syscall(p, fd, uva, len);
 }
 
+/* Positional file I/O does not disturb the shared open-file description
+ * offset (Linux pread64/pwrite64 semantics). */
+int finte_proc_fd_pread(fproc_t *p, int fd, uint64_t offset, uint64_t uva,
+                        uint64_t len)
+{
+    if (!p || fd < 0 || fd >= FPROC_MAX_FDS || len > 1024u * 1024u ||
+        offset + len < offset) {
+        return -1;
+    }
+    ffd_t *e = fd_at(p, fd);
+    if (!e || !e->ofd ||
+        (e->ofd->kind != FPROC_FD_INITRD && e->ofd->kind != FPROC_FD_FILE)) {
+        return -1;
+    }
+    uint8_t bounce[256];
+    size_t total = 0;
+    while (total < len) {
+        size_t chunk = len - total;
+        if (chunk > sizeof(bounce)) {
+            chunk = sizeof(bounce);
+        }
+        int n = fd_read_at(p, e, offset + total, bounce, chunk);
+        if (n < 0) {
+            return total ? (int)total : -1;
+        }
+        if (n == 0) {
+            break;
+        }
+        if (proc_copy_out(p, uva + total, bounce, (size_t)n) != 0) {
+            return -1;
+        }
+        total += (size_t)n;
+        if ((size_t)n < chunk) {
+            break;
+        }
+    }
+    return (int)total;
+}
+
+int finte_proc_fd_pwrite(fproc_t *p, int fd, uint64_t offset, uint64_t uva,
+                         uint64_t len)
+{
+    if (!p || fd < 0 || fd >= FPROC_MAX_FDS || len > 1024u * 1024u ||
+        offset + len < offset) {
+        return -1;
+    }
+    ffd_t *e = fd_at(p, fd);
+    if (!e || !e->ofd || e->ofd->kind != FPROC_FD_FILE) {
+        return -1;
+    }
+    uint8_t bounce[256];
+    size_t total = 0;
+    while (total < len) {
+        size_t chunk = len - total;
+        if (chunk > sizeof(bounce)) {
+            chunk = sizeof(bounce);
+        }
+        if (proc_copy_in(p, bounce, uva + total, chunk) != 0) {
+            return -1;
+        }
+        int64_t r = finte_file_handle_write_at(
+            e->ofd->handle, offset + total, bounce, chunk);
+        if (r != (int64_t)chunk) {
+            return total ? (int)total : -1;
+        }
+        total += chunk;
+    }
+    if (offset + total > e->ofd->size) {
+        e->ofd->size = offset + total;
+    }
+    return (int)total;
+}
+
 static uint64_t sys_mmap(fproc_t *p, uint64_t addr, uint64_t len, uint64_t prot)
 {
     if (!p || len == 0) {
@@ -8125,6 +8198,8 @@ int finte_proc_abi_test(void)
     }
     int abi = finte_usermode_run("abi.elf");
     hal_console_write("[abi] stage fd/mmap done\n", 26);
+    int conform_rc = finte_usermode_run("conform.elf");
+    hal_console_write("[abi] stage conform done\n", 27);
     int thread_rc = finte_usermode_run("thread.elf");
     hal_console_write("[abi] stage thread done\n", 25);
     int fork_rc = finte_usermode_run("fork.elf");
@@ -8189,35 +8264,35 @@ int finte_proc_abi_test(void)
         finte_node_unref(chan);
     }
 
-    char buf[320];
+    char buf[512];
     int n = finte_format(buf, sizeof(buf),
-                         "[abi] space=%s user=%s thread=%s fork=%s wait=%s "
-                         "cow=%s filemap=%s exec=%s signal=%s sigset=%s "
-                         "job=%s pgroup=%s alarm=%s cputime=%s fdtab=%s "
-                         "vm=%s cap=%s service=%s bad=%s dyn=%s libc=%s "
-                         "churn=%s blocked=%s\n",
+                         "[abi] space=%s user=%s conform=%s thread=%s fork=%s "
+                         "wait=%s cow=%s filemap=%s exec=%s signal=%s "
+                         "sigset=%s job=%s pgroup=%s alarm=%s cputime=%s "
+                         "fdtab=%s vm=%s cap=%s service=%s bad=%s dyn=%s "
+                         "libc=%s churn=%s blocked=%s\n",
                          ok_str(space_ok), ok_str(abi == 0),
-                         ok_str(thread_rc == 0), ok_str(fork_rc == 0),
-                         ok_str(wait_rc == 0),
+                         ok_str(conform_rc == 0), ok_str(thread_rc == 0),
+                         ok_str(fork_rc == 0), ok_str(wait_rc == 0),
                          ok_str(cow_rc == 0), ok_str(filemap_rc == 0),
-                         ok_str(exec_rc == 0),
-                         ok_str(sig_rc == 0), ok_str(sigset_rc == 0),
-                         ok_str(job_rc == 0), ok_str(pgroup_rc == 0),
-                         ok_str(alarm_rc == 0), ok_str(cputime_rc == 0),
-                         ok_str(fdtab_rc == 0), ok_str(vm_rc == 0),
-                         ok_str(cap_rc == 0), ok_str(svc_rc == 0),
-                         ok_str(bad_rc == 0), ok_str(dyn_rc == 0),
-                         ok_str(libc_rc == 0), ok_str(churn_rc == 0),
-                         ok_str(blocked_ok));
+                         ok_str(exec_rc == 0), ok_str(sig_rc == 0),
+                         ok_str(sigset_rc == 0), ok_str(job_rc == 0),
+                         ok_str(pgroup_rc == 0), ok_str(alarm_rc == 0),
+                         ok_str(cputime_rc == 0), ok_str(fdtab_rc == 0),
+                         ok_str(vm_rc == 0), ok_str(cap_rc == 0),
+                         ok_str(svc_rc == 0), ok_str(bad_rc == 0),
+                         ok_str(dyn_rc == 0), ok_str(libc_rc == 0),
+                         ok_str(churn_rc == 0), ok_str(blocked_ok));
     if (n > 0) {
         hal_console_write(buf, (size_t)n);
     }
     hal_watchdog_resume();
-    return (space_ok && abi == 0 && thread_rc == 0 && fork_rc == 0 &&
-            wait_rc == 0 && cow_rc == 0 && filemap_rc == 0 && exec_rc == 0 &&
-            sig_rc == 0 && sigset_rc == 0 && job_rc == 0 &&
-            pgroup_rc == 0 && alarm_rc == 0 && cputime_rc == 0 &&
-            fdtab_rc == 0 && vm_rc == 0 && cap_rc == 0 && svc_rc == 0 &&
-            bad_rc == 0 && dyn_rc == 0 && libc_rc == 0 && churn_rc == 0 &&
+    return (space_ok && abi == 0 && conform_rc == 0 && thread_rc == 0 &&
+            fork_rc == 0 && wait_rc == 0 && cow_rc == 0 &&
+            filemap_rc == 0 && exec_rc == 0 && sig_rc == 0 &&
+            sigset_rc == 0 && job_rc == 0 && pgroup_rc == 0 &&
+            alarm_rc == 0 && cputime_rc == 0 && fdtab_rc == 0 &&
+            vm_rc == 0 && cap_rc == 0 && svc_rc == 0 && bad_rc == 0 &&
+            dyn_rc == 0 && libc_rc == 0 && churn_rc == 0 &&
             blocked_ok) ? 0 : FINTE_ERR_STATE;
 }

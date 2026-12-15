@@ -18,12 +18,22 @@
   frames), private per-Thread capability tables copied from creators with
   Thread-local FS bindings and capability restriction masks, Linux
   `clone(CLONE_VM)` threads migrated onto native sibling Threads in one
-  Parallel Flow, policy-composed mount namespace views and FS-service routing
-  of legacy path callers, and **T5.4** governance
+  Parallel Flow, the 101-syscall cross-architecture native conformance matrix,
+  policy-composed mount namespace views and FS-service routing of legacy path
+  callers, and **T5.4** governance
   ADRs/documentation consistency gate/CI test-layer
   mapping. Unsupported architecture-specific behavior, live concurrent
   multi-SMMU/>4 GiB/wider-SID/MSI validation, physical arm64 qualification
   and partial user-ABI exposure remain documented as limits.
+
+## Implemented in this pass — cross-architecture syscall conformance matrix
+
+| Area | Change | Key files | Verification |
+| --- | --- | --- | --- |
+| Canonical native syscall matrix | Added `src/include/finte/syscall_matrix.h` with all 101 published `FINTE_SYS_*` numbers, x86_64+arm64 architecture masks and deterministic probe classes. Host `ABI contract` verifies exact `FINTE_SYS_*`/`FPROC_SYS_*` name/number coverage, uniqueness and probe validity; `tools/check_docs.py` verifies matrix/header/dispatcher/`docs/syscall-matrix.md` synchronization and Linux ring-3 enum handler coverage. | `src/include/finte/syscall_matrix.h`, `src/tests/test_main.c`, `tools/check_docs.py`, `docs/syscall-matrix.md` | `make test` 32 passed; `make docs-check` OK. |
+| Cross-architecture runtime probe | Added `src/user/conform.c` (`conform.elf`) to the native initrd and `finte_proc_abi_test()`, executing all 101 syscall entries on x86_64 and arm64 with safe invalid-arg/zero/positive/dedicated positive-cleanup probes (channel/endpoint/group/Flow-info/ABI-info/service-audit/FS-namespace and fork/exit/Thread-exit subtests). Print marker `[conform] matrix=101 arch=<arch> OK`, add `conform=OK` to the `[abi]` summary line and require it in x86_64/arm64 ABI scripts. | `src/user/conform.c`, `src/core/process.c`, `Makefile`, `tools/qemu_abi_test.sh`, `tools/qemu_arm64_platform_test.sh`, `tools/qemu_arm64_uefi_test.sh` | `make abi-test` `[conform] matrix=101 arch=x86_64 OK`/`conform=OK`; `make arm64-test`, `arm64-gicv3-test`, `arm64-smmu-test`, `arm64-uefi-test` `[conform] matrix=101 arch=arm64 OK`. |
+| Linux ring-3 syscall gap closure | Implemented missing ring-3 handlers for `dup`, `dup2`, `fcntl` (real fd flags/dup), `readv`, `pread64`/`pwrite64` via new core positional fd helpers, `gettimeofday`, and `readlink` (`EINVAL`, no symlinks); fixed `openat` `O_RDWR` flag conversion to grant READ|WRITE. Every `FINTE_NR_*` enum entry now has an explicit 64-bit handler. Added `tools/linux_conform.c` (`linux-conform.elf` on the mounted lfc1 disk) covering the eight closed gaps plus query/stdio checks and `gettimeofday`/`dup`/`fcntl` flag behavior. | `src/compat/linux_x86_64.c`, `src/core/process.c`, `src/include/finte/process.h`, `tools/linux_conform.c`, `Makefile`, `tools/qemu_linux_test.sh` | `make linux-test`: `[linux-conform] gap-syscalls=8 OK`, existing musl/pthread/futex/fork/signal/sigthread/threads fixtures pass. |
+| Documentation | Added `docs/syscall-matrix.md` with full 101-row native x86_64/arm64 table and 74-row Linux ring-3 table; updated README, UPDATE, ABI/syscall/testing/FNKA/status docs and stale Linux runtime details. | `docs/syscall-matrix.md`, `README.md`, `docs/**` | `make docs-check` OK. |
 
 ## Implemented in this pass — Linux clone threads on native multi-Thread Flows
 
@@ -241,7 +251,7 @@
 
 ```text
 make test
-  32 passed, 0 failed
+  32 passed, 0 failed (ABI contract validates 101-entry matrix)
 
 ./build/finte selfcheck
   [post] self-check PASS: 9 sections, 435 checks
@@ -250,14 +260,15 @@ make test
 make abi-test
   x86 process ABI test: OK
   [abi] ... fdtab=OK ... cap=OK service=OK ... dyn=OK libc=OK ...
-  [thread] OK
-  abi] ... thread=OK ...
+  [conform] matrix=101 arch=x86_64 OK
+  abi] ... conform=OK ... thread=OK ...
   abi: PASS
 
 make arm64-test
   arm64 boot test: OK
   arm64 self-check: PASS (9 sections, 435 checks, 0 failures)
   arm64 smp flow: serial=OK parallel=OK fuel=OK status=OK max=4 cpus=f
+  [conform] matrix=101 arch=arm64 OK
   [thread] OK / [init] abi=OK / [init] PASS / arm64 user: init.elf PASS
   arm64 compat: persona=supported linux-elf=unsupported a.out32=unsupported guard=OK
   arm64 abi: PASS
@@ -311,8 +322,8 @@ make usersh-test
 make linux-test
   Linux musl test: OK (including pthread/clone/futex, network stages,
   [linux-sigthread] perthread=1 OK, [linux-threads] clone_flow=1 tid=1 tls=1
-  clear_tid=1 exit_group=1 OK and [linux-neg] enosys=1 efault=1 escape=1
-  arch_gs=1 gate=1 OK)
+  clear_tid=1 exit_group=1 OK, [linux-conform] gap-syscalls=8 OK and
+  [linux-neg] enosys=1 efault=1 escape=1 arch_gs=1 gate=1 OK)
 
 make aout-test
   Linux 1.0 a.out test: OK (including aout_badentry rejection, no fault)
@@ -389,7 +400,7 @@ make account-test
   account isolation test: OK
 
 make kernel
-  x86 BIOS kernel: 378,240 bytes (< 0x60000); initrd-linux: 194,816 bytes
+  x86 BIOS kernel: 379,648 bytes (< 0x60000); initrd-linux: 194,816 bytes
   (< 192 KiB)
 
 make docs-check

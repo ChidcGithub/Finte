@@ -49,7 +49,7 @@ ARM64_USER_CFLAGS := --target=$(ARM64_TARGET) -std=c11 -O2 -ffreestanding \
                      -Wall -Wextra
 USER_CFLAGS += -Isrc/user -Isrc/user/lib/include
 ARM64_USER_CFLAGS += -Isrc/user -Isrc/user/lib/include
-USER_PROGS := init ipc abi thread fork exec signal kill cap capexec nsprobe bad svc svc_client dyn wait cow filemap sigset job pgroup alarm cputimer fdtab vm fdchild exit block net udp stack aslr libc wc ucat echo_svc fs_svc drvhost
+USER_PROGS := init ipc abi conform thread fork exec signal kill cap capexec nsprobe bad svc svc_client dyn wait cow filemap sigset job pgroup alarm cputimer fdtab vm fdchild exit block net udp stack aslr libc wc ucat echo_svc fs_svc drvhost
 USER_LIB_SRC := $(wildcard src/user/lib/*.c)
 USER_LIB_OBJ := $(patsubst src/user/lib/%.c,$(BUILD)/libfinte/%.o,$(USER_LIB_SRC))
 ARM64_USER_LIB_OBJ := $(patsubst src/user/lib/%.c,$(BUILD)/arm64/libfinte/%.o,$(USER_LIB_SRC))
@@ -146,6 +146,7 @@ $(BUILD)/arm64/libfinte.a: $(ARM64_USER_LIB_OBJ)
 	$(ARM64_AR) rcs $@ $^
 
 $(BUILD)/arm64/%.elf: src/user/%.c src/user/syscall.h src/user/user_arm64.ld \
+                      src/include/finte/syscall_matrix.h \
                       $(BUILD)/arm64/libfinte.a
 	@mkdir -p $(BUILD)/arm64
 	$(ARM64_CC) $(ARM64_USER_CFLAGS) -c $< -o $(BUILD)/arm64/$*.o
@@ -218,7 +219,8 @@ arm64-test: arm64 $(BUILD)/disk-test.img $(BUILD)/swap.img
 	    grep -q "arm64 procs: PASS" $(BUILD)/arm64.log && \
 	    grep -q "arm64 abi: PASS" $(BUILD)/arm64.log && \
 	    grep -q "arm64 compat: persona=supported linux-elf=unsupported a.out32=unsupported guard=OK" $(BUILD)/arm64.log && \
-	    grep -Fq "abi] space=OK user=OK thread=OK fork=OK wait=OK cow=OK filemap=OK exec=OK signal=OK sigset=OK job=OK pgroup=OK alarm=OK cputime=OK fdtab=OK vm=OK cap=OK service=OK bad=OK dyn=OK libc=OK churn=OK blocked=OK" $(BUILD)/arm64.log && \
+	    grep -Fq "abi] space=OK user=OK conform=OK thread=OK fork=OK wait=OK cow=OK filemap=OK exec=OK signal=OK sigset=OK job=OK pgroup=OK alarm=OK cputime=OK fdtab=OK vm=OK cap=OK service=OK bad=OK dyn=OK libc=OK churn=OK blocked=OK" $(BUILD)/arm64.log && \
+	    grep -Fq "[conform] matrix=101 arch=arm64 OK" $(BUILD)/arm64.log && \
 	    grep -Fq "procs] ipc=OK isolation=OK shm=OK arena=OK time=OK preempt=OK fault=OK" $(BUILD)/arm64.log; then \
 	  echo "arm64 boot test: OK"; \
 	else \
@@ -471,7 +473,7 @@ $(BUILD)/libfinte.a: $(USER_LIB_OBJ)
 	$(AR) rcs $@ $^
 
 $(BUILD)/%.elf: src/user/%.c src/user/syscall.h src/user/user.ld \
-                $(BUILD)/libfinte.a
+                src/include/finte/syscall_matrix.h $(BUILD)/libfinte.a
 	@mkdir -p $(BUILD)
 	$(CC) $(USER_CFLAGS) -c $< -o $(BUILD)/$*.o
 	$(LD) -m elf_x86_64 -s --gc-sections -z max-page-size=0x10 \
@@ -756,12 +758,21 @@ $(BUILD)/linux-threads.elf: tools/linux_threads.c
 	  -fno-builtin -fno-pic -fno-pie -fno-stack-protector -nostdlib \
 	  -static -no-pie -Wl,--gc-sections,-e,_start -s -o $@ $<
 
+$(BUILD)/linux-conform.elf: tools/linux_conform.c
+	@mkdir -p $(BUILD)
+	$(CC) -m64 -march=x86-64 -mtune=generic -mno-avx -mno-avx2 \
+	  -std=c11 -Os -fno-asynchronous-unwind-tables -fno-unwind-tables \
+	  -ffunction-sections -fdata-sections -ffreestanding \
+	  -fno-builtin -fno-pic -fno-pie -fno-stack-protector -nostdlib \
+	  -static -no-pie -Wl,--gc-sections,-e,_start -s -o $@ $<
+
 # One lfc1 image carries the dynamic test and the musl interpreter/libc. The
 # kernel uses it through the mounted disk path for PT_INTERP loading. The same
 # volume carries the permission-test files with explicit owner metadata.
 $(BUILD)/linux-root.img: $(LINUX_FIXTURES)/dyn_hello.elf \
                          $(LINUX_FIXTURES)/dyn_shared.elf \
                          $(LINUX_FIXTURES)/dyn_exec.elf \
+                         $(BUILD)/linux-conform.elf \
                          $(LINUX_FIXTURES)/libfoo.so \
                          $(LINUX_FIXTURES)/libbar.so \
                          $(LINUX_FIXTURES)/libc.so \
@@ -790,6 +801,7 @@ $(BUILD)/linux-root.img: $(LINUX_FIXTURES)/dyn_hello.elf \
 	cp $(LINUX_FIXTURES)/dyn_hello.elf $(BUILD)/linux-root-src/dyn_hello
 	cp $(LINUX_FIXTURES)/dyn_shared.elf $(BUILD)/linux-root-src/dyn_shared
 	cp $(LINUX_FIXTURES)/dyn_exec.elf $(BUILD)/linux-root-src/dyn_exec
+	cp $(BUILD)/linux-conform.elf $(BUILD)/linux-root-src/linux-conform.elf
 	cp $(LINUX_FIXTURES)/libc.so \
 	  $(BUILD)/linux-root-src/lib/ld-musl-x86_64.so.1
 	cp $(LINUX_FIXTURES)/libfoo.so $(BUILD)/linux-root-src/lib/libfoo.so

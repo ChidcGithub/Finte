@@ -267,6 +267,14 @@ cannot allocate or free inside it.
 - **Devices.** A `FINTE_NODE_DEVMGR` cap claims a device with an explicit
   subset of `MMIO|IRQ|DMA|QUEUE|RESET|POWER`; only granted windows are
   mapped/allocated and owner exit revokes them. See `device.h`/`services.md`.
+- **Conformance matrix.** Every published syscall number is enumerated once
+  in `src/include/finte/syscall_matrix.h` with x86_64+arm64 support and a
+  deterministic probe class; the per-number table is
+  [docs/syscall-matrix.md](syscall-matrix.md). `src/user/conform.c`
+  (`conform.elf`) executes the full matrix on both architectures inside the
+  process ABI suite, and `tools/check_docs.py`/`ABI contract` keep the
+  header, kernel dispatcher, Linux ring-3 enum handlers and documentation in
+  sync.
 
 ## Structures
 

@@ -141,9 +141,13 @@ successful values are non-negative; failures are negative (`-1` commonly, and
 freestanding libc wrappers normalize failures to `-1`/`NULL`/`EOF` where their
 C signatures require it. The internal kernel `fret_t` carries separate status
 and value fields for trusted control-plane APIs; ring 3 structs and wrappers
-documented here are the stable v1.0 contract. See [abi.md](abi.md) and
+documented here are the stable v1.0 contract. See [abi.md](abi.md),
+[syscall-matrix.md](syscall-matrix.md) and
 [fnka/kernel/syscall-abi.md](fnka/kernel/syscall-abi.md) for the complete
-syscall table and right masks.
+syscall table, per-number x86_64/arm64 conformance matrix and right masks.
+The canonical matrix (`src/include/finte/syscall_matrix.h`, 101 native
+syscalls) is executed by `conform.elf` in the x86_64 and arm64 process ABI
+suites (`[conform] matrix=101 arch=<arch> OK`, `conform=OK`).
 
 The optional low-level helper in `include/syscall.h` (`fuser_syscall` /
 `fuser_syscall6`) performs the raw trap with the exact register order above.

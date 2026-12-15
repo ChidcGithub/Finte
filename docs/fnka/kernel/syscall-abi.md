@@ -350,9 +350,11 @@ signals, threads, file descriptors, synchronization and networking semantics.
 - Ring-3 syscalls keep the single-register negative-error convention for v1.0;
   a separate status/value result structure is not exposed to user space yet
   (the kernel `fret_t` remains internal).
-- No full native syscall conformance suite across every legacy syscall and
-  architecture combination; the ABI contract test, SDK sample, x86 ABI suite,
-  init/driver selftests and arm64 init/ABI boot cover the published baseline.
+- The native per-syscall conformance matrix (`src/include/finte/syscall_matrix.h`, table in
+  [docs/syscall-matrix.md](../../../docs/syscall-matrix.md)) executes all 101 published
+  syscall numbers on x86_64 and arm64 through `src/user/conform.c` inside the
+  process ABI suite; full semantic edge-case fuzzing of every syscall remains
+  separate from this deterministic matrix.
 - The Linux persona is in-kernel and experimental.
 
 ## 10. Open questions
@@ -372,8 +374,14 @@ signals, threads, file descriptors, synchronization and networking semantics.
 ## 11. Test evidence
 
 - Host `src/tests/test_main.c` (`ABI contract`): 32 host tests pass; verifies
-  frozen constants, structure size/feature mask and every published `FINTE_SYS_*`
-  number against the kernel `FPROC_SYS_*` definitions.
+  frozen constants, structure size/feature mask, every published `FINTE_SYS_*`
+  number against the kernel `FPROC_SYS_*` definitions and the 101-entry
+  canonical conformance matrix (unique numbers, both-architecture support and
+  valid probe classes).
+- `make abi-test` / `make arm64-test`: `conform.elf` executes the full
+  101-syscall native matrix on x86_64 and arm64 and prints
+  `[conform] matrix=101 arch=<arch> OK`; the `[abi]` summary requires
+  `conform=OK`.
 - `make sdk-test`: assembles `build/finte-sdk`, compiles
   `sdk/examples/abi_probe.c` for x86_64 and AArch64 using only SDK headers/
   archive/linker script with `-Werror`, boots the x86_64 SDK probe as shell-less

@@ -2,6 +2,44 @@
 
 Short notes only. GitHub releases carry the per-commit changes.
 
+## 2026-12-16 — cross-architecture syscall conformance matrix and Linux gaps
+
+- Added canonical `FINTE_NATIVE_SYSCALL_MATRIX` (`src/include/finte/
+  syscall_matrix.h`) covering all 101 published `FINTE_SYS_*` syscall numbers
+  with x86_64+arm64 architecture masks and deterministic probe classes. Host
+  `ABI contract` now verifies matrix uniqueness, exact `FINTE_SYS_*`/
+  `FPROC_SYS_*` number/name coverage and architecture/probe validity;
+  `tools/check_docs.py` verifies the matrix, kernel dispatcher references,
+  Linux ring-3 enum handlers and `docs/syscall-matrix.md` stay in sync.
+- Added `src/user/conform.c` (`conform.elf`, linked into the native initrd and
+  executed by `finte_proc_abi_test()` on x86_64 and arm64): it runs every
+  matrix syscall with deterministic safe probes, including positive/cleanup
+  checks for `CHAN_CREATE`, endpoint create/close, `FLOW_GROUP_CREATE`,
+  `FLOW_SELF_CAP`/`FLOW_INFO_CAP`, `ABI_INFO`, `SERVICE_AUDIT`, `FS_NS_ROOT`
+  and fork/exec/thread-exit subtests, and prints `[conform] matrix=101
+  arch=x86_64|arm64 OK`. ABI scripts and `make arm64-test`/arm64 platform
+  tests require `conform=OK` and the architecture marker.
+- Closed ring-3 Linux compatibility gaps in `src/compat/linux_x86_64.c`:
+  `dup`, `dup2`, real `fcntl` (`F_DUPFD`/`F_GETFD`/`F_SETFD`/`F_GETFL`/
+  `F_SETFL`), `readv`, `pread64`/`pwrite64` (new core positional-fd helpers
+  in `process.c`), `gettimeofday`, and `readlink` (`EINVAL`, no symlinks).
+  Fixed `openat` `O_RDWR` mapping to install both READ and WRITE file rights
+  so positional reads of a writable file work. Every `FINTE_NR_*` enum entry
+  now has an explicit 64-bit ring-3 handler.
+- Added `tools/linux_conform.c` (`linux-conform.elf`, placed on the mounted
+  lfc1 disk so the 192 KiB Linux initrd stays at 194,816 bytes) covering the
+  eight closed Linux syscall gaps plus adjacent query/stdio checks; wired
+  into `linux-root.img` and `tools/qemu_linux_test.sh` with marker
+  `[linux-conform] gap-syscalls=8 OK`.
+- Added `docs/syscall-matrix.md` with the complete native per-syscall
+  x86_64/arm64 table and the x86_64-only Linux ring-3 syscall table, and
+  updated README, ABI/syscall/testing/FNKA/status/UPDATE documentation.
+- Verified: host 32 tests; `abi-test`/`arm64-test` execute the full 101-syscall
+  matrix on both architectures; `linux-test`, `init-test`, `aout-test`,
+  `sdk-test`, `usersh-test`, qemu/UEFI/driver/arm64/SMMU/GICv3 targets and
+  `docs-check` pass; x86 BIOS kernel 379,648 bytes (<0x60000); initrd-linux
+  194,816 bytes (<192 KiB).
+
 ## 2026-12-16 — Linux clone threads on native multi-Thread Flows
 
 - Migrated x86_64 Linux `clone(CLONE_VM)` off separate per-thread

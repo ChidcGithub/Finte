@@ -110,6 +110,11 @@ typedef struct lx_timespec {
     int64_t nsec;
 } lx_timespec_t;
 
+typedef struct lx_timeval {
+    int64_t sec;
+    int64_t usec;
+} lx_timeval_t;
+
 typedef struct lx_utsname {
     char sysname[65];
     char nodename[65];
@@ -233,7 +238,11 @@ static int64_t lx_openat(fflow_t *f, fproc_t *p, uint64_t dirfd,
         return lx_err(LX_EACCES);
     }
     uint32_t fflags = 0;
-    if ((flags & 3u) != 0) {
+    uint32_t access_linux = (uint32_t)flags & 3u;
+    if (access_linux == 0 || access_linux == 2) {
+        fflags |= FPROC_OPEN_READ;
+    }
+    if (access_linux == 1 || access_linux == 2) {
         fflags |= FPROC_OPEN_WRITE;
     }
     if (flags & LX_O_CREAT) {
@@ -361,6 +370,61 @@ static int64_t lx_read(fflow_t *f, fproc_t *p, uint64_t fd, uint64_t uva,
         return lx_err(LX_EINVAL);
     }
     int n = finte_proc_fd_read(p, fd, uva, len);
+    return n < 0 ? lx_err(LX_EBADF) : n;
+}
+
+static int64_t lx_readv(fflow_t *f, fproc_t *p, const uint64_t args[6])
+{
+    uint64_t fd = args[0];
+    uint64_t iov_uva = args[1];
+    uint64_t count = args[2];
+    if (!p || count > 1024u) {
+        return lx_err(LX_EINVAL);
+    }
+    uint64_t total = 0;
+    for (uint64_t i = 0; i < count; i++) {
+        lx_iovec_t iov;
+        if (lx_copy_in(f, &iov, iov_uva + i * sizeof(iov), sizeof(iov)) != 0) {
+            return total ? (int64_t)total : lx_err(LX_EFAULT);
+        }
+        if (iov.len == 0) {
+            continue;
+        }
+        int n = finte_proc_fd_read(p, fd, iov.base, iov.len);
+        if (n < 0) {
+            return total ? (int64_t)total : lx_err(LX_EBADF);
+        }
+        total += (uint64_t)n;
+        if ((uint64_t)n < iov.len) {
+            break;
+        }
+    }
+    return (int64_t)total;
+}
+
+static int64_t lx_pread(fflow_t *f, fproc_t *p, const uint64_t args[6])
+{
+    (void)f;
+    if (!p) {
+        return lx_err(LX_EINVAL);
+    }
+    if ((int64_t)args[3] < 0) {
+        return lx_err(LX_EINVAL);
+    }
+    int n = finte_proc_fd_pread(p, (int)args[0], args[3], args[1], args[2]);
+    return n < 0 ? lx_err(LX_EBADF) : n;
+}
+
+static int64_t lx_pwrite(fflow_t *f, fproc_t *p, const uint64_t args[6])
+{
+    (void)f;
+    if (!p) {
+        return lx_err(LX_EINVAL);
+    }
+    if ((int64_t)args[3] < 0) {
+        return lx_err(LX_EINVAL);
+    }
+    int n = finte_proc_fd_pwrite(p, (int)args[0], args[3], args[1], args[2]);
     return n < 0 ? lx_err(LX_EBADF) : n;
 }
 
@@ -664,6 +728,24 @@ static int64_t lx_getrandom(fflow_t *f, const uint64_t args[6])
         len -= chunk;
     }
     return (int64_t)args[1];
+}
+
+static int64_t lx_gettimeofday(fflow_t *f, const uint64_t args[6])
+{
+    uint64_t ns = hal_now_ns();
+    lx_timeval_t tv;
+    tv.sec = (int64_t)(ns / 1000000000ull);
+    tv.usec = (int64_t)((ns % 1000000000ull) / 1000ull);
+    if (args[0] && lx_copy_out(f, args[0], &tv, sizeof(tv)) != 0) {
+        return lx_err(LX_EFAULT);
+    }
+    if (args[1]) {
+        uint32_t tz[2] = { 0, 0 };
+        if (lx_copy_out(f, args[1], tz, sizeof(tz)) != 0) {
+            return lx_err(LX_EFAULT);
+        }
+    }
+    return 0;
 }
 
 static int64_t lx_clock_gettime(fflow_t *f, const uint64_t args[6])
@@ -1949,6 +2031,12 @@ uint64_t finte_linux_proc_syscall(fproc_t *p, uint64_t nr,
         return (uint64_t)lx_write(f, p, args[0], args[1], args[2]);
     case FINTE_NR_read:
         return (uint64_t)lx_read(f, p, args[0], args[1], args[2]);
+    case FINTE_NR_pread64:
+        return (uint64_t)lx_pread(f, p, args);
+    case FINTE_NR_pwrite64:
+        return (uint64_t)lx_pwrite(f, p, args);
+    case FINTE_NR_readv:
+        return (uint64_t)lx_readv(f, p, args);
     case FINTE_NR_writev:
         return (uint64_t)lx_writev(f, p, args);
     case FINTE_NR_socket:
@@ -2016,6 +2104,8 @@ uint64_t finte_linux_proc_syscall(fproc_t *p, uint64_t nr,
     }
     case FINTE_NR_getppid:
         return p->parent ? p->parent->pid : 0;
+    case FINTE_NR_gettimeofday:
+        return (uint64_t)lx_gettimeofday(f, args);
     case FINTE_NR_getuid:
         return p->uid;
     case FINTE_NR_geteuid:
@@ -2114,8 +2204,12 @@ uint64_t finte_linux_proc_syscall(fproc_t *p, uint64_t nr,
     case FINTE_NR_sigaltstack:
         return (uint64_t)lx_sigaltstack(f, p, args);
     case FINTE_NR_setitimer:
-    case FINTE_NR_fcntl:
         return 0;
+    case FINTE_NR_fcntl: {
+        int r = finte_proc_fd_fcntl(p, (int)args[0], (int)args[1],
+                                    (long)args[2]);
+        return r < 0 ? (uint64_t)lx_err(LX_EBADF) : (uint64_t)r;
+    }
     case FINTE_NR_sched_yield:
         finte_flow_yield(f);
         return 0;
@@ -2128,10 +2222,16 @@ uint64_t finte_linux_proc_syscall(fproc_t *p, uint64_t nr,
         }
         finte_flow_exit(f, (int)args[0]);
         return 0;
-    case FINTE_NR_dup:
-    case FINTE_NR_dup2:
+    case FINTE_NR_dup: {
+        int fd = finte_proc_fd_dup(p, (int)args[0]);
+        return fd < 0 ? (uint64_t)lx_err(LX_EBADF) : (uint64_t)fd;
+    }
+    case FINTE_NR_dup2: {
+        int fd = finte_proc_fd_dup2(p, (int)args[0], (int)args[1]);
+        return fd < 0 ? (uint64_t)lx_err(LX_EBADF) : (uint64_t)fd;
+    }
     case FINTE_NR_readlink:
-        return (uint64_t)lx_err(LX_ENOSYS);
+        return (uint64_t)lx_err(LX_EINVAL); /* no symlinks */
     default:
         return (uint64_t)lx_err(LX_ENOSYS);
     }

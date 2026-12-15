@@ -40,6 +40,7 @@ required = [
     "docs/decisions/ADR-003-hybrid-driver-model.md",
     "docs/decisions/ADR-004-namespace-filesystem-service.md",
     "docs/decisions/ADR-005-compatibility-runtime.md",
+    "docs/syscall-matrix.md",
     "docs/development/coding-standards.md",
     "docs/development/release-engineering.md",
     "docs/fnka/README.md",
@@ -117,6 +118,54 @@ else:
             fail(f"{doc} does not mention the current host test count ({count})")
     if count < 1:
         fail("host test table appears empty")
+
+# Syscall conformance matrix synchronization: abi.h, kernel headers/dispatch,
+# canonical X-macro table, documented table and Linux ring-3 enum handlers.
+abi_header = read("src/include/finte/abi.h")
+process_header = read("src/include/finte/process.h")
+process_c = read("src/core/process.c")
+matrix_header = read("src/include/finte/syscall_matrix.h")
+matrix_doc = read("docs/syscall-matrix.md")
+abi_sys = re.findall(r"#define\s+FINTE_SYS_([A-Z0-9_]+)\s+(\d+)", abi_header)
+matrix_entries = re.findall(
+    r"X\(\s*([A-Z0-9_]+)\s*,\s*(\d+)\s*,\s*([A-Z0-9_]+)\s*,"
+    r"\s*[\\\s]*([A-Z0-9_]+)\s*\)", matrix_header)
+if len(abi_sys) != len(matrix_entries):
+    fail(f"syscall matrix count {len(matrix_entries)} != abi.h {len(abi_sys)}")
+abi_map = {name: num for name, num in abi_sys}
+matrix_map = {}
+for name, num, arch, probe in matrix_entries:
+    if name in matrix_map:
+        fail(f"duplicate syscall matrix entry: {name}")
+    matrix_map[name] = num
+    if abi_map.get(name) != num:
+        fail(f"syscall matrix number mismatch for {name}: {num} != {abi_map.get(name)}")
+    if arch != "FINTE_CONFORM_ARCH_BOTH":
+        fail(f"syscall matrix {name} must declare x86_64+arm64 support")
+    if not probe.startswith("FINTE_CONFORM_PROBE_"):
+        fail(f"syscall matrix {name} has invalid probe class {probe}")
+    if not re.search(rf"^#define\s+FPROC_SYS_{name}\b", process_header,
+                     re.M):
+        fail(f"process.h missing FPROC_SYS_{name}")
+    if not re.search(rf"\b(?:FPROC_SYS_|FINTE_SYS_){name}\b", process_c):
+        fail(f"process.c dispatcher missing {name}")
+    if f"| {num} | `{name}` | PASS | PASS |" not in matrix_doc:
+        fail(f"docs/syscall-matrix.md missing native row {num} {name}")
+for name in abi_map:
+    if name not in matrix_map:
+        fail(f"syscall {name} missing from conformance matrix")
+linux_header = read("src/include/finte/compat_linux.h")
+linux_entries = re.findall(r"FINTE_NR_([a-z0-9_]+)\s*=\s*(\d+)", linux_header)
+linux_c = read("src/compat/linux_x86_64.c")
+linux_idx = linux_c.find("uint64_t finte_linux_proc_syscall")
+linux_switch = linux_c[linux_idx:] if linux_idx >= 0 else ""
+if not linux_entries or not linux_switch:
+    fail("could not locate Linux ring-3 syscall table/dispatcher")
+for name, num in linux_entries:
+    if not re.search(rf"\bFINTE_NR_{name}\b", linux_switch):
+        fail(f"linux_x86_64.c 64-bit dispatcher missing FINTE_NR_{name}")
+    if f"| {num} | `{name}` |" not in matrix_doc:
+        fail(f"docs/syscall-matrix.md missing Linux row {num} {name}")
 
 # Stale claim / old-address guards.
 stale_patterns = [

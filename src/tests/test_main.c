@@ -1,4 +1,5 @@
 #include "finte/finte.h"
+#include "finte/syscall_matrix.h"
 #include "finte/abi.h"
 #include "finte/compat_runtime.h"
 #include "finte/platform.h"
@@ -3227,6 +3228,32 @@ static void test_abi_contract(void)
     CHECK(FINTE_SYS_CHAN_ENDPOINT_CREATE == 218);
     CHECK(FINTE_SYS_IPC_SEND_TAG == 215 && FINTE_SYS_IPC_RECV_TAG == 216);
     CHECK(FINTE_SYS_CHAN_INFO == 217 && FINTE_SYS_CHAN_CLOSE == 219);
+
+    /* Canonical per-syscall conformance matrix: every published syscall has
+     * exactly one entry, matching ABI/kernel numbers and supporting both
+     * x86_64 and arm64. */
+    {
+        unsigned char seen[FINTE_ABI_MAX_SYSCALL + 1];
+        finte_memset(seen, 0, sizeof(seen));
+        unsigned count = 0;
+#define MATRIX_CHECK(name, num, arch, probe)                               \
+        do {                                                               \
+            CHECK((num) >= 1 && (num) <= FINTE_ABI_MAX_SYSCALL);           \
+            CHECK(!seen[(num)]);                                           \
+            seen[(num)] = 1;                                               \
+            CHECK(FINTE_SYS_##name == (num));                              \
+            CHECK(FPROC_SYS_##name == (num));                              \
+            CHECK(((arch) & (FINTE_CONFORM_ARCH_X86_64 |                  \
+                              FINTE_CONFORM_ARCH_ARM64)) ==                \
+                  (FINTE_CONFORM_ARCH_X86_64 | FINTE_CONFORM_ARCH_ARM64)); \
+            CHECK((probe) >= FINTE_CONFORM_PROBE_NEG &&                    \
+                  (probe) <= FINTE_CONFORM_PROBE_CUSTOM);                  \
+            count++;                                                       \
+        } while (0);
+        FINTE_NATIVE_SYSCALL_MATRIX(MATRIX_CHECK);
+#undef MATRIX_CHECK
+        CHECK(count == 101u);
+    }
 
 #define SYS_MATCH(name) CHECK(FINTE_SYS_##name == FPROC_SYS_##name)
     SYS_MATCH(WRITE);

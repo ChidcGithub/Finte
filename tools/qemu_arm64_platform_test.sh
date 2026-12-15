@@ -48,7 +48,8 @@ for pat in \
     'arm64 abi: PASS' \
     'arm64 compat: persona=supported linux-elf=unsupported a.out32=unsupported guard=OK' \
     'procs] ipc=OK isolation=OK shm=OK arena=OK time=OK preempt=OK fault=OK' \
-    'abi] space=OK user=OK thread=OK fork=OK wait=OK cow=OK filemap=OK exec=OK signal=OK sigset=OK job=OK pgroup=OK alarm=OK cputime=OK fdtab=OK vm=OK cap=OK service=OK bad=OK dyn=OK libc=OK churn=OK blocked=OK'; do
+    'abi] space=OK user=OK conform=OK thread=OK fork=OK wait=OK cow=OK filemap=OK exec=OK signal=OK sigset=OK job=OK pgroup=OK alarm=OK cputime=OK fdtab=OK vm=OK cap=OK service=OK bad=OK dyn=OK libc=OK churn=OK blocked=OK' \
+    '[conform] matrix=101 arch=arm64 OK'; do
     if ! grep -Fq "$pat" "$log"; then
         echo "missing ($mode): $pat"
         ok=0

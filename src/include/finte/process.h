@@ -410,6 +410,10 @@ uint64_t finte_proc_linux_exec(fproc_t *p, uint64_t path_uva,
                                void *frame);
 int finte_proc_fd_read(fproc_t *p, uint64_t fd, uint64_t uva, uint64_t len);
 int finte_proc_fd_write(fproc_t *p, uint64_t fd, uint64_t uva, uint64_t len);
+int finte_proc_fd_pread(fproc_t *p, int fd, uint64_t offset, uint64_t uva,
+                        uint64_t len);
+int finte_proc_fd_pwrite(fproc_t *p, int fd, uint64_t offset, uint64_t uva,
+                         uint64_t len);
 
 /* Socket helpers shared by the native and Linux personalities. They return
  * 0 or a positive byte count on success and a negative FINTE_ERR_* code on

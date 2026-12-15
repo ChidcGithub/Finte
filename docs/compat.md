@@ -104,10 +104,16 @@ the shell runs Linux binaries with `linux <file>`:
 - **TLS**: `arch_prctl(ARCH_SET_FS)` writes `IA32_FS_BASE`; each Flow keeps
   its own FS base and the context switch restores it. `ARCH_SET_GS` is
   rejected because the kernel owns GS for per-CPU state.
-- **Files**: stdin/stdout/stderr come from the process fd table (console).
-  `openat`/`open`, `read`, `close`, `lseek`, `fstat`, `newfstatat`, `stat`,
-  `lstat` and `access` work for initrd files and mounted disk paths. Socket
-  syscalls still return `ENOSYS`.
+- **Files and fd operations**: stdin/stdout/stderr come from the process fd
+  table (console). `openat`/`open` (including `O_RDWR`/`O_CREAT`/`O_TRUNC` on
+  writable mounts), `read`, `write`, `readv`/`writev`, `pread64`/`pwrite64`
+  (positional without moving the shared open-file offset), `close`, `lseek`,
+  `fstat`, `newfstatat`, `stat`, `lstat`, `access`, `dup`, `dup2` and `fcntl`
+  (`F_DUPFD`/`F_GETFD`/`F_SETFD`/`F_GETFL`/`F_SETFL`) work for initrd files
+  and mounted disk paths; `gettimeofday` returns boot-relative timeval and
+  `readlink` returns `EINVAL` because there are no symlinks. Every
+  `FINTE_NR_*` ring-3 enum syscall has an explicit x86_64 handler; see
+  [syscall-matrix.md](syscall-matrix.md) for the per-number matrix.
 - **Memory**: `brk` grows a private 32 MiB window through demand pages;
   anonymous `mmap` uses the per-process ASLR mapping area; file-backed
   `mmap` stores the file offset and demand-loads pages through the fd;
@@ -128,14 +134,18 @@ the shell runs Linux binaries with `linux <file>`:
   fds and returns through the syscall frame at the new entry with a new
   argv/envp stack. Requires a single-threaded process at present.
 - **Threads**: `clone(CLONE_VM|CLONE_SETTLS|CLONE_PARENT_SETTID|
-  CLONE_CHILD_CLEARTID)` creates a Flow sharing the `fproc` and address
-  space. The child starts after the parent's `syscall` with `RAX=0` and the
-  supplied stack/TLS. `FUTEX_WAIT` queues the thread under
-  `(process, user address)` and blocks it in the scheduler; `FUTEX_WAKE`
-  removes up to the requested number of matching waiters and wakes them.
-  The queue is process-local: shared futexes across address spaces are not
-  implemented. `FUTEX_WAIT_BITSET` timeouts are interpreted against the
-  monotonic clock, and the bitset value is currently ignored.
+  CLONE_CHILD_CLEARTID)` creates a sibling native `fthread_t` in the caller's
+  Parallel Flow sharing the `fproc`, address space, descriptor table and
+  signal dispositions (bounded by the 8-Thread Flow limit), with private
+  copied capability table/FS binding and per-Thread register frame, tid,
+  clear-child-tid word, TLS base, blocked mask and altstack. The child starts
+  after the parent's `syscall` with `RAX=0` and the supplied stack/TLS.
+  `FUTEX_WAIT` queues the calling Thread under `(process, user address)` and
+  blocks it in the scheduler; `FUTEX_WAKE` removes up to the requested number
+  of matching waiters and wakes them. Thread release removes stale futex
+  waiters. The queue is process-local: shared futexes across address spaces
+  are not implemented. `FUTEX_WAIT_BITSET` timeouts are interpreted against
+  the monotonic clock, and the bitset value is currently ignored.
 - **Sockets**: AF_INET and AF_INET6 `SOCK_STREAM` support `connect`,
   `bind`/`listen`/`accept`/`accept4`, and `read`/`write` data exchange;
   `SOCK_DGRAM` supports `sendto`/`recvfrom`/`recvmsg`. Connections to the
@@ -145,9 +155,11 @@ the shell runs Linux binaries with `linux <file>`:
   the peer `sockaddr_in6`. The TCP table holds four sockets and has a
   single-segment send path, no SACK/window scaling, no IPv6 router
   discovery/SLAAC and no `select`.
-- **Exit**: a thread decrements the process thread count, clears
-  `clear_child_tid` and releases one address-space reference. The last
-  thread clears the process space.
+- **Exit**: Thread-only `exit` clears that Thread's `clear_child_tid` (waking
+  futex waiters), decrements the process thread count and leaves sibling
+  Threads running in the same Flow. `exit_group` terminates the whole Flow;
+  the Flow finalizer releases process resources, clears the shared address
+  space and notifies the parent only after the last Linux Thread exits.
 
 The build target is:
 
@@ -174,6 +186,12 @@ waiters woken one at a time without changing the futex word. The permission
 fixture drops to uid 1000 and checks a root-owned write, a user-owned write
 and mtime update. The stack fixture is run twice and must print two distinct
 `stack=...` addresses with `pie=1`.
+`linux-sigthread.elf`, `linux-threads.elf` and `linux-conform.elf` cover
+per-Thread signal/altstack isolation, native sibling-Thread `clone(CLONE_VM)`
+lifetimes/TLS/clear-child-tid/exit-group, and the closed Linux syscall gaps
+(`dup`/`dup2`/`fcntl`/`readv`/`pread64`/`pwrite64`/`gettimeofday`/
+`readlink=EINVAL`); the per-number native x86_64/arm64 matrix is in
+[syscall-matrix.md](syscall-matrix.md).
 `make linux-fixtures` regenerates the static/dynamic test programs with a
 baseline `-march=x86-64 -mno-avx` toolchain. Expected evidence:
 `hello from musl ...`, `arg0=exec-child arg1=extra`, `arg0=dyn_hello`,
@@ -310,9 +328,12 @@ The same setup is shared by the host simulator (`finte compat`) and the kernel (
 
 Unsupported numbers return `-ENOSYS`.
 
-The authoritative constants are in `src/include/finte/compat_linux.h`; the
-capability-persona implementation is `src/compat/linux_persona.c`, and the
-ring-3 x86_64 runtime is `src/compat/linux_x86_64.c`.
+The table above describes the legacy capability-persona translator
+(`src/compat/linux_persona.c`). The ring-3 x86_64 runtime
+(`src/compat/linux_x86_64.c`) implements every syscall number in the
+`FINTE_NR_*` enum with explicit handlers and has the per-number
+x86_64/arm64 conformance table in [syscall-matrix.md](syscall-matrix.md).
+The authoritative constants are in `src/include/finte/compat_linux.h`.
 
 ## Return convention
 
