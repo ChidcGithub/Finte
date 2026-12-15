@@ -104,7 +104,7 @@ matrix.
 | SMP startup | Passing | Passing | x86 and arm64 up to 8 CPUs (discovery-bounded); 4-CPU tests |
 | Work stealing | Disabled | N/A | `steal_one()` guarded by `&& 0` |
 | Flow lifecycle | Passing | Passing | Core checks cover states, illegal transitions, suspend/resume, terminate quiescence, Flow Groups; `hwtest` reruns on 4-CPU x86 |
-| Thread execution entity | Passing | Passing | Bounded Flow Thread sets, Serial/Parallel, shared Fuel, join/exit/fault; native `THREAD_CREATE`/`JOIN`/`EXIT` user Threads sharing Flow space/caps with per-Thread exit codes and process-exit/fault sibling cancellation; `thread.elf` on x86_64 and arm64; per-Thread TLS/signal masks remain open |
+| Thread execution entity | Passing | Passing | Bounded Flow Thread sets, Serial/Parallel, shared Fuel, join/exit/fault; native `THREAD_CREATE`/`JOIN`/`EXIT` user Threads sharing Flow space/caps with per-Thread exit codes and process-exit/fault sibling cancellation, plus per-Thread TLS base via `THREAD_SET_TLS`/`GET_TLS`; `thread.elf` on x86_64 and arm64; per-Thread signal masks remain open |
 | Capability validation | Passing | Passing | Core checks; `ABI contract` checks frozen rights/feature/syscall constants; Flow/Flow-group cap masks and `thread.elf` capability denials |
 | Native ABI/SDK | Passing (`sdk-test`, `ABI contract`, `abi-test` thread stage) | Passing (arm64 init `abi=OK`, arm64 `thread.elf`, aarch64 SDK sample link/build) | ABI v1.0 negotiation (positive + rejected major/feature/short buffer, tail zero-fill, features 0x7fff), SDK-only x86_64 QEMU sample run (`[sdk] flow=OK`, `[sdk] PASS`), `thread.elf` Thread/Flow/Flow-group ABI test on x86_64 and arm64, 32 host tests |
 | Linux compatibility runtime | Passing (`linux-test`, `aout-test`, host `test_persona`) | Passing explicit-unsupported policy: arm64 boot marker `compat: ... guard=OK`; capability persona shared selftest | x86_64 static/dynamic musl + `linux_negative.elf` (ENOSYS/EFAULT/escape/ARCH_SET_GS/native-gate closure), a.out 1994/negative bad-entry + RWX confinement, persona/module guards; no arm64 ring-3 Linux ELF/a.out by design |
@@ -133,7 +133,7 @@ matrix.
 - No work-stealing stress test; stealing is disabled.
 - Parallel Flow and shared-Fuel tests exist on host, 4-CPU x86 `hwtest`,
   `thread.elf` and arm64 4-CPU SMP; broad sustained SMP stress/lockdep,
-  per-Thread TLS/signal masks and user-space synchronization primitives remain
+  per-Thread signal masks and user-space synchronization primitives remain
   open.
 - No transitive revocation test.
 - No hardware user-space IRQ event/MSI-X delivery test (device IRQ bind/ack is
@@ -147,8 +147,9 @@ matrix.
   by aarch64 sample compile/link + arm64 init/ABI; `thread.elf` covers native
   Thread/Flow/Flow-group verbs on both architectures, but there is no full
   per-syscall conformance matrix for every legacy syscall on both
-  architectures, and per-Thread TLS/signal masks plus status-value ring-3
-  wrappers remain unimplemented.
+  architectures, and per-Thread signal masks plus status-value ring-3
+  wrappers remain unimplemented (per-Thread TLS base is covered by
+  `thread.elf`).
 - Linux compatibility is comprehensive only for the x86_64 fixture matrix;
   arm64 explicitly asserts ring-3 Linux ELF/a.out unsupported (no `svc`
   Linux persona or 32-bit entry); signed a.out signals, `readdir`, `select`

@@ -3,10 +3,11 @@
 > **Status:** Implemented in the core and native ring-3 ABI — `fthread_t` is
 > the scheduler-dispatched execution entity; Flows own bounded Thread sets with
 > Serial and Parallel modes, joinable Thread IDs, suspend/cancel quiescence and
-> fault escalation. Native syscalls `THREAD_CREATE`/`JOIN`/`EXIT` (231-233)
-> and `<thread.h>` wrappers start user-mode Threads sharing their Flow's
-> address space and capability table; per-Thread TLS/signal masks remain
-> future work.
+> fault escalation. Native syscalls `THREAD_CREATE`/`JOIN`/`EXIT` (231-233),
+> `THREAD_SET_TLS`/`GET_TLS` (239/256) and `<thread.h>` wrappers start
+> user-mode Threads sharing their Flow's address space and capability table
+> with independent per-Thread TLS bases; per-Thread signal masks remain future
+> work.
 >
 > **Normative for:** the CPU execution entity, its relationship to a Flow,
 > scheduling state and lifetime.
@@ -255,16 +256,19 @@ the per-Thread exit code; `THREAD_EXIT(code)` exits only the calling Thread.
 `FLOW_SELF_CAP` installs explicit `READ|CONTROL|SIGNAL|GRANT` rights on the
 caller's own Flow; `FLOW_INFO_CAP` (READ) reports the extended 80-byte Flow
 info; `FLOW_SUSPEND_CAP`/`RESUME_CAP`/`TERMINATE_CAP` require `CONTROL`.
-Native user process Flows run in Parallel mode. Process exit (`60`) and fatal
-Thread faults terminate all sibling Threads; `<thread.h>` wraps the verbs and
-provides `thread_create(fn, arg, stack_top)` via a user trampoline that exits
-with code 0 when `fn` returns.
+`THREAD_SET_TLS(base)`/`THREAD_GET_TLS()` set/read the calling Thread's user
+TLS base (x86_64 FS base / arm64 TPIDR_EL0); the scheduler saves and restores
+it per Thread context, a new Thread starts at base 0, and non-zero bases must
+lie in the user window. Native user process Flows run in Parallel mode.
+Process exit (`60`) and fatal Thread faults terminate all sibling Threads;
+`<thread.h>` wraps the verbs and provides `thread_create(fn, arg, stack_top)`
+via a user trampoline that exits with code 0 when `fn` returns.
 
 Next stages / partial items:
 
-1. Add per-Thread TLS/signal masks and per-Thread capability restrictions if
+1. Add per-Thread signal masks and per-Thread capability restrictions if
    needed by a future ABI (Thread handles remain Flow-scoped IDs; Flow/Group
-   control capabilities are explicit).
+   control capabilities are explicit; per-Thread TLS base is implemented).
 2. Reconcile Linux compatibility threads with the native multi-Thread Flow
    model or keep the documented separate compatibility mapping.
 3. Add user-space synchronization primitives and SMP stress/lockdep tests for
@@ -301,6 +305,7 @@ Next stages / partial items:
   existing process, pthread/Linux compatibility, a.out and shell pipelines
   remain green. `thread.elf` (`[thread] OK`, `abi] ... thread=OK ...`) runs in
   both the x86_64 1-CPU and arm64 4-CPU ABI suites and exercises native
-  Thread create/join/exit codes, process-exit/fault sibling cancellation, Flow
+  Thread create/join/exit codes, per-Thread TLS base isolation across
+  scheduler switches, process-exit/fault sibling cancellation, Flow
   capability-checked control and Flow Groups over a capability-transferred
   child Flow.

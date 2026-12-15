@@ -13,6 +13,24 @@
 #define STACK_BYTES 16384u
 
 static int g_fail;
+static volatile unsigned long long g_tls_main = 0x1111ull;
+static volatile unsigned long long g_tls_worker = 0x2222ull;
+static volatile int g_tls_worker_ok;
+
+static unsigned long long tls_peek0(void)
+{
+    unsigned long long v = 0;
+#if defined(__aarch64__)
+    unsigned long long base = 0;
+    __asm__ volatile("mrs %0, tpidr_el0" : "=r"(base) :: "memory");
+    if (base) {
+        __asm__ volatile("ldr %0, [%1]" : "=r"(v) : "r"(base) : "memory");
+    }
+#else
+    __asm__ volatile("movq %%fs:0, %0" : "=r"(v) :: "memory");
+#endif
+    return v;
+}
 
 static void check(int ok, const char *what)
 {
@@ -64,6 +82,15 @@ static void worker_fault(void *arg)
     for (;;) {
         (void)fuser_syscall(FINTE_SYS_YIELD, 0, 0, 0);
     }
+}
+
+static void worker_tls(void *arg)
+{
+    (void)arg;
+    g_tls_worker_ok =
+        thread_set_tls((unsigned long long)&g_tls_worker) == 0 &&
+        thread_get_tls() == (unsigned long long)&g_tls_worker &&
+        tls_peek0() == g_tls_worker;
 }
 
 static int child_send_self(int channel)
@@ -118,6 +145,29 @@ int main(void)
               "join explicit thread exit code");
         check(value == 7, "exit worker ran");
         free_stack(stack2);
+    }
+
+    /* Per-Thread TLS base: main and a worker use distinct bases and the
+     * scheduler preserves/restores the hardware register across switches. */
+    check(thread_set_tls((unsigned long long)&g_tls_main) == 0,
+          "set main TLS");
+    check(thread_get_tls() == (unsigned long long)&g_tls_main &&
+              tls_peek0() == g_tls_main,
+          "main TLS active");
+    check(thread_set_tls(0x1000ull) < 0, "TLS rejects non-user base");
+    void *stack_tls = alloc_stack();
+    check(stack_tls != NULL, "map TLS stack");
+    if (stack_tls) {
+        int tid = thread_create(worker_tls, NULL, stack_tls);
+        check(tid > 0, "create TLS worker");
+        int code = -1;
+        check(thread_join(tid, &code) == 0 && code == 0,
+              "join TLS worker");
+        check(g_tls_worker_ok == 1, "worker TLS isolated");
+        check(thread_get_tls() == (unsigned long long)&g_tls_main &&
+                  tls_peek0() == g_tls_main,
+              "main TLS restored after thread switch");
+        free_stack(stack_tls);
     }
 
     int self = flow_self_cap(CAP_RIGHT_READ | CAP_RIGHT_CONTROL |

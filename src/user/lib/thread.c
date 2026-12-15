@@ -55,6 +55,18 @@ void thread_exit(int code)
     }
 }
 
+int thread_set_tls(unsigned long long base)
+{
+    long r = fuser_syscall(FINTE_SYS_THREAD_SET_TLS, (long)base, 0, 0);
+    return r < 0 ? -1 : 0;
+}
+
+unsigned long long thread_get_tls(void)
+{
+    long r = fuser_syscall(FINTE_SYS_THREAD_GET_TLS, 0, 0, 0);
+    return r < 0 ? 0ull : (unsigned long long)r;
+}
+
 int flow_self_cap(unsigned rights)
 {
     long r = fuser_syscall(FINTE_SYS_FLOW_SELF_CAP, (long)rights, 0, 0);

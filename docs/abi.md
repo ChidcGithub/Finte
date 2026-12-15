@@ -363,6 +363,8 @@ syscall verbs and `<thread.h>` wrappers:
 | 236 `FLOW_SUSPEND_CAP` | `flow_cap` | 0 or -1 (requires `CONTROL`) |
 | 237 `FLOW_RESUME_CAP` | `flow_cap` | 0 or -1 (requires `CONTROL`) |
 | 238 `FLOW_TERMINATE_CAP` | `flow_cap`, `code` | 0 or -1 (requires `CONTROL`; self unwinds immediately) |
+| 239 `THREAD_SET_TLS` | `base` | 0 or -1; sets calling Thread's user TLS base (0 or user window) |
+| 256 `THREAD_GET_TLS` | — | current Thread's user TLS base or -1 |
 | 223 `FLOW_GROUP_CREATE` | — | cap slot for a new Flow Group (`READ\|CONTROL\|GRANT`) |
 | 224 `FLOW_GROUP_ADD` | `group_cap`, `flow_cap` | 0 or -1 (requires `CONTROL` on both) |
 | 225 `FLOW_GROUP_REMOVE` | `group_cap`, `flow_cap` | 0 or -1 (requires group `CONTROL`) |
@@ -379,22 +381,28 @@ not return (call `THREAD_EXIT`) while the `<thread.h>` wrapper supplies a
 trampoline that calls `fn(arg)` and exits the Thread with code 0. Thread IDs
 are 1-based; new Threads receive the next free ID + 1. Threads share their
 Flow's address space, file table and capability table; creating a Thread grants
-no authority. Native user process Flows are created in Parallel mode so
-Threads can execute concurrently on SMP. Process `exit` (`60`) and fatal user
-faults cancel all sibling Threads before Flow finalization; `THREAD_EXIT`
-exits only the calling Thread. Suspension parks Threads and skips dispatch/Fuel
-burn; termination cancels and reaps all Threads before external quiescence
-returns. Flow Groups organize Flows without granting authority; membership
-requires a target Flow capability carrying `CONTROL`.
+no authority. Each Thread has an independent user TLS base (`THREAD_SET_TLS`
+239 / `THREAD_GET_TLS` 256; x86_64 IA32_FS_BASE / arm64 TPIDR_EL0) restored by
+the scheduler on every Thread switch; a new Thread starts with TLS base 0 and
+`thread_set_tls()` rejects non-user/out-of-range bases. Native user process
+Flows are created in Parallel mode so Threads can execute concurrently on SMP.
+Process `exit` (`60`) and fatal user faults cancel all sibling Threads before
+Flow finalization; `THREAD_EXIT` exits only the calling Thread. Suspension
+parks Threads and skips dispatch/Fuel burn; termination cancels and reaps all
+Threads before external quiescence returns. Flow Groups organize Flows without
+granting authority; membership requires a target Flow capability carrying
+`CONTROL`.
 
 Native ring-3 additions for Thread/Flow/Flow-group control:
-- syscalls `223`-`229` (`FLOW_GROUP_*`) and `231`-`238` (`THREAD_*`,
+- syscalls `223`-`229` (`FLOW_GROUP_*`), `231`-`238` (`THREAD_*`,
   `FLOW_SELF_CAP`, `FLOW_INFO_CAP`, `FLOW_SUSPEND_CAP`, `FLOW_RESUME_CAP`,
-  `FLOW_TERMINATE_CAP`) expose the core Thread and Flow lifecycle with
-  capability checks; userlib wrappers live in `<thread.h>` and the ABI probe
-  checks Flow self-cap/info. The `thread.elf` test in the x86/arm64 process
-  ABI suite covers Thread create/join/exit codes, process exit and fatal fault
-  sibling cancellation, Flow suspend/resume/terminate and Flow Groups over a
+  `FLOW_TERMINATE_CAP`) and `239`/`256` (`THREAD_SET_TLS`/`THREAD_GET_TLS`)
+  expose the core Thread and Flow lifecycle plus per-Thread TLS base with
+  capability/user-range checks; userlib wrappers live in `<thread.h>` and the
+  ABI probe checks Flow self-cap/info. The `thread.elf` test in the x86/arm64
+  process ABI suite covers Thread create/join/exit codes, per-Thread TLS base
+  isolation across switches, process exit and fatal fault sibling
+  cancellation, Flow suspend/resume/terminate and Flow Groups over a
   transferred child Flow capability;
 - syscall `15` (`SERVICE_REG`) accepts an optional `a3` client-rights mask so a
   supervisor can register a channel endpoint exposing only `SEND`/`RECV` to

@@ -6107,6 +6107,28 @@ uint64_t finte_proc_syscall(fproc_t *p, uint64_t nr, uint64_t a0,
         finte_flow_exit(f, (int)a0);
         return (uint64_t)-1;
     }
+    if (nr == FPROC_SYS_THREAD_SET_TLS ||
+        nr == FPROC_SYS_THREAD_GET_TLS) {
+        if (!p || !p->space || !f) {
+            return (uint64_t)-1;
+        }
+        fthread_t *t = finte_thread_current();
+        if (!t || t->flow != f || !t->ctx) {
+            return (uint64_t)-1;
+        }
+        if (nr == FPROC_SYS_THREAD_GET_TLS) {
+            return t->ctx->fs_base;
+        }
+        uint64_t base = a0;
+        if (base != 0 &&
+            (base < FPROC_USER_BASE || base >= FPROC_USER_LIMIT)) {
+            return (uint64_t)-1;
+        }
+        t->initial_fs_base = base;
+        t->ctx->fs_base = base;
+        hal_user_set_fs(base);
+        return 0;
+    }
     if (nr == FPROC_SYS_FLOW_SELF_CAP) {
         const uint64_t allowed = FINTE_R_READ | FINTE_R_CONTROL |
                                  FINTE_R_SIGNAL | FINTE_R_GRANT;

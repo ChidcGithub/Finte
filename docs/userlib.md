@@ -25,7 +25,7 @@ The public headers live in `src/user/lib/include/`:
 | `finte_abi.h` | Native ABI v1.0 constants, frozen `FINTE_SYS_*` numbers, `FINTE_ABI_FEATURE_*`, `finte_abi_info_t`, `finte_abi_query`, `finte_abi_query_ex`, `finte_abi_require` |
 | `service.h` | `service_register`, `service_register_rights`, `service_lookup`, `service_unregister`, `service_audit`, `channel_create`, `channel_create_pair`, `channel_close`, `chan_info`, tagged/untagged `ipc_*`/`cap_*`, `cap_drop`, `cap_mask_type`, FS/device/Flow/Flow-group cap types and rights constants |
 | `device.h` | device manager/resource wrappers (`device_count`, `device_info`, `device_claim`, `device_mmio_map`, `device_dma_alloc`, `device_queue_alloc`, `device_irq_bind`, `device_irq_ack`, `device_fault_info`, `device_release`, `device_reset`) |
-| `thread.h` | native Thread/Flow/Flow-group wrappers (`thread_create`, `thread_join`, `thread_exit`, `flow_self_cap`, `flow_info_cap`, `flow_suspend_cap`, `flow_resume_cap`, `flow_terminate_cap`, `flow_group_create/add/remove/count/suspend/resume/terminate`) |
+| `thread.h` | native Thread/Flow/Flow-group wrappers (`thread_create`, `thread_join`, `thread_exit`, `thread_set_tls`, `thread_get_tls`, `flow_self_cap`, `flow_info_cap`, `flow_suspend_cap`, `flow_resume_cap`, `flow_terminate_cap`, `flow_group_create/add/remove/count/suspend/resume/terminate`) |
 
 `src/user/lib/crt0.c` provides `_start`, reads the native argv stack,
 calls `int main(int argc, char **argv)`, flushes output, and exits with
@@ -75,7 +75,7 @@ without pulling any library members.
   `lseek` 6, `mmap` 7, `munmap` 8, `fork` 9, `kill` 11, `exec_args` 20,
   `pipe` 21, `sync` 22, `dup` 32, `dup2` 33, `cap_drop` 34,
   `cap_mask_type` 35, `getpid` 39, `waitpid` 40, `_exit` 60 and the
-  Flow/Thread/Flow-group verbs `223-229`/`231-238` in `thread.h`.
+  Flow/Thread/Flow-group/TLS verbs `223-229`/`231-239`/`256` in `thread.h`.
 - Path helpers (`open`, file-backed stat, and program loading through
   `exec_args`) require a resource-bound namespace capability with
   `FINTE_R_READ` / `FINTE_R_WRITE` in the process Flow. A namespace capability
@@ -146,7 +146,10 @@ without pulling any library members.
   Thread sharing the Flow address space/capabilities; the Thread exits with
   code 0 when `fn` returns (`thread_exit(code)` for explicit codes).
   `thread_join(tid, &code)` returns the per-Thread exit code; join-self,
-  invalid IDs and null/bad entries return `-1`. `flow_self_cap(rights)`
+  invalid IDs and null/bad entries return `-1`. `thread_set_tls(base)` and
+  `thread_get_tls()` set/read the calling Thread's user TLS base (x86_64
+  IA32_FS_BASE / arm64 TPIDR_EL0; zero disables, non-zero must be in the user
+  window; scheduler restores it across Thread switches). `flow_self_cap(rights)`
   installs a capability for the caller's own Flow; `flow_info_cap` reports
   `finte_flow_info_t`; suspend/resume/terminate require `CONTROL`; Flow Group
   calls require group `CONTROL` (add also requires target-Flow `CONTROL`).
@@ -162,12 +165,14 @@ not assume the following POSIX/libc behavior:
   dynamic loader, environment-variable API (`getenv`/`setenv`), `qsort`,
   `bsearch`, `time`/date formatting, `printf` floating point, or `scanf`
   family.
-- No POSIX `pthread` API, TLS, process groups, `sigaction`, or `fork`+`execve`
+- No POSIX `pthread` API, process groups, `sigaction`, or `fork`+`execve`
   POSIX wrappers in the library. Native Threads use `thread.h`
-  (`thread_create`/`join`/`exit`) with caller-provided stacks and Flow-shared
-  capability/address-space context; per-Thread TLS and signal masks are not
-  implemented. `fork()` + `exec_args()` is the native process launch
-  mechanism; `kill()` is a raw signal send.
+  (`thread_create`/`join`/`exit` plus `thread_set_tls`/`thread_get_tls`) with
+  caller-provided stacks and Flow-shared capability/address-space context;
+  per-Thread TLS base is supported, but per-Thread signal masks and POSIX
+  thread-local storage conventions are not implemented. `fork()` +
+  `exec_args()` is the native process launch mechanism; `kill()` is a raw
+  signal send.
 - `FILE` supports only `r`/`rb`/`w`/`wb`; no append or update modes, no
   `fseek`/`ftell`/`rewind`/`ungetc`, and at most eight open `FILE *` objects
   with 256-byte buffers. `stdin` has line-oriented console input; there is no

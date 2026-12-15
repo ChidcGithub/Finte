@@ -112,6 +112,7 @@
 #define FINTE_SYS_FLOW_SUSPEND_CAP      236
 #define FINTE_SYS_FLOW_RESUME_CAP       237
 #define FINTE_SYS_FLOW_TERMINATE_CAP    238
+#define FINTE_SYS_THREAD_SET_TLS        239
 #define FINTE_SYS_SOCKET                240
 #define FINTE_SYS_CONNECT               241
 #define FINTE_SYS_SEND                  242
@@ -125,6 +126,7 @@
 #define FINTE_SYS_FD_FROM_CAP           253
 #define FINTE_SYS_FS_RENAME             254
 #define FINTE_SYS_FS_UNLINK             255
+#define FINTE_SYS_THREAD_GET_TLS        256
 #define FINTE_SYS_DEV_COUNT             260
 #define FINTE_SYS_DEV_INFO              261
 #define FINTE_SYS_DEV_CLAIM             262

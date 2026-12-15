@@ -34,7 +34,8 @@ future parallel execution difficult to define consistently.
    suspend/resume and termination quiescence, fault escalation, and Flow
    Groups. Native Thread/Flow/Flow-group ring-3 verbs and `<thread.h>` wrappers
    are exposed behind capability checks and documented contracts; per-Thread
-   TLS/signal masks and dedicated Thread capabilities remain future work.
+   signal masks and dedicated Thread capabilities remain future work
+   (per-Thread TLS base is exposed via `THREAD_SET_TLS`/`GET_TLS`).
 
 ## Consequences
 

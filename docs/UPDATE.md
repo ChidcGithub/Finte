@@ -2,6 +2,22 @@
 
 Short notes only. GitHub releases carry the per-commit changes.
 
+## 2026-12-16 — per-Thread TLS base ABI
+- Added native syscalls 239 `THREAD_SET_TLS(base)` and 256 `THREAD_GET_TLS()`
+  for the calling Thread's user TLS base (x86_64 IA32_FS_BASE / arm64
+  TPIDR_EL0). Non-zero bases must lie in the native user window; setting a
+  base updates both the Thread's saved context and the current CPU register
+  so context switches restore per-Thread TLS independently. New Threads start
+  with TLS base 0.
+- Added `thread.h`/`thread.c` wrappers `thread_set_tls`/`thread_get_tls` and
+  extended `thread.elf` (`[thread] OK`) on x86_64 and arm64 to verify main
+  and worker Threads use distinct TLS bases via actual FS/TPIDR accesses,
+  restore main's base after thread switch, and reject non-user bases.
+- Updated host `ABI contract` syscall checks, ABI/syscall/userlib/SDK/thread/
+  testing/status/README/UPDATE docs; x86 BIOS kernel remains 386,368 bytes
+  (< 0x60000). Per-Thread signal masks and per-Thread capability restrictions
+  remain documented future work.
+
 ## 2026-12-16 — arm64 SMMU interrupt/error hardening and dual-instance test
 - Extended SMMUv3 platform discovery with all four wired interrupt lines
   (`event_irq`, `pri_irq`, `sync_irq`, `gerr_irq`) from DTB `interrupts` and

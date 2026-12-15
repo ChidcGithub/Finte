@@ -105,6 +105,7 @@ The native syscall numbers are defined in `src/include/finte/process.h` and
 | 231/232/233 | `THREAD_CREATE`/`THREAD_JOIN`/`THREAD_EXIT` native multi-Thread Flow execution and per-Thread exit codes |
 | 234/235 | `FLOW_SELF_CAP` install a capability for the caller's own Flow; `FLOW_INFO_CAP` copy 80-byte `finte_flow_info_t` |
 | 236/237/238 | `FLOW_SUSPEND_CAP`/`FLOW_RESUME_CAP`/`FLOW_TERMINATE_CAP` Flow lifecycle control |
+| 239/256 | `THREAD_SET_TLS`/`THREAD_GET_TLS` per-Thread user TLS base (x86_64 FS base / arm64 TPIDR_EL0) |
 | 250 | `FS_NS_ROOT` read namespace view root (service holds namespace cap) |
 | 251 | `FS_OPEN` open normalized backend path into object-bound file capability |
 | 252 | `FS_STAT` stat normalized backend path inside namespace view |
@@ -295,12 +296,13 @@ signals, threads, file descriptors, synchronization and networking semantics.
 
 - The native libc covers strings, formatted output, malloc and basic file/
   process/IPC wrappers, but is not POSIX-complete; the Thread wrapper starts
-  one user entry per native Thread, while per-Thread TLS/signal masks and
+  one user entry per native Thread, with per-Thread TLS base via
+  `THREAD_SET_TLS`/`THREAD_GET_TLS`, while per-Thread signal masks and
   pthread-level synchronization remain outside the bounded libc.
 - Native Thread and Flow-Group lifecycle operations are exposed as ring-3
-  verbs (`223-229`, `231-238`) and `<thread.h>` wrappers; Flow handles are
-  explicit capabilities and per-Thread capability restrictions/fault events
-  remain future work.
+  verbs (`223-229`, `231-238`, TLS `239`/`256`) and `<thread.h>` wrappers;
+  Flow handles are explicit capabilities and per-Thread capability
+  restrictions/fault events remain future work.
 - Ring-3 syscalls keep the single-register negative-error convention for v1.0;
   a separate status/value result structure is not exposed to user space yet
   (the kernel `fret_t` remains internal).
@@ -312,8 +314,9 @@ signals, threads, file descriptors, synchronization and networking semantics.
 ## 10. Open questions
 
 - Whether Thread handles should gain dedicated per-Thread capabilities or
-  stay Flow-scoped IDs, and whether per-Thread TLS/signal masks become part of
-  a future ABI minor/major extension.
+  stay Flow-scoped IDs, and whether per-Thread signal masks become part of a
+  future ABI minor/major extension; per-Thread TLS base is exposed via
+  `THREAD_SET_TLS`/`THREAD_GET_TLS`.
 - Whether a future major adds an explicit status/value syscall/return pair.
 - Native libc breadth, thread safety and runtime startup evolution.
 - Compatibility strategy for additional filesystems/handles beyond the current
@@ -337,9 +340,10 @@ signals, threads, file descriptors, synchronization and networking semantics.
   `flow_self_cap`/`flow_info_cap`.
 - `make abi-test` / `make arm64-test`: the shared process ABI suite runs
   `thread.elf` (`[thread] OK`) checking native Thread create/join/exit codes,
-  process exit and fatal-fault sibling cancellation, Flow self-cap/info and
-  capability-checked Flow/Group suspend/resume/terminate over a transferred
-  child Flow capability (`abi] ... thread=OK ...`).
+  per-Thread TLS base isolation across scheduler switches, process exit and
+  fatal-fault sibling cancellation, Flow self-cap/info and capability-checked
+  Flow/Group suspend/resume/terminate over a transferred child Flow capability
+  (`abi] ... thread=OK ...`).
 - `make init-test` / `make driver-test`: `[init] abi=OK` plus tagged RPC,
   endpoints and services; `make arm64-test`: arm64 `[init] abi=OK` and
   `arm64 self-check: PASS (9 sections, 435 checks)`.

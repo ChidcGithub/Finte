@@ -180,15 +180,18 @@ validate obvious null pointers and cast sizes on the caller side.
    capability and an explicit subset of `MMIO|IRQ|DMA|QUEUE|RESET`; only
    granted windows are mapped/allocated and owner exit revokes them.
 6. **Threads and Flows.** `<thread.h>` exposes `thread_create(fn, arg,
-   stack_top)`, `thread_join(tid, &code)`, `thread_exit(code)` and
-   capability-checked Flow control (`flow_self_cap`, `flow_info_cap`,
+   stack_top)`, `thread_join(tid, &code)`, `thread_exit(code)`,
+   `thread_set_tls(base)`/`thread_get_tls()` and capability-checked Flow
+   control (`flow_self_cap`, `flow_info_cap`,
    `flow_suspend_cap`/`resume_cap`/`terminate_cap`, `flow_group_*`). Threads
-   share the Flow address space, file table and capability table; native
-   process Flows run in Parallel mode. The caller owns the Thread stack; the
-   wrapper stores a 16-byte trampoline record at `stack_top` (which must be
-   16-byte aligned). Process exit (`_exit`) and fatal Thread faults terminate
-   sibling Threads. Per-Thread TLS/signal masks and POSIX `pthread`-style
-   synchronization remain outside the native libc.
+   share the Flow address space, file table and capability table but have
+   independent per-Thread TLS bases (x86_64 FS base / arm64 TPIDR_EL0)
+   restored by the scheduler on Thread switches; native process Flows run in
+   Parallel mode. The caller owns the Thread stack; the wrapper stores a
+   16-byte trampoline record at `stack_top` (which must be 16-byte aligned).
+   Process exit (`_exit`) and fatal Thread faults terminate sibling Threads.
+   Per-Thread signal masks and POSIX `pthread`-style synchronization remain
+   outside the native libc.
 7. **Resource limits.** The native libc is freestanding and bounded (not
    thread-safe): fixed capability table (32 slots per Flow), 256 descriptors
    per process, 64-page mmap cap, 8 `FILE` streams, no floating-point `printf`.

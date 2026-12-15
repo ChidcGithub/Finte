@@ -17,6 +17,11 @@ typedef void (*finte_thread_fn)(void *arg);
 int thread_create(finte_thread_fn fn, void *arg, void *stack_top);
 int thread_join(int tid, int *exit_code);
 void thread_exit(int code) __attribute__((noreturn));
+/* Per-Thread user TLS base (x86_64 IA32_FS_BASE / arm64 TPIDR_EL0). The
+ * hardware base is restored by the scheduler on every Thread switch; a new
+ * Thread starts with TLS base 0. */
+int thread_set_tls(unsigned long long base);
+unsigned long long thread_get_tls(void);
 
 /* Flow capabilities and capability-checked lifecycle operations. */
 int flow_self_cap(unsigned rights);
