@@ -140,7 +140,10 @@ never treated as user pointers.
 ## 6. Ownership and lifetime
 
 - Kernel objects are reference counted through node handles.
-- A Flow owns its capability table; dropping the Flow drops its caps.
+- Each Thread owns a private 32-slot capability table copied from its creator
+  at Thread creation/fork; releasing a Thread or dropping a Flow clears every
+  affected Thread table (`finte_cap_clear_thread()`/`finte_cap_drop_all()`) and
+  releases the capability node references.
 - A Flow owns a reference to its `faddr_space_t`. `finte_flow_exit()` queues
   the space for release after switching to the scheduler root; page tables are
   freed even if `proc_destroy()` is not called. `proc_destroy()` frees the

@@ -6,19 +6,22 @@
 
 /* Native Thread and Flow control.
  *
- * Threads share their owning Flow's address space and capability table; a
+ * Threads share their owning Flow's address space and file table but each
+ * Thread owns a private 32-slot capability table copied from its creator at
+ * creation; drops/installs/changes in one Thread do not affect siblings. A
  * Thread starts with user_arg in the first argument register and never has
- * broader authority than its Flow. thread_create places a small trampoline
- * record just below stack_top (which must be 16-byte aligned and have room
- * below it), calls fn(arg) on the new Thread and exits that Thread with code
- * 0 when fn returns. Use thread_exit() for an explicit per-Thread code. */
+ * broader authority than its creator's effective capabilities.
+ * thread_create places a small trampoline record just below stack_top (which
+ * must be 16-byte aligned and have room below it), calls fn(arg) on the new
+ * Thread and exits that Thread with code 0 when fn returns. Use thread_exit()
+ * for an explicit per-Thread code. */
 typedef void (*finte_thread_fn)(void *arg);
 
 int thread_create(finte_thread_fn fn, void *arg, void *stack_top);
-/* Create a Thread whose capability view is restricted to Flow slots in
- * cap_slots and whose effective rights are limited to cap_rights
- * (FINTE_R_* mask). Restrictions are intersected with the creator's own
- * restrictions, inherited by child Threads, and cannot be widened. */
+/* Create a Thread whose private capability table copy is restricted to
+ * local slots in cap_slots and whose effective rights are limited to
+ * cap_rights (FINTE_R_* mask). Restrictions are intersected with the creator's
+ * own restrictions, inherited by child Threads, and cannot be widened. */
 int thread_create_restricted(finte_thread_fn fn, void *arg, void *stack_top,
                              unsigned cap_slots, unsigned cap_rights);
 int thread_join(int tid, int *exit_code);

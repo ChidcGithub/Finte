@@ -12,13 +12,17 @@ int finte_path_ns_lookup_flow(fflow_t *f, uint32_t need, const char **root_out)
     if (!f) {
         return 0;
     }
+    fthread_t *t = finte_cap_target_thread(f);
+    if (!t) {
+        return 0;
+    }
     for (uint32_t i = 0; i < FINTE_MAX_CAPS; i++) {
-        if (!finte_cap_thread_slot_ok(f, (uint16_t)i)) {
+        if ((t->cap_slots & (1u << i)) == 0) {
             continue;
         }
-        fcap_t *c = &f->caps[i];
+        fcap_t *c = &t->caps[i];
         if (!finte_handle_valid(c->handle) ||
-            (finte_cap_thread_rights(f, c->rights) & need) != need) {
+            ((c->rights & t->cap_rights) & need) != need) {
             continue;
         }
         fnode_t *n = finte_node_get(c->handle);
@@ -375,7 +379,8 @@ static uint32_t fs_bridge_next_tag(void)
 
 int finte_path_fs_bound(const fflow_t *f)
 {
-    return f && f->fs_bound;
+    const fthread_t *t = finte_cap_target_thread_const(f);
+    return t && t->fs_bound;
 }
 
 static int fs_bridge_send(fflow_t *f, uint8_t op, uint8_t flags, uint32_t uid,
@@ -385,6 +390,11 @@ static int fs_bridge_send(fflow_t *f, uint8_t op, uint8_t flags, uint32_t uid,
     if (plen == 0 || plen >= FDISK_PATH_MAX) {
         return -1;
     }
+    fthread_t *t = finte_cap_target_thread(f);
+    if (!t || t->fs_req_cap < 0 || t->fs_req_cap >= FINTE_MAX_CAPS) {
+        return -1;
+    }
+    uint16_t req_cap = (uint16_t)t->fs_req_cap;
     fmsg_t msg;
     finte_memset(&msg, 0, sizeof(msg));
     msg.tag = tag;
@@ -403,7 +413,7 @@ static int fs_bridge_send(fflow_t *f, uint8_t op, uint8_t flags, uint32_t uid,
     msg.data[11] = (uint8_t)(gid >> 24);
     size_t sent = plen < 20u ? plen : 20u;
     finte_memcpy(msg.data + 12, path, sent);
-    fret_t r = finte_chan_send(f, (uint16_t)f->fs_req_cap, &msg, 0);
+    fret_t r = finte_chan_send(f, req_cap, &msg, 0);
     if (finte_failed(r)) {
         return -1;
     }
@@ -416,7 +426,7 @@ static int fs_bridge_send(fflow_t *f, uint8_t op, uint8_t flags, uint32_t uid,
         msg.tag = tag;
         msg.len = (uint16_t)chunk;
         finte_memcpy(msg.data, path + sent, chunk);
-        r = finte_chan_send(f, (uint16_t)f->fs_req_cap, &msg, 0);
+        r = finte_chan_send(f, req_cap, &msg, 0);
         if (finte_failed(r)) {
             return -1;
         }
@@ -430,17 +440,20 @@ static int fs_bridge_send(fflow_t *f, uint8_t op, uint8_t flags, uint32_t uid,
 static int fs_bridge_rpc(fflow_t *f, uint8_t op, uint8_t flags, uint32_t uid,
                          uint32_t gid, const char *path, fmsg_t *out)
 {
-    if (!f || !f->fs_bound || !out || !path || !*path) {
+    if (!f || !out || !path || !*path) {
         return -1;
     }
-    if (f->fs_req_cap < 0 || f->fs_req_cap >= FINTE_MAX_CAPS ||
-        f->fs_rep_cap < 0 || f->fs_rep_cap >= FINTE_MAX_CAPS) {
+    fthread_t *t = finte_cap_target_thread(f);
+    if (!t || !t->fs_bound || t->fs_req_cap < 0 ||
+        t->fs_req_cap >= FINTE_MAX_CAPS || t->fs_rep_cap < 0 ||
+        t->fs_rep_cap >= FINTE_MAX_CAPS) {
         return -1;
     }
-    if (finte_cap_check(f, (uint16_t)f->fs_req_cap, FINTE_R_SEND, NULL) < 0 ||
-        finte_cap_check(f, (uint16_t)f->fs_rep_cap, FINTE_R_RECV, NULL) < 0) {
+    if (finte_cap_check(f, (uint16_t)t->fs_req_cap, FINTE_R_SEND, NULL) < 0 ||
+        finte_cap_check(f, (uint16_t)t->fs_rep_cap, FINTE_R_RECV, NULL) < 0) {
         return -1;
     }
+    uint16_t req_cap = (uint16_t)t->fs_req_cap;
     uint32_t tag = fs_bridge_next_tag();
     fhandle_t recv_ep = FINTE_HANDLE_NONE;
     fhandle_t send_ep = FINTE_HANDLE_NONE;
@@ -466,7 +479,7 @@ static int fs_bridge_rpc(fflow_t *f, uint8_t op, uint8_t flags, uint32_t uid,
     grant.tag = tag;
     grant.cap_count = 1;
     grant.caps[0] = (uint16_t)send_slot;
-    fret_t gr = finte_chan_send(f, (uint16_t)f->fs_req_cap, &grant, 0);
+    fret_t gr = finte_chan_send(f, req_cap, &grant, 0);
     (void)finte_cap_drop_index(f, (uint16_t)send_slot);
     if (finte_failed(gr) || fs_bridge_send(f, op, flags, uid, gid, path, tag) != 0) {
         (void)finte_cap_drop_index(f, (uint16_t)recv_slot);

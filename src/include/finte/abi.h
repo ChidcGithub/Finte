@@ -47,7 +47,7 @@
      FINTE_ABI_FEATURE_FS_BRIDGE | FINTE_ABI_FEATURE_IPC_CAP_MSG)
 
 /* THREAD_CREATE (231) a3 flag: when set, a4/a5 are per-Thread capability
- * restriction masks (allowed Flow capability slots and allowed rights). */
+ * restriction masks (allowed Thread capability slots and allowed rights). */
 #define FINTE_THREAD_CREATE_RESTRICT 0x1u
 #define FINTE_THREAD_CAP_ALL_SLOTS   0xFFFFFFFFu
 #define FINTE_THREAD_CAP_ALL_RIGHTS  0x3FFFu

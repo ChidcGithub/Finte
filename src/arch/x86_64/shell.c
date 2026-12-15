@@ -2433,9 +2433,20 @@ void finte_shell_run(const fboot_info_t *bi)
 
     char line[LINE_MAX];
     static fflow_t shell_flow;
+    static fthread_t shell_thread;
     finte_memset(&shell_flow, 0, sizeof(shell_flow));
+    finte_memset(&shell_thread, 0, sizeof(shell_thread));
+    shell_thread.in_use = 1;
+    shell_thread.state = FINTE_THREAD_RUNNING;
+    shell_thread.flow = &shell_flow;
+    shell_thread.cap_slots = FINTE_CAP_SLOTS_ALL;
+    shell_thread.cap_rights = FINTE_R_ALL;
+    shell_thread.fs_req_cap = -1;
+    shell_thread.fs_rep_cap = -1;
     shell_flow.in_use = 1;
     shell_flow.state = FINTE_FLOW_RUNNING;
+    shell_flow.thread = &shell_thread;
+    shell_flow.thread_count = 1;
     finte_strlcpy(shell_flow.name, "shell", sizeof(shell_flow.name));
     g_sh_flow = &shell_flow;
     finte_account_reset();

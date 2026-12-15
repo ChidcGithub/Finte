@@ -69,7 +69,7 @@
 | Threat | Current mitigation | Gap |
 | --- | --- | --- |
 | One Flow spins forever | Timer preemption; Fuel throttle | Band 0 can starve band 1 |
-| Flow creates unbounded objects | Fixed pools and per-Flow cap limit | Pool exhaustion still affects the system |
+| Flow creates unbounded objects | Fixed pools, Flow Thread limit and per-Thread 32-slot cap tables | Pool exhaustion still affects the system |
 | Blocked Flow deadlock | Watchdog strike and deadlock status | No recovery policy |
 | Wake/switch race runs a context twice | `blocking` / `wake_pending` handshake | Needs stress coverage, especially if stealing is re-enabled |
 | Throttle refill starvation | Refill when the scheduler is idle | Busy systems can delay refill |

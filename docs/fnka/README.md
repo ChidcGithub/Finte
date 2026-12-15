@@ -80,7 +80,7 @@ and [release engineering](../development/release-engineering.md).
 | Node table and handles | Implemented | Keep generation-checked handles | `src/core/object.c`, host tests |
 | Capability authority | Partial | Default deny, derivation, transfer, revocation | `src/core/cap.c` (per-object masks, `FINTE_R_GRANT` transfer checks, node-wide epoch revocation), host tests, x86/arm64 ABI tests; transitive revocation domains and move semantics remain open |
 | Flow lifecycle | Implemented (core + ring 3) | Multi-Thread, suspend/resume, termination | `src/core/flow.c`, host `flow lifecycle`/`flow suspend/cancel`, 9-section kernel self-check; capability-checked native verbs `FLOW_SELF_CAP`/`FLOW_INFO_CAP`/`FLOW_SUSPEND_CAP`/`FLOW_RESUME_CAP`/`FLOW_TERMINATE_CAP` (234-238) and `<thread.h>` wrappers; `thread.elf` in x86/arm64 ABI suites |
-| Thread execution entity | Implemented (core + ring 3) | Handles, multiple Threads, parallel execution | `fthread_t` with bounded Flow Thread sets, joinable IDs, entry/arg, per-Thread context; native `THREAD_CREATE`/`THREAD_JOIN`/`THREAD_EXIT` (231-233) start EL0/ring-3 Threads with explicit user stack/arg, per-Thread exit codes, process-exit/fault sibling cancellation, and Process Flow Parallel mode; `THREAD_SET_TLS`/`THREAD_GET_TLS` (239/256) provide per-Thread user TLS base restored across switches, and per-Thread blocked signal masks/saved handler frames are maintained per Thread (native `SIGPROCMASK`/`SIGRETURN`; Linux-compat altstacks are per Thread; actions/pending sets stay Flow/process-wide); `THREAD_CREATE` flag bit 0 / `thread_create_restricted` add immutable per-Thread capability slot masks and rights ceilings inherited/intersected across Threads and enforced centrally |
+| Thread execution entity | Implemented (core + ring 3) | Handles, multiple Threads, parallel execution | `fthread_t` with bounded Flow Thread sets, joinable IDs, entry/arg, per-Thread context, and private 32-slot capability tables copied from the creator at creation/fork with Thread-local FS bindings; native `THREAD_CREATE`/`THREAD_JOIN`/`THREAD_EXIT` (231-233) start EL0/ring-3 Threads with explicit user stack/arg, per-Thread exit codes, process-exit/fault sibling cancellation, and Process Flow Parallel mode; `THREAD_SET_TLS`/`THREAD_GET_TLS` (239/256) provide per-Thread user TLS base restored across switches, and per-Thread blocked signal masks/saved handler frames are maintained per Thread (native `SIGPROCMASK`/`SIGRETURN`; Linux-compat altstacks are per Thread; actions/pending sets stay Flow/process-wide); `THREAD_CREATE` flag bit 0 / `thread_create_restricted` add immutable per-Thread capability slot masks and rights ceilings inherited/intersected across Threads and enforced centrally; drops/installs are Thread-local |
 | Flow concurrency | Implemented (core) | Serial and Parallel modes | immutable `fflow_mode_t`, Serial FIFO and Parallel multi-CPU dispatch, shared Fuel; native user processes run Parallel Flows; arm64 4-CPU `arm64 smp flow` PASS |
 | Flow Groups | Implemented (core + ring 3) | Organization layer without authority | `FINTE_NODE_FLOW_GROUP`, membership refs, suspend/resume, two-phase terminate, `READ|CONTROL|GRANT` cap mask; native `FLOW_GROUP_*` (223-229) over Flow capabilities; group Fuel accounting/limits/nesting remain future work |
 | Fuel accounting | Implemented (core) | Flow-level CPU budget shared by Threads | `src/core/sched.c` atomic shared charging/epoch refill; host `flow threads/fuel`, arm64 SMP fuel check |
@@ -108,8 +108,8 @@ The six P0 concept contracts now contain a **Resolved P0 decisions
   Serial/Parallel modes, shared Fuel, suspend/resume, termination quiescence
   and Flow Groups.
 - [Thread](concepts/thread.md) — bounded Flow Thread sets, scheduler dispatch,
-  join/exit/fault escalation, cancellation, and per-Thread capability
-  restriction masks without private Thread capability tables.
+  join/exit/fault escalation, cancellation, private per-Thread capability
+  tables copied from their creators, and per-Thread restriction masks.
 - [Capability](concepts/capability.md) — frozen v0.1 rights plus additive
   device resource rights (`MMIO`/`IRQ`/`DMA`/`QUEUE`/`RESET`/`POWER`) and
   endpoint capability rights (`SEND`/`RECV`/`CONTROL`/`GRANT`), per-object
@@ -136,16 +136,18 @@ system:
 - **Work stealing is currently disabled.** `steal_one()` exists in
   `src/core/sched.c`, but the scheduler guards the call with `if (!t && 0)`.
   Current `smp` output therefore reports `steals=0`. Migration works.
-- **Multi-Thread Flow support is implemented in the core, native ABI partial.**
-  `fflow_t` owns caps, shared Fuel, persona, immutable concurrency mode and a
+- **Multi-Thread Flow support is implemented in the core and native ABI.**
+  `fflow_t` owns shared Fuel, persona, immutable concurrency mode and a
   bounded Thread set; `fthread_t` owns context, stack, CPU affinity, ID,
-  scheduler links and blocking state. Explicit Flow states, suspend/resume,
-  termination quiescence, joinable Threads, fault escalation and Flow Groups
-  pass host and x86/arm64 kernel tests. Native user Thread/group verbs and
-  per-Thread TLS/signal state, capability restriction masks, composite mount
-  namespace views and FS-service legacy-caller bridge are implemented while
-  private per-Thread capability tables remain future work; Linux `clone(CLONE_VM)`
-  keeps its documented separate compatibility-Flow mapping.
+  scheduler links, blocking state, a private 32-slot capability table copied
+  from its creator (with restriction masks and a Thread-local FS binding).
+  Explicit Flow states, suspend/resume, termination quiescence, joinable
+  Threads, fault escalation and Flow Groups pass host and x86/arm64 kernel
+  tests. Native user Thread/group verbs, per-Thread TLS/signal state, private
+  per-Thread capability tables with restriction masks, composite mount
+  namespace views and the FS-service legacy-caller bridge are implemented;
+  Linux `clone(CLONE_VM)` keeps its documented separate compatibility-Flow
+  mapping.
 - **Boot Protocol v1 is produced, validated and consumed by the PMM.** arm64
   parses ACPI/DTB through the bounded platform layer (`src/platform/`) into a
   fixed snapshot for RAM/UART/GIC/timer/PSCI/SMMU/virtio discovery; x86
@@ -180,10 +182,11 @@ system:
   syscall `ABI_INFO`, the register/syscall/capability contract and the SDK
   (`make sdk`/`make sdk-test`) define the published baseline; the internal
   verb table remains a control-plane surface. Native Thread/Flow/Flow-group
-  ring-3 verbs and `<thread.h>` wrappers are exposed; a separate ring-3
-  status/value wrapper, private per-Thread capability tables, transitive revocation
-  domains/move semantics and broader libc coverage remain future work;
-  per-Thread TLS base is exposed via `THREAD_SET_TLS`/`THREAD_GET_TLS`.
+  ring-3 verbs, `<thread.h>` wrappers, per-Thread TLS base
+  (`THREAD_SET_TLS`/`THREAD_GET_TLS`), signal masks and private per-Thread
+  capability tables with restriction masks are exposed; a separate ring-3
+  status/value wrapper, dedicated Thread objects, transitive revocation
+  domains/move semantics and broader libc coverage remain future work.
 - **Kernel-created demo processes are a bootstrap exception.** Processes
   created directly through `finte_proc_create()` receive no namespace unless a
   kernel test grants one explicitly and retain the bootstrap console allowance;

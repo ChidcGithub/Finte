@@ -14,12 +14,18 @@ future parallel execution difficult to define consistently.
 
 ## Decision
 
-1. **Flow owns task identity and task-level state:** lifecycle, capability
-   table, Fuel budget, persona, resource references, and program binding.
-2. **Thread owns CPU execution state:** saved register context, kernel stack,
-   CPU affinity, scheduler links, blocking/wake handshake, and runtime
-   accounting. Threads execute within the authority and Fuel accounting of
-   their owning Flow. Creating a Thread never creates authority.
+1. **Flow owns task identity and task-level state:** lifecycle, Fuel budget,
+   persona, resource references, program binding, and a bounded Thread set.
+   Each Thread owns a private capability table copied from its creator and a
+   Thread-local FS-service binding; Thread-local grants and drops cannot alter
+   sibling Threads.
+2. **Thread owns CPU execution state and private authority context:** saved
+   register context, kernel stack, CPU affinity, scheduler links,
+   blocking/wake handshake, runtime accounting, and a private 32-slot
+   capability table with immutable slot/rights restrictions. Threads execute
+   within the Fuel accounting of their owning Flow; creating a Thread copies
+   the creator's table with intersected restrictions and never widens
+   authority.
 3. **Configurable Flow concurrency:** a Flow selects Serial or Parallel mode
    at creation. Serial Flow executes at most one Thread at a time; Parallel
    Flow may run multiple Threads concurrently on different CPUs, sharing a
@@ -34,18 +40,21 @@ future parallel execution difficult to define consistently.
    suspend/resume and termination quiescence, fault escalation, and Flow
    Groups. Native Thread/Flow/Flow-group ring-3 verbs and `<thread.h>` wrappers
    are exposed behind capability checks and documented contracts; per-Thread
-   TLS bases (`THREAD_SET_TLS`/`GET_TLS`) and signal masks (`SIGPROCMASK`,
-   inherited by `THREAD_CREATE`) and per-Thread capability restriction masks
+   TLS bases (`THREAD_SET_TLS`/`GET_TLS`), signal masks (`SIGPROCMASK`,
+   inherited by `THREAD_CREATE`), private per-Thread capability tables copied
+   from the creator and per-Thread capability restriction masks
    (`FINTE_THREAD_CREATE_RESTRICT`, intersected with creator restrictions) are
-   implemented, while dedicated Thread capability tables remain future work.
+   implemented; dedicated Thread objects remain future work.
 
 ## Consequences
 
 - The scheduler dispatches Threads, not Flows; Flow policies sit above the
   dispatch primitive.
 - Fuel is charged to the owning Flow, never duplicated per Thread.
-- Capability ownership and inheritance are defined at Flow granularity;
-  per-Thread restrictions, if added, must be explicit and narrower.
+- Capability tables are private per Thread and copied at Thread creation or
+  fork/clone; hidden entries persist but remain inaccessible, and restriction
+  masks can only narrow the creator's authority. Capability indices are
+  Thread-local.
 - Linux `clone(CLONE_VM)` keeps a documented separate compatibility Flow per
   Linux thread sharing `fproc`; this preserves pthread compatibility and does
   not replace the native multi-Thread Flow model. Long-term reconciliation is
@@ -53,8 +62,9 @@ future parallel execution difficult to define consistently.
 - Core Flow lifecycle, multi-Thread Serial/Parallel scheduling, shared Fuel,
   suspend/resume/terminate quiescence, Flow Groups and extended `FLOW_INFO`
   fields are implemented and tested on x86_64 and arm64; native user-visible
-  Thread/group control verbs and per-Thread TLS/signal/capability restriction
-  state are implemented; dedicated Thread capability tables remain deferred.
+  Thread/group control verbs, per-Thread TLS/signal state, private per-Thread
+  capability tables and restriction masks are implemented; dedicated Thread
+  objects remain deferred.
 
 ## Alternatives considered
 

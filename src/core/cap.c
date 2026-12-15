@@ -1,7 +1,7 @@
 #include "finte/object.h"
 #include "finte/verb.h"
 
-static fthread_t *cap_current_thread(const fflow_t *f)
+fthread_t *finte_cap_target_thread(fflow_t *f)
 {
     if (!f) {
         return NULL;
@@ -10,7 +10,16 @@ static fthread_t *cap_current_thread(const fflow_t *f)
     if (t && t->in_use && t->flow == f) {
         return t;
     }
+    t = f->thread;
+    if (t && t->in_use && t->flow == f) {
+        return t;
+    }
     return NULL;
+}
+
+const fthread_t *finte_cap_target_thread_const(const fflow_t *f)
+{
+    return finte_cap_target_thread((fflow_t *)f);
 }
 
 int finte_cap_thread_slot_ok(fflow_t *f, uint16_t cap)
@@ -18,14 +27,14 @@ int finte_cap_thread_slot_ok(fflow_t *f, uint16_t cap)
     if (!f || cap >= FINTE_MAX_CAPS) {
         return 0;
     }
-    fthread_t *t = cap_current_thread(f);
-    return !t || (t->cap_slots & (1u << cap)) != 0;
+    fthread_t *t = finte_cap_target_thread(f);
+    return t && (t->cap_slots & (1u << cap)) != 0;
 }
 
 uint32_t finte_cap_thread_rights(fflow_t *f, uint32_t rights)
 {
-    fthread_t *t = cap_current_thread(f);
-    return t ? (rights & t->cap_rights) : rights;
+    fthread_t *t = finte_cap_target_thread(f);
+    return t ? (rights & t->cap_rights) : 0;
 }
 
 int finte_cap_free_slots(fflow_t *f)
@@ -33,18 +42,70 @@ int finte_cap_free_slots(fflow_t *f)
     if (!f) {
         return 0;
     }
-    fthread_t *t = cap_current_thread(f);
+    fthread_t *t = finte_cap_target_thread(f);
+    if (!t) {
+        return 0;
+    }
     int n = 0;
     for (uint32_t i = 0; i < FINTE_MAX_CAPS; i++) {
-        if (finte_handle_valid(f->caps[i].handle)) {
+        if (finte_handle_valid(t->caps[i].handle)) {
             continue;
         }
-        if (t && (t->cap_slots & (1u << i)) == 0) {
+        if ((t->cap_slots & (1u << i)) == 0) {
             continue;
         }
         n++;
     }
     return n;
+}
+
+uint16_t finte_cap_table_count(fflow_t *f)
+{
+    fthread_t *t = finte_cap_target_thread(f);
+    return t ? t->cap_count : 0;
+}
+
+void finte_cap_clear_thread(fthread_t *t)
+{
+    if (!t) {
+        return;
+    }
+    for (uint32_t i = 0; i < FINTE_MAX_CAPS; i++) {
+        fcap_t *c = &t->caps[i];
+        if (finte_handle_valid(c->handle)) {
+            finte_node_unref(c->handle);
+            finte_core.stats.caps_dropped++;
+        }
+        finte_memset(c, 0, sizeof(*c));
+        c->handle = FINTE_HANDLE_NONE;
+    }
+    t->cap_count = 0;
+}
+
+int finte_cap_copy_thread(fthread_t *dst, const fthread_t *src)
+{
+    if (!dst) {
+        return -1;
+    }
+    if (dst == src) {
+        return 0;
+    }
+    finte_cap_clear_thread(dst);
+    if (!src) {
+        return 0;
+    }
+    for (uint32_t i = 0; i < FINTE_MAX_CAPS; i++) {
+        const fcap_t *sc = &src->caps[i];
+        if (!finte_handle_valid(sc->handle)) {
+            continue;
+        }
+        dst->caps[i] = *sc;
+        finte_node_ref(sc->handle);
+        if (i + 1u > dst->cap_count) {
+            dst->cap_count = (uint16_t)(i + 1u);
+        }
+    }
+    return 0;
 }
 
 static uint32_t cap_allowed_rights(uint16_t type)
@@ -85,40 +146,43 @@ static int cap_install(fflow_t *f, fhandle_t h, uint32_t rights,
                        uint32_t flags, uint64_t offset, uint64_t length)
 {
     fnode_t *node = finte_node_get(h);
+    fthread_t *t = finte_cap_target_thread(f);
     if (!f || !node) {
         return FINTE_ERR_NOENT;
+    }
+    if (!t) {
+        return FINTE_ERR_STATE;
     }
     if ((rights & ~cap_allowed_rights(node->type)) != 0) {
         return FINTE_ERR_PERM;
     }
-    fthread_t *t = cap_current_thread(f);
     uint32_t installed_rights =
-        rights == 0 ? 0 : (t ? (rights & t->cap_rights) : rights);
+        rights == 0 ? 0 : (rights & t->cap_rights);
     if (rights != 0 && installed_rights == 0) {
         return FINTE_ERR_PERM;
     }
     for (uint32_t i = 0; i < FINTE_MAX_CAPS; i++) {
-        if (finte_handle_valid(f->caps[i].handle)) {
+        if (finte_handle_valid(t->caps[i].handle)) {
             continue;
         }
-        if (t && (t->cap_slots & (1u << i)) == 0) {
+        if ((t->cap_slots & (1u << i)) == 0) {
             continue;
         }
-        f->caps[i].handle = h;
-        f->caps[i].rights = installed_rights;
-        f->caps[i].flags = flags;
-        f->caps[i].offset = offset;
-        f->caps[i].length = length;
-        f->caps[i].epoch = node->epoch;
-        f->caps[i].reserved = 0;
+        t->caps[i].handle = h;
+        t->caps[i].rights = installed_rights;
+        t->caps[i].flags = flags;
+        t->caps[i].offset = offset;
+        t->caps[i].length = length;
+        t->caps[i].epoch = node->epoch;
+        t->caps[i].reserved = 0;
         finte_node_ref(h);
-        if (i + 1 > f->cap_count) {
-            f->cap_count = (uint16_t)(i + 1);
+        if (i + 1 > t->cap_count) {
+            t->cap_count = (uint16_t)(i + 1);
         }
         finte_core.stats.caps_installed++;
         return (int)i;
     }
-    return t ? FINTE_ERR_PERM : FINTE_ERR_LIMIT;
+    return FINTE_ERR_PERM;
 }
 
 int finte_cap_install(fflow_t *f, fhandle_t h, uint32_t rights)
@@ -146,7 +210,8 @@ int finte_cap_install_cap(fflow_t *f, const fcap_t *cap)
 
 int finte_cap_install_cap_at(fflow_t *f, uint16_t slot, const fcap_t *cap)
 {
-    if (!f || !cap || slot >= FINTE_MAX_CAPS) {
+    fthread_t *t = finte_cap_target_thread(f);
+    if (!f || !cap || slot >= FINTE_MAX_CAPS || !t) {
         return FINTE_ERR_INVAL;
     }
     fnode_t *node = finte_node_get(cap->handle);
@@ -156,26 +221,24 @@ int finte_cap_install_cap_at(fflow_t *f, uint16_t slot, const fcap_t *cap)
     if ((cap->rights & ~cap_allowed_rights(node->type)) != 0) {
         return FINTE_ERR_PERM;
     }
-    if (finte_handle_valid(f->caps[slot].handle)) {
+    if (finte_handle_valid(t->caps[slot].handle)) {
         return FINTE_ERR_STATE;
     }
-    fthread_t *t = cap_current_thread(f);
-    if (t && (t->cap_slots & (1u << slot)) == 0) {
+    if ((t->cap_slots & (1u << slot)) == 0) {
         return FINTE_ERR_PERM;
     }
     uint32_t rights =
-        cap->rights == 0 ? 0 : (t ? (cap->rights & t->cap_rights) :
-                                    cap->rights);
+        cap->rights == 0 ? 0 : (cap->rights & t->cap_rights);
     if (cap->rights != 0 && rights == 0) {
         return FINTE_ERR_PERM;
     }
-    f->caps[slot] = *cap;
-    f->caps[slot].rights = rights;
-    f->caps[slot].epoch = node->epoch;
-    f->caps[slot].reserved = 0;
+    t->caps[slot] = *cap;
+    t->caps[slot].rights = rights;
+    t->caps[slot].epoch = node->epoch;
+    t->caps[slot].reserved = 0;
     finte_node_ref(cap->handle);
-    if (slot + 1u > f->cap_count) {
-        f->cap_count = (uint16_t)(slot + 1u);
+    if (slot + 1u > t->cap_count) {
+        t->cap_count = (uint16_t)(slot + 1u);
     }
     finte_core.stats.caps_installed++;
     return (int)slot;
@@ -209,13 +272,18 @@ int finte_cap_check(fflow_t *f, uint16_t cap, uint32_t need, fcap_t *out)
         finte_core.stats.caps_denied++;
         return FINTE_ERR_INVAL;
     }
-    fthread_t *t = cap_current_thread(f);
-    if (t && (t->cap_slots & (1u << cap)) == 0) {
+    fthread_t *t = finte_cap_target_thread(f);
+    if (!t) {
+        finte_core.stats.caps_denied++;
+        f->stats.denied++;
+        return FINTE_ERR_STATE;
+    }
+    if ((t->cap_slots & (1u << cap)) == 0) {
         finte_core.stats.caps_denied++;
         f->stats.denied++;
         return FINTE_ERR_PERM;
     }
-    fcap_t *c = &f->caps[cap];
+    fcap_t *c = &t->caps[cap];
     if (!finte_handle_valid(c->handle)) {
         finte_core.stats.caps_denied++;
         return FINTE_ERR_NOENT;
@@ -236,7 +304,7 @@ int finte_cap_check(fflow_t *f, uint16_t cap, uint32_t need, fcap_t *out)
         c->epoch = 0;
         return FINTE_ERR_NOENT;
     }
-    uint32_t effective = t ? (c->rights & t->cap_rights) : c->rights;
+    uint32_t effective = c->rights & t->cap_rights;
     if ((effective & need) != need) {
         finte_core.stats.caps_denied++;
         f->stats.denied++;
@@ -251,10 +319,11 @@ int finte_cap_check(fflow_t *f, uint16_t cap, uint32_t need, fcap_t *out)
 
 int finte_cap_drop_index(fflow_t *f, uint16_t cap)
 {
-    if (!f || cap >= FINTE_MAX_CAPS) {
+    fthread_t *t = finte_cap_target_thread(f);
+    if (!f || !t || cap >= FINTE_MAX_CAPS) {
         return FINTE_ERR_INVAL;
     }
-    fcap_t *c = &f->caps[cap];
+    fcap_t *c = &t->caps[cap];
     if (!finte_handle_valid(c->handle)) {
         return FINTE_ERR_NOENT;
     }
@@ -278,17 +347,20 @@ int finte_cap_revoke(fflow_t *f, uint16_t cap)
     if (!f || cap >= FINTE_MAX_CAPS) {
         return FINTE_ERR_INVAL;
     }
-    fthread_t *t = cap_current_thread(f);
-    if (t && (t->cap_slots & (1u << cap)) == 0) {
+    fthread_t *t = finte_cap_target_thread(f);
+    if (!t) {
+        return FINTE_ERR_STATE;
+    }
+    if ((t->cap_slots & (1u << cap)) == 0) {
         finte_core.stats.caps_denied++;
         f->stats.denied++;
         return FINTE_ERR_PERM;
     }
-    fcap_t *c = &f->caps[cap];
+    fcap_t *c = &t->caps[cap];
     if (!finte_handle_valid(c->handle)) {
         return FINTE_ERR_NOENT;
     }
-    uint32_t effective = t ? (c->rights & t->cap_rights) : c->rights;
+    uint32_t effective = c->rights & t->cap_rights;
     if ((effective & FINTE_R_CONTROL) == 0) {
         finte_core.stats.caps_denied++;
         f->stats.denied++;
@@ -314,13 +386,16 @@ int finte_cap_mask_type(fflow_t *f, uint32_t node_type, uint32_t keep_rights)
     if (!f) {
         return -1;
     }
-    fthread_t *t = cap_current_thread(f);
+    fthread_t *t = finte_cap_target_thread(f);
+    if (!t) {
+        return -1;
+    }
     int changed = 0;
     for (uint32_t i = 0; i < FINTE_MAX_CAPS; i++) {
-        if (t && (t->cap_slots & (1u << i)) == 0) {
+        if ((t->cap_slots & (1u << i)) == 0) {
             continue;
         }
-        fcap_t *c = &f->caps[i];
+        fcap_t *c = &t->caps[i];
         if (!finte_handle_valid(c->handle)) {
             continue;
         }
@@ -342,10 +417,12 @@ void finte_cap_drop_all(fflow_t *f)
     if (!f) {
         return;
     }
-    for (uint32_t i = 0; i < FINTE_MAX_CAPS; i++) {
-        if (finte_handle_valid(f->caps[i].handle)) {
-            finte_cap_drop_index(f, (uint16_t)i);
+    for (uint32_t i = 0; i < FINTE_MAX_FLOW_THREADS; i++) {
+        if (f->threads[i]) {
+            finte_cap_clear_thread(f->threads[i]);
         }
     }
-    f->cap_count = 0;
+    if (f->thread) {
+        finte_cap_clear_thread(f->thread);
+    }
 }

@@ -102,7 +102,7 @@ The native syscall numbers are defined in `src/include/finte/process.h` and
 | 222 | `ABI_INFO` negotiate ABI major/minor, feature mask, pointer/page/size and max syscall |
 | 220/230 | shared-memory address, arena map |
 | 223-229 | `FLOW_GROUP_CREATE`/`ADD`/`REMOVE`/`COUNT`/`SUSPEND`/`RESUME`/`TERMINATE` capability-checked group lifecycle |
-| 231/232/233 | `THREAD_CREATE` (a3 flags; bit 0 enables a4/a5 per-Thread capability slot/rights masks)/`THREAD_JOIN`/`THREAD_EXIT` native multi-Thread Flow execution and per-Thread exit codes |
+| 231/232/233 | `THREAD_CREATE` (a3 flags; bit 0 enables a4/a5 per-Thread capability slot/rights masks; copies creator capability table and FS binding)/`THREAD_JOIN`/`THREAD_EXIT` native multi-Thread Flow execution and per-Thread exit codes |
 | 234/235 | `FLOW_SELF_CAP` install a capability for the caller's own Flow; `FLOW_INFO_CAP` copy 80-byte `finte_flow_info_t` |
 | 236/237/238 | `FLOW_SUSPEND_CAP`/`FLOW_RESUME_CAP`/`FLOW_TERMINATE_CAP` Flow lifecycle control |
 | 239/256 | `THREAD_SET_TLS`/`THREAD_GET_TLS` per-Thread user TLS base (x86_64 FS base / arm64 TPIDR_EL0) |
@@ -195,7 +195,7 @@ convention directly.
 Syscall 218 (`CHAN_ENDPOINT_CREATE`) arguments: `rights_a`, `rights_b`
 (non-zero subset of `SEND|RECV|CONTROL|GRANT`, zero defaults to all four),
 `capacity`, and a user pointer to `int pair[2]`. It installs `pair[0]` and
-`pair[1]` in the caller Flow. Endpoint 215/216 data messages are capped at
+`pair[1]` in the caller Thread. Endpoint 215/216 data messages are capped at
 `FINTE_MSG_DATA` (32) bytes; `IPC_RECV_CAP` (213) takes an optional tag-out
 pointer in `a1`, and `IPC_SEND_CAP` (212) takes an optional tag in `a2`.
 When `a2 != 0`, `IPC_RECV_CAP` uses its additive extended form: `a2` is a data
@@ -205,11 +205,14 @@ the optional tag to `a1` (`IPC_CAP_MSG` feature bit 18). Existing cap-only
 callers pass `a2 == 0` and keep the original behavior.
 
 The kernel launcher binds a per-launch filesystem service's client request and
-reply endpoint caps at reserved Flow slots `FINTE_ABI_FS_BRIDGE_REQ_CAP` (30)
-and `FINTE_ABI_FS_BRIDGE_REP_CAP` (31); `FS_BIND` (259) accepts explicit
-request/reply endpoint caps and validates `SEND`/`RECV` rights. Kernel-bridge
-requests carry a private reply endpoint capability using the extended
-`IPC_RECV_CAP` form, so concurrent bound flows receive isolated replies.
+reply endpoint caps at reserved slots `FINTE_ABI_FS_BRIDGE_REQ_CAP` (30) and
+`FINTE_ABI_FS_BRIDGE_REP_CAP` (31) in the launched Flow's primary Thread;
+`FS_BIND` (259) accepts explicit request/reply endpoint caps in the calling
+Thread and validates `SEND`/`RECV` rights. Thread creation/fork copies the
+binding into the new Thread's private table, and exec preserves the executing
+Thread's binding. Kernel-bridge requests carry a private reply endpoint
+capability using the extended `IPC_RECV_CAP` form, so concurrent bound Threads
+receive isolated replies.
 
 ## 3. ABI v1.0 properties
 
@@ -246,9 +249,12 @@ requests carry a private reply endpoint capability using the extended
 
 Finte follows default-deny, explicit capability authority. Handles are
 generation-checked identifiers, never authority; operations take indices into
-the calling Flow’s 32-slot capability table. Duplicate/grant/attachment may
-only reduce rights; channel attachments and service registration require
-`FINTE_R_GRANT` on the source cap.
+the calling Thread’s private 32-slot capability table. Each Thread receives a
+copy of its creator's table at `THREAD_CREATE`/fork (with intersected slot and
+rights restriction masks); drops/installs are Thread-local, and hidden entries
+remain inaccessible. Duplicate/grant/attachment may only reduce rights;
+channel attachments and service registration require `FINTE_R_GRANT` on the
+source cap.
 
 Frozen rights (`src/include/finte/base.h`): bits 0-7 core
 `READ|WRITE|SEND|RECV|EXEC(reserved)|GRANT|CONTROL|SIGNAL`; bits 8-13 device
@@ -263,12 +269,14 @@ Native operations: `CAP_DROP` (34), `CAP_MASK_TYPE` (35), verb `CAP_REVOKE`
 (node-wide epoch advance), service discovery (`15/16/17/221`), paired
 endpoint/Channel ops (`210-219`), Flow-group/Thread/Flow control (`223-229`,
 `231-238`), filesystem service (`250-255`) and device manager (`260-270`).
-Fork copies the Flow cap table with node references; exec
-preserves Flow caps and closes `FD_CLOEXEC` descriptors; no ambient grants are
-added by exec. Owner exit before reap removes services, closes endpoints
-(`peer_dead`), revokes device grants and releases process maps/fds. Namespace
-scope gates path/service discovery. Transitive revocation domains/move
-semantics remain future work.
+Thread creation copies the creator Thread's capability table and FS binding
+with node references and intersected restrictions; fork/clone copies the
+creating Thread's table, masks and FS binding into the child Flow's primary
+Thread; exec preserves the executing Thread's capabilities/binding and closes
+`FD_CLOEXEC` descriptors; no ambient grants are added by exec. Owner exit
+before reap removes services, closes endpoints (`peer_dead`), revokes device
+grants and releases process maps/fds. Namespace scope gates path/service
+discovery. Transitive revocation domains/move semantics remain future work.
 
 ## 5. Layout/version rules
 
@@ -332,10 +340,11 @@ signals, threads, file descriptors, synchronization and networking semantics.
   synchronization remains outside the bounded libc.
 - Native Thread and Flow-Group lifecycle operations are exposed as ring-3
   verbs (`223-229`, `231-238`, TLS `239`/`256`) and `<thread.h>` wrappers;
-  Flow handles are explicit capabilities, per-Thread capability restriction
+  Flow handles are explicit capabilities, private per-Thread capability tables
+  are copied from the creator at creation/fork, and per-Thread restriction
   masks are implemented via `THREAD_CREATE` flag bit 0 and
-  `thread_create_restricted`, and dedicated Thread capability tables/fault
-  events remain future work.
+  `thread_create_restricted`; dedicated Thread objects/fault events remain
+  future work.
 - Ring-3 syscalls keep the single-register negative-error convention for v1.0;
   a separate status/value result structure is not exposed to user space yet
   (the kernel `fret_t` remains internal).
@@ -346,8 +355,8 @@ signals, threads, file descriptors, synchronization and networking semantics.
 
 ## 10. Open questions
 
-- Whether Thread handles should gain dedicated per-Thread capability tables
-  or stay Flow-scoped IDs with restriction masks; per-Thread TLS base
+- Whether Thread handles should gain dedicated Thread objects or stay
+  Flow-scoped IDs; private per-Thread capability tables, per-Thread TLS base
   (`THREAD_SET_TLS`/`GET_TLS`), signal masks (`SIGPROCMASK`/`SIGRETURN`) and
   capability restriction masks (`THREAD_CREATE` flag bit 0, `THREAD_CAPS`
   feature bit) are already exposed in v1.0.
@@ -374,11 +383,11 @@ signals, threads, file descriptors, synchronization and networking semantics.
   `flow_self_cap`/`flow_info_cap`.
 - `make abi-test` / `make arm64-test`: the shared process ABI suite runs
   `thread.elf` (`[thread] OK`) checking native Thread create/join/exit codes,
-  per-Thread TLS base isolation and blocked signal-mask inheritance/isolation
-  across scheduler switches, process exit and fatal-fault sibling cancellation,
-  Flow self-cap/info and capability-checked Flow/Group
-  suspend/resume/terminate over a transferred child Flow capability
-  (`abi] ... thread=OK ...`). `make linux-test` runs `linux-sigthread.elf`
+  per-Thread TLS base isolation, private capability-table drop/install
+  isolation, blocked signal-mask inheritance/isolation across scheduler
+  switches, process exit and fatal-fault sibling cancellation, Flow
+  self-cap/info and capability-checked Flow/Group suspend/resume/terminate over
+  a transferred child Flow capability (`abi] ... thread=OK ...`). `make linux-test` runs `linux-sigthread.elf`
   (`[linux-sigthread] perthread=1 OK`) for Linux-compat per-Thread mask and
   altstack isolation.
 - `make init-test` / `make driver-test`: `[init] abi=OK` plus tagged RPC,

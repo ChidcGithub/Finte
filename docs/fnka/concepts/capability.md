@@ -1,10 +1,11 @@
 # Capability contract
 
 > **Status:** Partial/frozen baseline — install/check/drop/duplicate/grant,
-> per-object allowed-rights masks, explicit device resource rights and paired
-> endpoint rights exist; the rights vocabulary/object masks are frozen for
-> native ABI v1.0 (`finte_abi.h`). Transitive revocation, revocation domains
-> and move semantics do not exist yet.
+> private per-Thread 32-slot capability tables copied from their creators with
+> inherited restriction masks, per-object allowed-rights masks, explicit device
+> resource rights and paired endpoint rights exist; the rights vocabulary/object
+> masks are frozen for native ABI v1.0 (`finte_abi.h`). Transitive revocation,
+> revocation domains and move semantics do not exist yet.
 >
 > **Normative for:** authority representation, capability-table operations,
 > rights derivation, transfer, invalidation and lifetime.
@@ -56,20 +57,24 @@
    serialized by the core lock. A blocking operation that validated its
    capability before sleeping may complete after another Flow drops its own
    copy; the kernel does not tear down an in-flight operation.
-7. **No private per-Thread capability tables.** A Thread uses its Flow's
-   capability table through immutable restriction metadata: a 32-bit visible
-   slot mask and a rights ceiling. Restrictions are intersected with the
-   creator's, inherited by child Threads, and applied to every check, derived
-   grant/copy and capability install (which narrows stored rights and selects
-   visible free slots). Hidden slots cannot be dropped, masked or revoked.
+7. **Private per-Thread capability tables with restriction filters.** Each
+   Thread owns a fixed 32-slot table copied from its creator at
+   `THREAD_CREATE`/fork/clone; drops, installs and rights masking affect only
+   that Thread. Immutable restriction metadata (`cap_slots` visible-slot mask
+   and `cap_rights` rights ceiling) is intersected with the creator's, inherited
+   by child Threads, and applied to every check, derived grant/copy and
+   capability install (which narrows stored rights and selects visible free
+   slots). Hidden entries remain in the copied table but cannot be used,
+   dropped, masked or revoked. Thread release and Flow exit clear the affected
+   Thread tables.
 
 ## 1. Governing rule
 
 > **No Capability, No Access.**
 
-A Flow receives no ambient authority. To operate on an object, it must hold a
-capability for that object with the required rights. The kernel validates the
-capability at the protected boundary.
+A Thread receives no ambient authority. To operate on an object, it must hold
+a capability for that object with the required rights in its private table.
+The kernel validates the capability at the protected boundary.
 
 Knowledge of an object's numeric handle is not authority. Verbs take a
 capability-table index, not a raw object handle. A handle by itself cannot be
@@ -119,14 +124,18 @@ Handles are identifiers, not authority. The capability table is the authority.
 | `offset`, `length` | Range for a scoped capability |
 | `epoch` | Node revocation epoch captured at install/check |
 
-Each Flow has a fixed table of `FINTE_MAX_CAPS` (32) entries. A table slot is
-identified by its index. The index is local to the Flow; the same numeric
-index in another Flow is unrelated. Each Thread stores `cap_slots` (allowed
-slot bitmask, default all) and `cap_rights` (rights ceiling, default
-`FINTE_R_ALL`); `finte_cap_check()` returns narrowed effective rights and
-thread-specific restrictions are inherited on Thread creation/fork and never
-widened. Native `THREAD_CREATE` exposes them through
-`FINTE_THREAD_CREATE_RESTRICT` with `/thread_create_restricted()`.
+Each Thread has a fixed private table of `FINTE_MAX_CAPS` (32) entries. A table
+slot is identified by its index. The index is local to the Thread; the same
+numeric index in another Thread or Flow is unrelated. A new Thread receives a
+copy of its creator's table (retaining hidden entries but referencing the same
+nodes) and the creator's FS-service binding; fork/clone similarly copies the
+creating Thread's table, masks and binding into the child Flow's primary
+Thread. Each Thread stores `cap_slots` (allowed slot bitmask, default all) and
+`cap_rights` (rights ceiling, default `FINTE_R_ALL`); `finte_cap_check()`
+applies both and returns narrowed effective rights, and restrictions are
+intersected on Thread creation/fork and never widened. Native `THREAD_CREATE`
+exposes them through `FINTE_THREAD_CREATE_RESTRICT` with
+`thread_create_restricted()`.
 
 ## 3. Current rights
 
@@ -195,22 +204,27 @@ the requested rights against a central per-object allowed-rights mask (with
 
 `finte_cap_check(f, slot, need, out)`:
 
-1. validates the slot index;
-2. rejects an invalid handle;
-3. looks up the node;
+1. resolves the target Thread (calling Thread, otherwise Flow primary Thread)
+   and validates the slot index;
+2. rejects slots hidden by `cap_slots`;
+3. rejects an invalid handle and looks up the node;
 4. rejects a missing node and clears the stale slot;
-5. checks `(cap.rights & need) == need`;
+5. computes effective rights `cap.rights & cap_rights` and checks
+   `(effective & need) == need`;
 6. increments denial counters on failure;
-7. optionally returns a copy of the capability entry.
+7. optionally returns a copy of the capability entry with narrowed effective
+   rights.
 
 A failed check returns `FINTE_ERR_NOENT`, `FINTE_ERR_PERM` or another explicit
 status. It does not silently downgrade.
 
 ### Drop and revoke
 
-`finte_cap_drop_index()` clears one slot and releases its node reference. It
-does not revoke other copies of the same object. `finte_cap_drop_all()` drops
-every capability when a Flow exits. `CAP_REVOKE` (verb 23, `FINTE_R_CONTROL`
+`finte_cap_drop_index()` clears one slot in the calling/target Thread and
+releases its node reference. It does not revoke other copies of the same
+object or affect sibling Threads. `finte_cap_clear_thread()` clears one
+Thread's table on release, and `finte_cap_drop_all()` clears every Thread
+table when a Flow exits. `CAP_REVOKE` (verb 23, `FINTE_R_CONTROL`
 required) implements node-wide epoch revocation: the node epoch advances, the
 caller's cap is refreshed, and all other caps for that node become stale and
 are cleared on their next check. This is not yet individual per-holder
@@ -319,12 +333,15 @@ Target behavior must define:
 
 ## 7. Invariants
 
-1. A capability slot belongs to exactly one Flow.
-2. A capability's rights are a subset of the rights it was derived from.
+1. A capability slot belongs to exactly one Thread.
+2. A capability's rights are a subset of the rights it was derived from and
+   of the owning Thread's rights ceiling.
 3. A capability never outlives its node without becoming invalid.
 4. A stale handle never aliases a new object; generation checks prevent this.
-5. Dropping one capability does not silently revoke unrelated copies.
-6. A Flow cannot use another Flow's capability slot index as authority.
+5. Dropping one capability does not silently revoke unrelated copies or
+   sibling Thread tables.
+6. A Thread cannot use another Thread's or Flow's capability slot index as
+   authority.
 7. A message attachment retains the node while the message is queued.
 8. A capability check failure is explicit and counted.
 
@@ -342,6 +359,8 @@ Target behavior must define:
   claimant process (`owner_pid`) and cannot be delegated to another process.
 - `GRANT` for `CAP_GRANT` is checked on the target Flow capability, not the
   source object.
+- Cross-Flow `CAP_GRANT` installs into the target Flow's primary Thread table;
+  there is no ABI to target a specific sibling Thread.
 - `CAP_DUP` does not require a separate `DUPLICATE` right.
 - Rights names are not yet the target vocabulary.
 - No capability audit log beyond counters.
@@ -362,7 +381,12 @@ Target behavior must define:
 ## 10. Test evidence
 
 - `src/tests/test_main.c`: capability install/check/drop, scoped Arena caps,
-  rights denial, device registry and resource-right validation.
+  rights denial, private per-Thread table copy/isolation (drops/installs in one
+  Thread leave siblings unchanged and post-creation parent installs are unseen
+  by existing children), device registry and resource-right validation.
+- `thread.elf` in `make abi-test`/`make arm64-test`: ring-3 per-Thread
+  capability-table drop/install isolation and restriction checks on x86_64 and
+  arm64.
 - `src/core/selftest.c`: core capability checks.
 - `procs`/`services`: Channel capability passing and Arena page caps.
 - Host `ABI contract` and `make sdk-test`: frozen feature/rights constants,

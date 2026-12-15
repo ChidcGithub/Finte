@@ -181,7 +181,7 @@ static fret_t verb_flow_info(fflow_t *f, const uint64_t args[6])
     out->persona = f->persona;
     out->fuel = f->fuel;
     out->fuel_max = f->fuel_max;
-    out->caps = f->cap_count;
+    out->caps = finte_cap_table_count(f);
     finte_strlcpy(out->name, f->name, sizeof(out->name));
     out->mode = f->mode;
     out->threads = f->thread_count;

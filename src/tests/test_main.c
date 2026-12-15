@@ -86,7 +86,8 @@ static void test_handles(void)
     CHECK(ncap >= 0);
     CHECK(finte_cap_mask_type(ns_holder, FINTE_NODE_NAMESPACE,
                               FINTE_R_READ) == 1);
-    CHECK(ns_holder->caps[ncap].rights == FINTE_R_READ);
+    fthread_t *ns_thread = finte_cap_target_thread(ns_holder);
+    CHECK(ns_thread && ns_thread->caps[ncap].rights == FINTE_R_READ);
     CHECK(finte_cap_drop_index(ns_holder, (uint16_t)ncap) == 0);
     CHECK(finte_node_type(ns) == FINTE_NODE_FREE);
 
@@ -354,8 +355,9 @@ static void test_cap_grant(void)
                             FINTE_R_READ);
     CHECK_OK(r);
     CHECK(r.value == 0);
-    CHECK(receiver->caps[0].handle == console);
-    CHECK(receiver->caps[0].rights == FINTE_R_READ);
+    fthread_t *rx_thread = finte_cap_target_thread(receiver);
+    CHECK(rx_thread && rx_thread->caps[0].handle == console);
+    CHECK(rx_thread && rx_thread->caps[0].rights == FINTE_R_READ);
     CHECK_ERR(fx_console_write(receiver, 0, "", 0), FINTE_ERR_PERM);
 
     r = fx_cap_grant(sender, (uint16_t)target_cap, (uint16_t)console_cap,
@@ -1056,7 +1058,7 @@ static void test_flow_lifecycle(void)
         CHECK_OK(finte_flow_terminate(h2, 7));
         CHECK(f2->state == FINTE_FLOW_DEAD);
         CHECK(f2->exit_code == 7);
-        CHECK(f2->cap_count == 0);
+        CHECK(finte_cap_table_count(f2) == 0);
         CHECK(f2->thread_count == 0);
         CHECK(f2->thread == NULL);
         CHECK(finte_node_type(ch) == FINTE_NODE_FREE);
@@ -1103,6 +1105,71 @@ static volatile int g_th_violations;
 static volatile int g_th_done;
 static volatile int g_th_runs;
 static volatile int g_th_cap_ok;
+static volatile int g_priv_stage;
+static volatile int g_priv_child_ok;
+static volatile int g_priv_child_done;
+static volatile int g_priv_parent_ok;
+static fhandle_t g_priv_file_a;
+static fhandle_t g_priv_file_b;
+static int g_priv_slot_a;
+static int g_priv_parent_slot_b;
+
+static void th_priv_primary_prog(fflow_t *f)
+{
+    for (int i = 0; i < 500 &&
+                    __atomic_load_n(&g_priv_stage, __ATOMIC_SEQ_CST) < 1;
+         i++) {
+        fx_yield(f);
+    }
+    int ok = __atomic_load_n(&g_priv_stage, __ATOMIC_SEQ_CST) == 1;
+    fcap_t c;
+    ok = ok && finte_cap_check(f, (uint16_t)g_priv_slot_a, FINTE_R_READ,
+                               &c) == 0 &&
+         c.handle == g_priv_file_a;
+    int slot_b = finte_cap_install(f, g_priv_file_b, FINTE_R_READ);
+    g_priv_parent_slot_b = slot_b;
+    ok = ok && slot_b == g_priv_slot_a + 1;
+    __atomic_store_n(&g_priv_stage, 2, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&g_priv_parent_ok, ok, __ATOMIC_SEQ_CST);
+    for (int i = 0; i < 500 &&
+                    __atomic_load_n(&g_priv_child_done, __ATOMIC_SEQ_CST) == 0;
+         i++) {
+        fx_yield(f);
+    }
+}
+
+static const fprogram_t p_th_priv = { "th-priv", th_priv_primary_prog, 4096 };
+
+struct th_priv_arg {
+    fhandle_t file_a;
+    fhandle_t file_b;
+    int slot;
+};
+
+static void th_priv_worker_entry(fflow_t *f, void *arg)
+{
+    struct th_priv_arg *a = (struct th_priv_arg *)arg;
+    fcap_t c;
+    int ok = finte_cap_check(f, (uint16_t)a->slot, FINTE_R_READ, &c) == 0 &&
+             c.handle == a->file_a;
+    int dropped = finte_cap_drop_index(f, (uint16_t)a->slot) == 0;
+    int slot = finte_cap_install(f, a->file_b, FINTE_R_READ);
+    ok = ok && dropped && slot == a->slot;
+    if (slot >= 0) {
+        ok = ok && finte_cap_check(f, (uint16_t)slot, FINTE_R_READ, &c) == 0 &&
+             c.handle == a->file_b;
+    }
+    __atomic_store_n(&g_priv_stage, 1, __ATOMIC_SEQ_CST);
+    for (int i = 0; i < 500 &&
+                    __atomic_load_n(&g_priv_stage, __ATOMIC_SEQ_CST) < 2;
+         i++) {
+        fx_yield(f);
+    }
+    ok = ok && finte_cap_check(f, (uint16_t)(g_priv_slot_a + 1), 0, &c) ==
+                   FINTE_ERR_NOENT;
+    __atomic_store_n(&g_priv_child_ok, ok, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&g_priv_child_done, 1, __ATOMIC_SEQ_CST);
+}
 
 static void th_work(fflow_t *f, int serial_check, int exit_code)
 {
@@ -1217,15 +1284,16 @@ static void th_restrict_entry(fflow_t *f, void *arg)
     }
     int slot = finte_cap_install(f, a->file,
                                  FINTE_R_READ | FINTE_R_WRITE);
-    if (slot != 2 || f->caps[2].rights != FINTE_R_READ ||
+    fthread_t *ct = finte_cap_target_thread(f);
+    if (!ct || slot != 2 || ct->caps[2].rights != FINTE_R_READ ||
         finte_cap_check(f, 2, FINTE_R_READ, &c) != 0 ||
         c.rights != FINTE_R_READ ||
         finte_cap_check(f, 2, FINTE_R_WRITE, &c) != FINTE_ERR_PERM) {
         ok = 0;
     }
     int changed = finte_cap_mask_type(f, FINTE_NODE_FILE, 0);
-    if (changed != 2 || f->caps[0].rights != 0 ||
-        f->caps[1].rights != FINTE_R_READ || f->caps[2].rights != 0) {
+    if (!ct || changed != 2 || ct->caps[0].rights != 0 ||
+        ct->caps[1].rights != FINTE_R_READ || ct->caps[2].rights != 0) {
         ok = 0;
     }
     a->ok = ok;
@@ -1335,8 +1403,8 @@ static void test_flow_threads(void)
         CHECK(g_th_violations == 0);
     }
 
-    /* Capability context stays Flow-owned: creating a Thread grants nothing
-     * extra and every Thread uses the same installed file capability. */
+    /* Private per-Thread tables inherit copies: creating a Thread grants
+     * nothing extra and every Thread sees the installed file capability. */
     finte_reset();
     g_th_cap_ok = 0;
     fhandle_t file = finte_file_create("shared.txt", "SHARED", 6);
@@ -1348,10 +1416,10 @@ static void test_flow_threads(void)
           capf != NULL);
     if (capf) {
         CHECK(finte_cap_install(capf, file, FINTE_R_READ) == 0);
-        CHECK(capf->cap_count == 1);
+        CHECK(finte_cap_table_count(capf) == 1);
         CHECK_OK(finte_flow_thread_create(caph, "cap-w", th_cap_entry, NULL,
                                           0, 0, NULL));
-        CHECK(capf->cap_count == 1);
+        CHECK(finte_cap_table_count(capf) == 1);
         CHECK_OK(finte_flow_start(caph));
         finte_run();
         CHECK(g_th_cap_ok == 2);
@@ -1388,6 +1456,43 @@ static void test_flow_threads(void)
         finte_run();
         CHECK(rarg.ok == 1);
         CHECK(rf->state == FINTE_FLOW_DEAD);
+    }
+
+    /* Private per-Thread capability tables: a new Thread gets a copy, and
+     * drops/installs in either Thread stay local to that Thread. */
+    finte_reset();
+    g_priv_stage = 0;
+    g_priv_child_ok = 0;
+    g_priv_child_done = 0;
+    g_priv_parent_ok = 0;
+    g_priv_parent_slot_b = -1;
+    g_priv_file_a = finte_file_create("priv-a.txt", "PRIV-A", 6);
+    g_priv_file_b = finte_file_create("priv-b.txt", "PRIV-B", 6);
+    fhandle_t priv_h = finte_flow_create_mode("cap-private", &p_th_priv, 4096,
+                                              FINTE_PERSONA_NATIVE,
+                                              FINTE_FLOW_MODE_PARALLEL);
+    fflow_t *priv_f = finte_flow_lookup(priv_h);
+    CHECK(g_priv_file_a != FINTE_HANDLE_NONE &&
+          g_priv_file_b != FINTE_HANDLE_NONE &&
+          priv_h != FINTE_HANDLE_NONE && priv_f != NULL);
+    if (priv_f) {
+        g_priv_slot_a =
+            finte_cap_install(priv_f, g_priv_file_a, FINTE_R_READ);
+        CHECK(g_priv_slot_a == 0);
+        static struct th_priv_arg parg;
+        parg.file_a = g_priv_file_a;
+        parg.file_b = g_priv_file_b;
+        parg.slot = g_priv_slot_a;
+        CHECK_OK(finte_flow_thread_create(priv_h, "priv-w",
+                                          th_priv_worker_entry, &parg, 0, 0,
+                                          NULL));
+        CHECK_OK(finte_flow_start(priv_h));
+        finte_run();
+        CHECK(g_priv_parent_ok == 1 && g_priv_child_ok == 1);
+        CHECK(g_priv_parent_slot_b == g_priv_slot_a + 1);
+        CHECK(priv_f->state == FINTE_FLOW_DEAD);
+        CHECK(finte_node_type(g_priv_file_a) == FINTE_NODE_FREE);
+        CHECK(finte_node_type(g_priv_file_b) == FINTE_NODE_FREE);
     }
 
     /* Shared Fuel: two parallel Threads share one budget. With a 24-unit
@@ -1572,7 +1677,7 @@ static void tm_controller_prog(fflow_t *f)
     fflow_t *tf = finte_flow_lookup(g_tm_handle);
     g_tm_state = tf ? (int)tf->state : -1;
     g_tm_running = tf ? (int)tf->running_threads : -1;
-    g_tm_caps = tf ? (int)tf->cap_count : -1;
+    g_tm_caps = tf ? (int)finte_cap_table_count(tf) : -1;
     int before = __atomic_load_n(&g_tm_counter, __ATOMIC_SEQ_CST);
     for (int i = 0; i < 4; i++) {
         fx_yield(f);
@@ -1916,7 +2021,8 @@ static void test_flow_groups(void)
     CHECK_OK(finte_flow_group_add(g_grp_handle, g_grp_h1));
     CHECK(finte_flow_group_count(g_grp_handle) == 2);
     /* Membership is organization only: no capabilities are granted. */
-    CHECK(g1->cap_count == 0 && g2->cap_count == 0);
+    CHECK(finte_cap_table_count(g1) == 0 &&
+          finte_cap_table_count(g2) == 0);
 
     CHECK_OK(finte_flow_start(g_grp_h1));
     CHECK_OK(finte_flow_start(g_grp_h2));

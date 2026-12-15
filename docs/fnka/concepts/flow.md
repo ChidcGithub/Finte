@@ -8,18 +8,21 @@
 > `TERMINATE_CAP` and `FLOW_GROUP_*` expose the lifecycle with capability
 > checks and mirror extended Flow info in `finte_flow_info_t`.
 >
-> **Normative for:** task identity, Flow lifecycle, ownership of caps, Fuel,
-> Channels and Arenas, Flow-level concurrency policy, and Flow Groups.
+> **Normative for:** task identity, Flow lifecycle, ownership of Fuel,
+> Channels and Arenas, per-Thread capability-table scope within a Flow,
+> Flow-level concurrency policy, and Flow Groups.
 >
 > **Related:** [Thread](thread.md), [Fuel](fuel.md), [Capability](capability.md),
 > [Channel](channel.md), [Arena](arena.md), [Scheduler](../kernel/scheduler.md).
 
 ## Resolved decisions (updated 2026-12-15)
 
-1. **Flow owns task state; Thread owns execution state.** Capabilities, Fuel,
-   Channels, Arenas, persona, lifecycle state and Flow Groups belong to the
-   Flow. Register context, kernel stack, CPU affinity, Thread ID and scheduler
-   linkage belong to the Thread.
+1. **Flow owns task state; Thread owns execution state and authority context.**
+   Fuel, persona, lifecycle state, Flow Groups and the bounded Thread set
+   belong to the Flow. Register context, kernel stack, CPU affinity, Thread ID,
+   scheduler linkage, a private 32-slot capability table copied from the
+   creator, and Thread-local FS-service bindings belong to the Thread. Channels
+   and Arenas are referenced through capabilities in Thread tables.
 2. **A Flow owns a Thread set.** `finte_flow_create()` /
    `finte_flow_create_mode()` allocate a primary Thread; additional Threads
    are added with `finte_flow_thread_create()` before or after start, up to
@@ -32,27 +35,30 @@
 4. **Flow start is one-shot.** `finte_flow_start()` starts the primary and all
    Threads created while the Flow was unstarted. A second start returns
    `FINTE_ERR_STATE`. Restart requires a new Flow.
-5. **Flow exit/termination drops all capabilities and wakes waiters.** A Flow
-   is `DEAD` only after its last live Thread has exited or been reaped.
+5. **Flow exit/termination drops all Thread capability tables and wakes
+   waiters.** A Flow is `DEAD` only after its last live Thread has exited or
+   been reaped; Thread release clears that Thread's table and Flow
+   finalization clears remaining tables.
 6. **Suspend/resume and termination are explicit and quiescent.** Both are
    implemented with legal-transition checks, Thread-level queue cleanup and
    external quiescence waits.
 7. **Flow Groups are organization only.** Group membership never grants
    capabilities, Fuel or authority.
-8. **Capabilities remain Flow-owned.** Threads execute with their Flow's
-   capability table narrowed by immutable per-Thread slot masks and rights
-   ceilings; creating a Thread adds no authority and no capability slot, and
+8. **Capabilities are Thread-private and copy-on-create.** Each Thread owns a
+   32-slot capability table copied from its creator and narrowed by immutable
+   per-Thread slot masks and rights ceilings; creating a Thread adds no
+   authority and no capability slot, drops/installs stay Thread-local, and
    child Threads cannot widen the creator's restrictions.
 
 ## 1. Definition
 
 A **Flow** is a unit of work and task-level identity. It owns or references:
 
-- a capability set;
 - a Fuel budget shared by all its Threads;
-- a set of Channels and Arenas (through capabilities);
 - task-level state, exit code, persona and name;
-- an immutable concurrency mode and a bounded set of Threads.
+- an immutable concurrency mode and a bounded set of Threads, each with its
+  own private capability table and FS-service binding;
+- Channels and Arenas through capabilities held by its Threads.
 
 A Flow is not a CPU register context. The CPU context belongs to a Thread.
 
@@ -65,7 +71,6 @@ A Flow is not a CPU register context. The CPU context belongs to a Thread.
 | Identity | `self`, `slot`, `name`, `prog`, `persona` | Flow |
 | Lifecycle | `state`, `started`, `suspended`, `terminating`, `abort`, `exit_code`, `terminate_code` | Flow |
 | Concurrency | `mode`, `thread`, `threads[]`, `thread_count`, `live_threads`, `running_threads`, `thread_started_mask`, `thread_done_mask`, `thread_exit_code[]`, serial queue links | Flow |
-| Authority | `caps[]`, `cap_count` | Flow |
 | Budget | `fuel`, `fuel_max` | Flow |
 | Waiters | `waiters` (Thread list) | Flow |
 | Accounting | `stats` | Flow aggregate |
@@ -75,8 +80,12 @@ A Flow is not a CPU register context. The CPU context belongs to a Thread.
 `fthread_t` owns identity (`slot`, `id`, `flow`), execution state (`state`,
 `queued`, `serial_queued`, `blocking`, `wake_pending`, `suspended_ready`,
 `started`), entry/argument (`entry`, `arg`), context (`ctx`, `cycles`, `cpu`,
-`priority`, `quantum`) and scheduler/wait links (`next_run`, `next_sleep`,
-`next_throttle`, `wait_next`, `serial_next`, `wait_chan`, `wait_flow`).
+`priority`, `quantum`), scheduler/wait links (`next_run`, `next_sleep`,
+`next_throttle`, `wait_next`, `serial_next`, `wait_chan`, `wait_flow`), a
+private capability table (`caps[]`, `cap_count`) with restriction masks
+(`cap_slots`, `cap_rights`), and Thread-local FS bridge endpoints
+(`fs_req_cap`, `fs_rep_cap`, `fs_bound`). `finte_flow_info_t.caps` reports the
+queried Thread's capability-table count.
 
 `fflow_group_t` owns a small fixed pool (`FINTE_MAX_FLOW_GROUPS = 16`,
 `FINTE_FLOW_GROUP_MEMBERS = 16`) with `self`, `name`, `members[]` and
@@ -297,10 +306,12 @@ Native multi-Thread Flows are the target model for Finte-native programs.
   `231-238`) with `<thread.h>` wrappers; Threads remain Flow-scoped IDs and
   Flow/Group handles are explicit capabilities. Per-Thread TLS base
   (`THREAD_SET_TLS`/`GET_TLS`), per-Thread signal masks/altstack/saved handler
-  frames (actions and pending sets remain Flow/process-wide), and per-Thread
-  capability restrictions (`FINTE_THREAD_CREATE_RESTRICT` slot mask + rights
-  ceiling, inherited and enforced centrally across checks/installs) are
-  implemented; dedicated Thread capabilities remain deferred.
+  frames (actions and pending sets remain Flow/process-wide), private
+  per-Thread 32-slot capability tables copied from their creators,
+  Thread-local FS bindings, and per-Thread capability restrictions
+  (`FINTE_THREAD_CREATE_RESTRICT` slot mask + rights ceiling, inherited and
+  enforced centrally across checks/installs) are implemented; dedicated Thread
+  objects remain deferred.
 - Linux compatibility threads remain separate compatibility Flows until they
   are migrated onto the multi-Thread model.
 - More granular fault policies (kill-only-Thread, fault events to a
@@ -313,9 +324,11 @@ Native multi-Thread Flows are the target model for Finte-native programs.
 - `src/tests/test_main.c`: 32 host tests including `flow lifecycle`,
   `flow threads/fuel`, `flow suspend/cancel`, `flow groups` covering:
   transition matrix/illegal transitions, limits, Serial ordering, Parallel
-  overlap, shared capability context, shared Fuel accounting/epochs, Thread
-  join codes/self-join rejection, suspend of runnable and Channel-blocked
-  Flows with pending waits, terminate quiescence/waiter wake/cap drop, Thread
+  overlap, private per-Thread capability tables copied from creators with
+  Thread-local drops/installs and restriction masks, shared Fuel
+  accounting/epochs, Thread join codes/self-join rejection, suspend of runnable
+  and Channel-blocked Flows with pending waits, terminate quiescence/waiter
+  wake/cap drop, Thread
   fault escalation, group suspend/resume/terminate/cleanup and no-authority
   membership.
 - `src/core/selftest.c`: 9 sections, 435 core checks (shared by x86_64 and
@@ -326,8 +339,9 @@ Native multi-Thread Flows are the target model for Finte-native programs.
   serial=OK parallel=OK fuel=OK status=OK max=4 cpus=f`).
 - Native ring-3 ABI: `thread.elf` in the process ABI suite (`[thread] OK`,
   `abi] ... thread=OK ...`) on x86_64 and arm64 covers Thread create/join/exit,
-  process-exit/fault sibling cancellation, Flow self-cap/info, Flow
-  suspend/resume/terminate and Flow Groups over a transferred Flow capability;
-  the SDK probe requires `THREADS`/`FLOW_GROUPS` and reports `[sdk] flow=OK`.
+  per-Thread capability-table drop/install isolation, process-exit/fault
+  sibling cancellation, Flow self-cap/info, Flow suspend/resume/terminate and
+  Flow Groups over a transferred Flow capability; the SDK probe requires
+  `THREADS`/`FLOW_GROUPS` and reports `[sdk] flow=OK`.
 - `make usersh-test`, `make linux-test`, `make aout-test`: existing pipeline,
   pthread/Linux compatibility and a.out regressions remain green.

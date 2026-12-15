@@ -1,8 +1,9 @@
 # Native capabilities, services and paths
 
 Finte's core exposes objects and capabilities, not paths or ambient authority.
-The native user ABI keeps that boundary: a process has a Flow capability table,
-a per-process descriptor table, and explicitly installed capabilities. Paths
+The native user ABI keeps that boundary: every Thread owns a private 32-slot
+capability table (new Threads copy their creator's table), a process has a
+per-process descriptor table, and capabilities are installed explicitly. Paths
 are a convenience policy implemented by a helper layer, not a permission
 model.
 
@@ -11,9 +12,9 @@ model.
 | Layer | Responsibility |
 | --- | --- |
 | Core object table | Assigns generation-checked `fhandle_t` capabilities and refcounts nodes. It has no path lookup. |
-| Flow capability table | Holds capabilities granted to a process: channels, arenas, flows, namespace roots and service endpoints. `finte_cap_check()` enforces node type and rights. |
+| Thread capability table | Each Thread owns a private 32-slot table (copied from its creator at Thread creation/fork) holding capabilities for that Thread: channels, arenas, flows, namespace roots and service endpoints. `finte_cap_check()` enforces node type, rights, and Thread restrictions; drops/installs are local to the Thread. |
 | Descriptor table | Holds open-file descriptions. Duplicate/forked descriptors share an open-file description, and `exec` drops descriptors marked `FD_CLOEXEC`. |
-| FS-service bridge (`fd_open` / path stat / exec loader) | Routes runtime path open/stat/exec through the Flow's bound user-space FS-service endpoints (or fails closed if unbound/stale). The service performs normalization/rights/credential checks and returns object-bound file capabilities or ELF image data; only kernel launch bootstrap reads the initial image/service directly from initrd. |
+| FS-service bridge (`fd_open` / path stat / exec loader) | Routes runtime path open/stat/exec through the calling Thread's bound user-space FS-service endpoints (or fails closed if unbound/stale). The service performs normalization/rights/credential checks and returns object-bound file capabilities or ELF image data; only kernel launch bootstrap reads the initial image/service directly from initrd. |
 | User-space shell and apps | Ordinary ring-3 programs (`sh.elf`, `wc.elf`, `ucat.elf`, ...) that use descriptors and inherited capabilities. They are not kernel shell commands. |
 
 ## Path resolution and capability flow
@@ -22,10 +23,12 @@ model.
 
 1. **Capability gate.** The launcher installs a per-launch FS-service binding
    (request/reply endpoint caps at reserved slots 30/31) and grants the role's
-   namespace capability; callers can also bind explicitly with `FS_BIND`. A
-   process with no bound FS endpoints (or whose bound caps were dropped/stale)
-   cannot use runtime path helpers. Both are ordinary Flow capabilities:
-   inherited by fork/exec and explicitly droppable, not ambient privileges.
+   namespace capability in the launched Flow's primary Thread; callers can
+   also bind explicitly with `FS_BIND`. A Thread with no bound FS endpoints (or
+   whose bound caps were dropped/stale) cannot use runtime path helpers. The
+   binding is Thread-local: it is copied by Thread creation/fork and preserved
+   by exec. Both endpoints and namespace grants are ordinary capabilities in
+   the Thread's private table, explicitly droppable, not ambient privileges.
 2. **Service name resolution.** The bound FS service normalizes the virtual
    path in ring 3, rejects `..` escapes, resolves through its namespace
    mount table (`FS_RESOLVE`) and checks capability plus per-mount
@@ -198,7 +201,7 @@ raw Channel capabilities compatible:
 | 215 `IPC_SEND_TAG` | `cap`, `buf*`, `len`, `tag` | sends a message carrying a 32-bit tag; returns length |
 | 216 `IPC_RECV_TAG` | `cap`, `buf*`, `len`, `tag_out*` | receives a data message and writes its tag; EOF/dead peer returns `-1` |
 | 217 `CHAN_INFO` | `cap`, `out*` | fills `chan_info_t` (queue counts, closed, endpoint flags) |
-| 218 `CHAN_ENDPOINT_CREATE` | `rights_a`, `rights_b`, `capacity`, `out_pair*` | creates a paired-endpoint channel, installing two Flow cap slots |
+| 218 `CHAN_ENDPOINT_CREATE` | `rights_a`, `rights_b`, `capacity`, `out_pair*` | creates a paired-endpoint channel, installing two Thread cap slots |
 | 219 `CHAN_CLOSE` | `cap` | closes raw Channel or one endpoint (requires `CONTROL`) |
 | 221 `SERVICE_AUDIT` | `out*` | copies service registration/update/lookup/denial/owner-exit counters |
 
@@ -230,11 +233,12 @@ Capabilities travel by value inside a channel message:
   through a channel capability.
 - `cap_send(channel_cap, cap)` sends a capability into the channel queue.
 - `cap_recv(channel_cap)` blocks until a capability arrives and installs it in
-  the receiving Flow table with the sender's rights and flags preserved.
+  the receiving Thread's table with the sender's rights and flags preserved
+  (narrowed by the receiver's restrictions).
 - The existing raw ABI syscalls are `SYS_IPC_SEND_CAP` (212) and
   `SYS_IPC_RECV_CAP` (213); `service.h` exposes the native wrappers
   (`cap_send_tag`/`cap_recv_tag` include the tag argument).
-- Endpoint capabilities are ordinary Flow capabilities with allowed rights
+- Endpoint capabilities are ordinary Thread capabilities with allowed rights
   `SEND|RECV|CONTROL|GRANT` and can be attached/granted like channels when the
   sender holds `FINTE_R_GRANT`.
 
@@ -308,19 +312,27 @@ audit counters are covered by host tests and the init/driver QEMU selftests.
 
 ## Inheritance
 
-- **Fork / clone:** the child Flow receives a copy of the parent's installed
-  Flow capability table (same handles, rights and flags; one node reference
-  per capability). The child also receives a duplicated descriptor table
-  sharing open-file descriptions. A forked user-space process therefore keeps
-  access to explicitly granted channels, arenas, services and namespace roots.
-- **Exec:** the process keeps its Flow object, so installed Flow capabilities
-  survive `exec_args()`/`execve()` automatically. Descriptors survive unless
-  marked `FD_CLOEXEC`; their shared open-file descriptions are preserved.
-  New capabilities are never added by exec.
+- **Thread creation:** `THREAD_CREATE` copies the creator Thread's private
+  capability table and FS-service binding into the new Thread; optional
+  restriction masks are intersected with the creator's masks. Later drops or
+  installs in either Thread are independent, and hidden entries in the copy
+  remain inaccessible.
+- **Fork / clone:** the child Flow's primary Thread receives a copy of the
+  creating Thread's private capability table, restriction masks and FS-service
+  binding (same handles, rights and flags; one node reference per capability).
+  The child also receives a duplicated descriptor table sharing open-file
+  descriptions. A forked user-space process therefore keeps access to
+  explicitly granted channels, arenas, services and namespace roots.
+- **Exec:** the process keeps its Flow and executing Thread, so installed
+  Thread capabilities and the FS binding survive `exec_args()`/`execve()`
+  automatically. Descriptors survive unless marked `FD_CLOEXEC`; their shared
+  open-file descriptions are preserved. New capabilities are never added by
+  exec.
 - **Dropping/narrowing:** native syscalls 34/35 (`cap_drop`, `cap_mask_type`
-  in `service.h`) drop one slot or narrow rights by node type; descriptors can
-  use `FD_CLOEXEC`. Service registry entries are owned by the registering PID
-  and are removed, and their channels closed, when the process exits (not only
+  in `service.h`) drop one slot or narrow rights by node type in the calling
+  Thread only; sibling Threads keep their copied tables. Descriptors can use
+  `FD_CLOEXEC`. Service registry entries are owned by the registering PID and
+  are removed, and their channels closed, when the process exits (not only
   when it is reaped).
 
 ## User-space filesystem service and path policy

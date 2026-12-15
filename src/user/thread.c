@@ -21,6 +21,28 @@ static int g_sig_worker_ok;
 static int g_cap_ro_slot;
 static int g_cap_self_slot;
 static volatile int g_cap_nested_ok;
+static volatile int g_cap_private_ok;
+
+static void worker_cap_private(void *arg)
+{
+    (void)arg;
+    finte_flow_info_t info;
+    int good = flow_info_cap(g_cap_ro_slot, &info) == 0;
+    if (good && cap_drop(g_cap_ro_slot) != 0) {
+        good = 0;
+    }
+    if (flow_info_cap(g_cap_ro_slot, &info) >= 0) {
+        good = 0;
+    }
+    int local = flow_self_cap(CAP_RIGHT_READ);
+    if (local < 0) {
+        good = 0;
+    }
+    if (local >= 0) {
+        (void)cap_drop(local);
+    }
+    g_cap_private_ok = good;
+}
 
 struct cap_worker_arg {
     int ok;
@@ -400,6 +422,22 @@ int main(void)
             check(flow_info_cap(self, &info) == 0 &&
                       flow_info_cap(ro, &info) == 0,
                   "main capabilities remain unrestricted");
+            void *stack_priv = alloc_stack();
+            check(stack_priv != NULL, "map private-table stack");
+            if (stack_priv) {
+                g_cap_private_ok = 0;
+                int ptid = thread_create(worker_cap_private, NULL,
+                                         stack_priv);
+                check(ptid > 0, "create private-table worker");
+                int pcode = -1;
+                check(thread_join(ptid, &pcode) == 0 && pcode == 0,
+                      "join private-table worker");
+                check(g_cap_private_ok == 1 &&
+                          flow_info_cap(ro, &info) == 0 &&
+                          flow_info_cap(self, &info) == 0,
+                      "per-thread capability table isolation");
+                free_stack(stack_priv);
+            }
         }
         free_stack(stack_slots);
         free_stack(stack_nested);

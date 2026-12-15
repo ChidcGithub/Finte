@@ -15,12 +15,22 @@
   dual live dynamic-SMMU probe, writable user-space filesystem-service
   delegation (scoped `/tmp` ramfs namespace, write/rename/unlink RPCs),
   per-Thread TLS base/signal state (masks, Linux-compat altstacks, saved signal
-  frames) and capability restriction masks, policy-composed mount namespace
-  views and FS-service routing of legacy path callers, and **T5.4** governance
+  frames), private per-Thread capability tables copied from creators with
+  Thread-local FS bindings and capability restriction masks, policy-composed
+  mount namespace views and FS-service routing of legacy path callers, and
+  **T5.4** governance
   ADRs/documentation consistency gate/CI test-layer
   mapping. Unsupported architecture-specific behavior, live concurrent
   multi-SMMU/>4 GiB/wider-SID/MSI validation, physical arm64 qualification
   and partial user-ABI exposure remain documented as limits.
+
+## Implemented in this pass — private per-Thread capability tables
+
+| Area | Change | Key files | Verification |
+| --- | --- | --- | --- |
+| Private per-Thread capability tables and Thread-local FS binding | Moved `caps[FINTE_MAX_CAPS]`/`cap_count` and `fs_req_cap`/`fs_rep_cap`/`fs_bound` from `fflow_t` to `fthread_t`. Added `finte_cap_target_thread`/`finte_cap_target_thread_const` (current Thread when it belongs to the Flow, else Flow primary Thread), `finte_cap_copy_thread`/`finte_cap_clear_thread` and `finte_cap_table_count`. Thread creation copies the creator table and FS binding with intersected `cap_slots`/`cap_rights` while preserving hidden entries; fork/clone copy the creating Thread's table/masks/binding; exec preserves the executing Thread; Thread release and Flow finalization clear affected tables. Capability operations, namespace/console/signal/service scans, FS bridge requests and `FS_BIND` now target the appropriate Thread table; `flow_info.caps` reports the queried Thread table count. Added static `shell_thread` backing the kernel shell Flow capability table. | `src/include/finte/object.h`, `src/core/{cap.c,flow.c,process.c,pathsvc.c,service.c,verb.c}`, `src/arch/x86_64/shell.c` | Host `flow threads/fuel` private-table assertions and `ABI contract` pass; `make abi-test`/`arm64-test` `thread=OK`/`abi: PASS`; `make init-test`/`linux-test`/`aout-test` pass; `make kernel` x86 BIOS kernel 377,024 bytes (<0x60000). |
+| Ring-3 and host isolation coverage | Added host test scenario with a copied private table: worker drops/replaces slot 0, parent slot 0 stays valid, parent installs a new slot after worker creation, existing worker cannot see the later parent install, and both Threads' caps are released on Flow exit. Extended `thread.elf` on x86_64/arm64 with a worker that drops a copied Flow-info cap and installs/drops a local self cap while the main Thread's capabilities remain valid. | `src/tests/test_main.c`, `src/user/thread.c`, `src/user/lib/include/thread.h` | `make test` 32 passed; `make abi-test` `[thread] OK`; `make arm64-test` `[thread] OK`/`arm64 abi: PASS`. |
+| Build sizing and docs | Added `-Os` rules for `lfc1.o`/`ext4.o`/`ntfs.o` in the x86 kernel build to retain the BIOS 0x60000 window. Updated README, ABI/services/SDK/userlib/architecture/ADR-001/ADR-002/FNKA concepts/kernel/x86_64/testing/syscall/README/UPDATE/status docs for private per-Thread tables, Thread-local FS bindings and Thread-table `caps` counts; removed private tables from deferred lists. | `Makefile`, `src/include/finte/object.h`, `docs/**`, `README.md`, `docs/UPDATE.md` | `make docs-check` OK; `make kernel` 377,024 bytes (<0x60000). |
 
 ## Implemented in this pass — Phase 3 Flow execution model
 
@@ -163,7 +173,7 @@
 | --- | --- | --- | --- |
 | Per-Thread restriction metadata and central enforcement | Added immutable `fthread_t.cap_slots` (32-bit visible Flow capability-slot mask) and `cap_rights` (rights ceiling, default `FINTE_CAP_SLOTS_ALL`/`FINTE_R_ALL`). `finte_cap_check` applies the slot mask and intersects stored rights with the ceiling, returning effective narrowed rights; grants/derived copies preserve only effective rights; `finte_cap_install` selects visible free slots and narrows stored rights; `finte_cap_revoke` requires visible slot + effective `CONTROL`; `CAP_DROP`/cap-mask/direct namespace/console/signal/service scans honor restrictions. Added exact-slot fork copying (`finte_cap_install_cap_at`) so fork preserves capability indices and restriction masks; child Threads inherit/intersect creator masks. | `src/include/finte/{abi.h,base.h,object.h}`, `src/core/{cap.c,flow.c,process.c,verb.c,pathsvc.c,service.c}` | Host `flow threads/fuel` restriction assertions (effective rights, hidden slot denial, narrowed install, visible-only masking) and `ABI contract` pass; `make test` 32 passed. |
 | Native ABI, userlib and SDK | `THREAD_CREATE` (231) accepts flag bit 0 `FINTE_THREAD_CREATE_RESTRICT` with a4 `cap_slots` and a5 `cap_rights`; invalid flag/rights bits are rejected, creators cannot widen their own restrictions, and `thread_create_restricted()` wraps the masked creation. Added `FINTE_ABI_FEATURE_THREAD_CAPS` (bit 15), extending the supported feature mask to `0xffff` (now `0x7ffff` with `NS_MOUNTS`/`FS_BRIDGE`/`IPC_CAP_MSG`); SDK probe requires it. Extended `thread.elf` on x86_64/arm64 with slot-restricted worker (hidden slot `flow_info`/`cap_drop` denial, no free visible slot install denial, nested-Thread inheritance) and rights-restricted worker (console WRITE denial, narrowed self-cap install), plus raw invalid-rights rejection. | `src/include/finte/abi.h`, `src/core/{flow.c,process.c}`, `src/user/lib/{include/thread.h,thread.c}`, `src/user/thread.c`, `src/tests/test_main.c`, `sdk/examples/abi_probe.c` | `make abi-test` `abi: PASS`/`thread=OK`; `make arm64-test` `arm64 abi: PASS`; `make sdk-test` `native SDK ABI test: OK`; host tests 32 passed; `make kernel` x86 BIOS kernel 388,544 bytes (<0x60000). |
-| Documentation | Updated ABI/syscall/SDK/userlib/capability/Flow/Thread/ADR/testing/README/UPDATE/status docs for restriction masks, inheritance, install narrowing and feature bit `THREAD_CAPS`; per-Thread capability restrictions removed from deferred lists (private per-Thread capability tables remain future work). | `docs/**`, `README.md`, `docs/UPDATE.md` | `make docs-check` OK. |
+| Documentation | Updated ABI/syscall/SDK/userlib/capability/Flow/Thread/ADR/testing/README/UPDATE/status docs for restriction masks, inheritance, install narrowing and feature bit `THREAD_CAPS`; per-Thread capability restrictions removed from deferred lists (private per-Thread capability tables were implemented in the following pass). | `docs/**`, `README.md`, `docs/UPDATE.md` | `make docs-check` OK. |
 
 ## Implemented in this pass — per-Thread signal state
 
@@ -367,6 +377,9 @@ make arm64-uefi-driver-test
 make account-test
   account isolation test: OK
 
+make kernel
+  x86 BIOS kernel: 377,024 bytes (< 0x60000)
+
 make docs-check
   docs consistency check: OK
 ```
@@ -392,13 +405,13 @@ restart re-delegation.
   (`223-229`, `231-238`) and `<thread.h>` wrappers are implemented with
   capability checks, per-Thread exit/join codes, per-Thread TLS base
   (`THREAD_SET_TLS`/`GET_TLS`), per-Thread signal masks/altstack and saved
-  signal frames, per-Thread capability restriction masks (visible slot mask +
-  rights ceiling, inherited/intersected and enforced centrally), process-exit/
-  fault sibling cancellation and Flow Group lifecycle over Flow capabilities;
-  `thread.elf` and `linux-sigthread.elf` cover them. Threads still share the
-  Flow capability table and address space; private per-Thread capability
-  tables, group Fuel accounting/nesting and dedicated Thread objects remain
-  future work.
+  signal frames, private per-Thread 32-slot capability tables copied from their
+  creators with Thread-local FS bindings and capability restriction masks
+  (visible slot mask + rights ceiling, inherited/intersected and enforced
+  centrally), process-exit/fault sibling cancellation and Flow Group lifecycle
+  over Flow capabilities; `thread.elf` and `linux-sigthread.elf` cover them.
+  Threads share the Flow address space and file table; group Fuel
+  accounting/nesting and dedicated Thread objects remain future work.
 - **Linux compatibility mapping:** `clone(CLONE_VM)` still creates a separate
   compatibility Flow per Linux thread sharing `fproc_t`; this documented
   mapping preserves x86_64-only Linux/pthread compatibility and is not yet
@@ -450,8 +463,8 @@ restart re-delegation.
   capability contract in `finte_abi.h`, adds `ABI_INFO` negotiation and ships a
   self-contained SDK with a QEMU-run sample app; remaining limits are separate
   unidirectional endpoint objects, move semantics, preemptive endpoint
-  revocation, ring-3 status/value wrapper, private per-Thread capability
-  tables, wider driver/platform/SMMU enforcement coverage and later roadmap
+  revocation, ring-3 status/value wrapper, dedicated Thread objects, wider
+  driver/platform/SMMU enforcement coverage and later roadmap
   phase T5.4 governance noted in the driver/threat/platform docs. The
   compatibility runtime boundary (`T5.2`) is
   isolated under `src/compat/`: the capability persona translates through

@@ -128,9 +128,10 @@ no `unmap` verb, and no arm64 user mapping.
   node references exist.
 - Queued Channel messages may carry Arena capabilities; the Channel retains
   the node reference while the message is queued.
-- A user process may hold a scoped Arena capability and a mapping; process
-  teardown releases its page tables and capability table, but the Arena object
-  remains until its node references are gone.
+- A user process Thread may hold a scoped Arena capability and a mapping;
+  Thread release or process teardown clears the affected Thread capability
+  tables and page tables, but the Arena object remains until its node
+  references are gone.
 - An Arena capability does not grant access to another Arena or to the owning
   Flow's other resources.
 

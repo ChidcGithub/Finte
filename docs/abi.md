@@ -222,16 +222,18 @@ cannot allocate or free inside it.
 
 ### Capability ABI rules (v1.0)
 
-- **No ambient authority.** New Flows have empty capability tables; launcher
-  roles install explicit bundles (apps: read-only namespace + RW console;
-  shell: writable namespace + console; init: read-only root namespace +
-  write-only console + device-manager cap + a scoped `/tmp` writable namespace
-  view used only for explicit filesystem-service delegation; Linux: its own
-  explicit policy).
+- **No ambient authority.** New Flows start with an empty primary-Thread
+  capability table; each Thread owns a private 32-slot table copied from its
+  creator at `THREAD_CREATE` (drops and installs are Thread-local). Launcher
+  roles install explicit bundles into the launched Flow's primary Thread (apps:
+  read-only namespace + RW console; shell: writable namespace + console; init:
+  read-only root namespace + write-only console + device-manager cap + a
+  scoped `/tmp` writable namespace view used only for explicit
+  filesystem-service delegation; Linux: its own explicit policy).
 - **Indices are authority, handles are not.** Kernel objects have
   generation-checked `fhandle_t` identifiers, but user operations always take
-  16-bit indices in the caller’s Flow capability table. Indices are local to
-  a Flow and never accepted across processes.
+  16-bit indices in the caller’s Thread capability table. Indices are local to
+  a Thread and never accepted across processes or sibling Threads.
 - **Rights are monotonic.** `FINTE_R_*` rights are frozen in this ABI: bits 0-7
   core (`READ`, `WRITE`, `SEND`, `RECV`, `EXEC` reserved, `GRANT`, `CONTROL`,
   `SIGNAL` reserved), bits 8-13 device resources (`MMIO`, `IRQ`, `DMA`,
@@ -249,8 +251,12 @@ cannot allocate or free inside it.
   advances a node’s epoch, invalidating other copies node-wide while keeping
   the caller’s cap current; device release/owner exit advances the device node
   epoch. Transitive revocation domains remain future work.
-- **Inheritance.** Fork copies the Flow cap table by value with node refs;
-  exec preserves Flow capabilities and drops `FD_CLOEXEC` descriptors. No
+- **Inheritance.** Thread creation copies the creator Thread's table by value
+  with node refs, intersects slot/rights restrictions (hidden entries remain
+  in the copy but stay unusable), and copies the creator's FS-service binding.
+  Fork/clone copies the creating Thread's table, restriction masks and FS
+  binding into the child Flow's primary Thread. Exec preserves the executing
+  Thread's capabilities and binding and drops `FD_CLOEXEC` descriptors. No
   exec-time ambient grants are added.
 - **Services and endpoints.** Service registration/lookup requires a readable
   namespace scope, stores owner PID/scope, exposes narrowed client rights,
@@ -377,25 +383,32 @@ syscall verbs and `<thread.h>` wrappers:
 
 `finte_flow_info_t` mirrors `fflow_info_t` exactly (80 bytes): `handle`,
 `state`, `persona`, `fuel`, `fuel_max`, `caps`, `pad`, `name[24]`, `mode`,
-`threads`, `live_threads`, `running_threads`, `flags` and `pad2`. `THREAD_CREATE`
+`threads`, `live_threads`, `running_threads`, `flags` and `pad2`. `caps`
+reports the queried Thread's capability-table count (the calling Thread for
+the caller's own Flow; the target Flow's primary Thread for
+`FLOW_INFO_CAP`). `THREAD_CREATE`
 accepts an executable user entry, a 16-byte-aligned writable user stack
 boundary and `arg` delivered in the first argument register; raw entries must
 not return (call `THREAD_EXIT`) while the `<thread.h>` wrapper supplies a
 trampoline that calls `fn(arg)` and exits the Thread with code 0. Thread IDs
 are 1-based; new Threads receive the next free ID + 1. Threads share their
-Flow's address space, file table and capability table; creating a Thread grants
-no authority. `flags` bit 0 (`FINTE_THREAD_CREATE_RESTRICT`) enables per-Thread
-capability restrictions: `cap_slots` (a4) is a 32-bit mask of Flow capability
-slots the Thread may see, and `cap_rights` (a5) is a rights ceiling
-(`FINTE_R_*` subset of `0x3fff`; invalid high bits are rejected). Restrictions
-are intersected with the creator's own restrictions, inherited by child Threads
-and cannot be widened; when bit 0 is clear, a4/a5 are ignored and the Thread
-inherits the creator's restrictions. Every capability check applies the slot
-mask and intersects the stored rights with the ceiling; `finte_cap_check`
-returns the effective narrowed rights, grants/derived copies preserve only
-those rights, capability installs choose visible free slots and narrow stored
-rights to the ceiling, and hidden slots cannot be dropped/masked/revoked.
-`THREAD_CREATE` always inherits the creator's blocked signal mask as well.
+Flow's address space and file table but each Thread owns a private 32-slot
+capability table copied from its creator (plus a copy of the creator's
+FS-service binding); creating a Thread grants no authority, and drops/installs
+in one Thread do not affect siblings or the creator. `flags` bit 0
+(`FINTE_THREAD_CREATE_RESTRICT`) enables per-Thread capability restrictions:
+`cap_slots` (a4) is a 32-bit mask of Thread capability slots the Thread may
+see, and `cap_rights` (a5) is a rights ceiling (`FINTE_R_*` subset of
+`0x3fff`; invalid high bits are rejected). Restrictions are intersected with
+the creator's own restrictions, inherited by child Threads and cannot be
+widened; when bit 0 is clear, a4/a5 are ignored and the Thread inherits the
+creator's restrictions. Hidden entries are still copied into the private
+table but every capability check applies the slot mask and intersects stored
+rights with the ceiling; `finte_cap_check` returns the effective narrowed
+rights, grants/derived copies preserve only those rights, capability installs
+choose visible free slots and narrow stored rights to the ceiling, and hidden
+slots cannot be dropped/masked/revoked. `THREAD_CREATE` always inherits the
+creator's blocked signal mask as well.
 Each Thread has an independent user TLS base (`THREAD_SET_TLS`
 239 / `THREAD_GET_TLS` 256; x86_64 IA32_FS_BASE / arm64 TPIDR_EL0) restored by
 the scheduler on every Thread switch; a new Thread starts with TLS base 0 and
@@ -469,17 +482,19 @@ Native ring-3 additions for Thread/Flow/Flow-group control:
   a new Flow namespace capability with the union of source/mount rights (max
   12 mounts; duplicate virtual paths invalid; creators cannot widen their
   held namespace/mount rights). `FS_BIND(req_cap, rep_cap, 0)` binds validated
-  SEND/RECV channel or endpoint caps to the Flow: legacy native/Linux
+  SEND/RECV channel or endpoint caps to the calling Thread (the binding is
+  inherited by Thread creation/fork and preserved by exec): legacy native/Linux
   `open`/path `stat`/`exec`/`exec_args`/`dynsvc`/`uselib` and Linux
   `openat`/`stat`/`execve`/`uselib` then route through the user-space FS
   service over chunked 32-byte channel packets (96-byte path bound),
   object-bound file caps and client credentials. Each kernel-bridge request
   attaches a private reply endpoint capability (using the extended
-  `IPC_RECV_CAP` form in the service) so concurrent bound flows cannot consume
-  each other's replies. The kernel launcher installs a per-launch FS service's
-  client endpoints at slots `FINTE_ABI_FS_BRIDGE_REQ_CAP`/`REP_CAP` (30/31)
-  and drops all direct path fallbacks: unbound or stale-bound Flows fail
-  closed for runtime path calls. `pathsvc.c` is narrowed to low-level FS
+  `IPC_RECV_CAP` form in the service) so concurrent bound Threads cannot
+  consume each other's replies. The kernel launcher installs a per-launch FS
+  service's client endpoints in the launched Flow's primary Thread at slots
+  `FINTE_ABI_FS_BRIDGE_REQ_CAP`/`REP_CAP` (30/31) and drops all direct path
+  fallbacks: unbound or stale-bound Threads fail closed for runtime path
+  calls. `pathsvc.c` is narrowed to low-level FS
   service primitives and namespace helpers; direct initrd loading is only the
   kernel bootstrap for the initial process image and FS service. Initrd
   entries, mounted disk files and the bounded in-memory `/tmp` ramfs use

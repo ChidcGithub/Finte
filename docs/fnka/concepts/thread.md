@@ -5,14 +5,14 @@
 > Serial and Parallel modes, joinable Thread IDs, suspend/cancel quiescence and
 > fault escalation. Native syscalls `THREAD_CREATE`/`JOIN`/`EXIT` (231-233),
 > `THREAD_SET_TLS`/`GET_TLS` (239/256) and `<thread.h>` wrappers start
-> user-mode Threads sharing their Flow's address space and capability table
-> with independent per-Thread TLS bases and signal state (blocked masks and
-> saved handler frames; Linux-compat altstacks are also per Thread; native
-> `SIGPROCMASK`/`SIGRETURN` operate on the calling Thread, while handlers and
-> pending signals stay Flow/process-wide), plus immutable per-Thread
-> capability restrictions (visible slot mask + rights ceiling, inherited and
-> intersected on creation). Per-Thread private capability tables remain future
-> work.
+> user-mode Threads sharing their Flow's address space and file table; each
+> Thread owns a private 32-slot capability table copied from its creator and a
+> Thread-local FS-service binding, independent per-Thread TLS bases and signal
+> state (blocked masks and saved handler frames; Linux-compat altstacks are
+> also per Thread; native `SIGPROCMASK`/`SIGRETURN` operate on the calling
+> Thread, while handlers and pending signals stay Flow/process-wide), plus
+> immutable per-Thread capability restrictions (visible slot mask + rights
+> ceiling, inherited and intersected on creation).
 >
 > **Normative for:** the CPU execution entity, its relationship to a Flow,
 > scheduling state and lifetime.
@@ -41,11 +41,12 @@
    dispatch, wakes/moves waits to the reaper path, and waits for running
    Threads to leave the scheduler before external terminate returns; it never
    destroys a running stack asynchronously.
-7. **Flow-owned capabilities with per-Thread restriction filters.** Every
-   Thread executes with its Flow's capability table narrowed by immutable
-   `cap_slots` and `cap_rights` masks; Thread creation grants no authority and
-   child restrictions are intersected with the creator's. Private per-Thread
-   capability tables remain deferred.
+7. **Private per-Thread capability tables with restriction filters.** Every
+   Thread owns a private 32-slot capability table copied from its creator at
+   creation/fork, narrowed by immutable `cap_slots` and `cap_rights` masks;
+   Thread creation grants no authority, later drops/installs stay Thread-local,
+   and child restrictions are intersected with the creator's. Hidden entries
+   remain in the copy but stay inaccessible.
 8. **Threads are joinable by bounded ID.** `finte_flow_thread_join(flow, id,
    &code)` waits for exit and returns the exit/termination code; IDs may be
    reused after a Thread exits.
@@ -58,27 +59,32 @@ A **Thread** is the entity the scheduler dispatches onto a CPU. It owns:
 - scheduling state, priority, quantum and runtime cycles;
 - assigned CPU affinity and queue linkage;
 - blocked/wake state, Channel/Flow wait links and pipeline wait links;
+- a private 32-slot capability table (`caps[]`/`cap_count`) copied from its
+  creator, a Thread-local FS-service binding (`fs_req_cap`/`fs_rep_cap`/
+  `fs_bound`), and immutable capability restriction masks (`cap_slots`/
+  `cap_rights`);
 - per-Thread TLS base, blocked/saved signal masks, saved signal-handler trap
-  frame, Linux-compat alternate signal stack, and immutable capability
-  restriction masks (`cap_slots`/`cap_rights`);
+  frame, and Linux-compat alternate signal stack;
 - optional entry function and argument for secondary Threads.
 
-A Thread does **not** own signal actions/pending sets, capabilities, Fuel,
-Channels, Arenas, persona or task exit state. Signal actions and pending sets
-belong to the process/Flow; capabilities, Fuel and task state belong to the
-owning Flow. Every Thread executes in the Flow's authority context.
+A Thread does **not** own signal actions/pending sets, Fuel, Channels, Arenas,
+persona or task exit state. Signal actions and pending sets belong to the
+process/Flow; Fuel, persona and task state belong to the owning Flow;
+capability tables and FS bindings belong to each Thread and are released with
+it or when its Flow exits.
 
 ## 2. Relationship to a Flow
 
 ```text
 Flow
- ├── capability set
  ├── Fuel budget (shared)
- ├── Channels / Arenas (via caps)
  ├── lifecycle state, persona, exit code
+ ├── Channels / Arenas (via Thread caps)
  └── Threads (bounded set, <= 8 live records)
-      ├── Thread 1 (primary): ctx, stack, CPU, scheduling state, entry=prog
-      └── Thread 2..: ctx, stack, CPU, scheduling state, entry/arg
+      ├── Thread 1 (primary): ctx, stack, CPU, scheduling state, entry=prog,
+      │                       private caps[], FS binding, TLS/signals
+      └── Thread 2..: ctx, stack, CPU, scheduling state, entry/arg,
+                      private caps[], FS binding, TLS/signals
 ```
 
 Rules:
@@ -88,8 +94,9 @@ Rules:
 - A Serial Flow allows at most one executing/dispatched Thread at a time.
 - A Parallel Flow allows multiple Threads to execute simultaneously on
   different CPUs.
-- Creating a Thread does not create authority, Fuel, capability slots, or new
-  Channels/Arenas.
+- Creating a Thread copies the creator's capability table and FS binding with
+  intersected restrictions, but creates no authority, Fuel, or new
+  Channels/Arenas; later drops/installs are Thread-local.
 - A Thread cannot outlive its owning Flow; the Flow finalizer runs after the
   last live Thread is reaped.
 - A Thread fault or self-terminate has the explicit whole-Flow escalation
@@ -115,6 +122,8 @@ Rules:
 | Priority / quantum | `priority`, `quantum` (default `FINTE_FUEL_QUANTUM`) |
 | Runtime | `cycles`; Flow `stats` aggregates slices/fuel across Threads |
 | Fuel | Flow `fuel`, `fuel_max` (shared by all Threads) |
+| Capability table | `caps[]`, `cap_count`, `cap_slots`, `cap_rights` (private to each Thread) |
+| FS binding | `fs_req_cap`, `fs_rep_cap`, `fs_bound` (private to each Thread) |
 | Join/exit records | Flow `thread_started_mask`, `thread_done_mask`, `thread_exit_code[]` |
 | Linux compatibility | `linux_tid`, `clear_child_tid`, `initial_fs_base`, `linux_frame[]` |
 
@@ -190,8 +199,10 @@ release, user process cleanup, waiter wake, capability drop, `flows_finished`).
   `finte_flow_thread_create(flow, name, entry, arg, priority, cpu, &out_id)`.
   `priority` is accepted in the low bands; `cpu` pins the Thread when it is
   below the online CPU count, otherwise the round-robin assignment is kept.
-- A created Thread executes with the Flow's capability context; `cap_count`
-  and the capability table are unchanged.
+- A created Thread receives a private copy of the creator Thread's capability
+  table and FS-service binding with intersected restriction masks; the
+  creator's table and sibling Thread tables are unchanged, and later drops or
+  installs in either Thread are independent.
 - `finte_flow_thread_join(flow, id, &code)` waits cooperatively for a Thread's
   done record and returns its exit code. Self-join returns
   `FINTE_ERR_DEADLOCK`; invalid IDs return `FINTE_ERR_NOENT`; pre-start join
@@ -227,8 +238,9 @@ Fault policy:
 ## 8. Invariants
 
 1. A Thread belongs to exactly one Flow for its lifetime.
-2. A Thread never has broader capability authority than its Flow; Thread
-   creation adds no authority.
+2. A Thread never has broader capability authority than its creator or its
+   restriction masks; Thread creation adds no authority and drops/installs stay
+   Thread-local.
 3. A Thread is never simultaneously running on two CPUs.
 4. A Thread is not freed while it is running, blocked or queued; context and
    stack are released by the scheduler finalizer after switching away.
@@ -264,12 +276,15 @@ an executable user entry and 16-byte-aligned writable user stack, creates a
 Thread in the caller Flow (IDs 1-based, grants no capability) and enters
 ring 3/EL0 with `arg` in the first argument register. `flags` bit 0
 (`FINTE_THREAD_CREATE_RESTRICT`) enables the per-Thread capability masks:
-`cap_slots` limits visible Flow capability slots and `cap_rights` is the
+`cap_slots` limits visible Thread capability slots and `cap_rights` is the
 rights ceiling; both are intersected with the creator's masks and inherited by
 child Threads. With bit 0 clear the masks are ignored and inherited unchanged;
-invalid `flags`/`cap_rights` bits fail. Checks return effective narrowed
-rights, derived installs/grants preserve no broader rights, installs use
-visible free slots, and hidden slots cannot be dropped/masked/revoked.
+invalid `flags`/`cap_rights` bits fail. The Thread also receives a private copy
+of the creator's 32-slot table and FS binding; hidden entries remain in the
+copy but are inaccessible. Checks return effective narrowed rights, derived
+installs/grants preserve no broader rights, installs use visible free slots,
+and hidden slots cannot be dropped/masked/revoked; drops/installs remain local
+to that Thread.
 `THREAD_JOIN(tid, out_code*)` waits and returns
 the per-Thread exit code; `THREAD_EXIT(code)` exits only the calling Thread.
 `FLOW_SELF_CAP` installs explicit `READ|CONTROL|SIGNAL|GRANT` rights on the
@@ -291,9 +306,9 @@ a user trampoline that exits with code 0 when `fn` returns.
 
 Next stages / partial items:
 
-1. Private per-Thread capability tables or dedicated Thread objects if needed
-   by a future ABI (Thread handles remain Flow-scoped IDs; Flow/Group control
-   capabilities and per-Thread restriction masks are explicit/implemented).
+1. Dedicated Thread objects if needed by a future ABI (Thread handles remain
+   Flow-scoped IDs; private per-Thread capability tables, Flow/Group control
+   capabilities and per-Thread restriction masks are implemented).
 2. Reconcile Linux compatibility threads with the native multi-Thread Flow
    model or keep the documented separate compatibility mapping.
 3. Add user-space synchronization primitives and SMP stress/lockdep tests for
@@ -303,8 +318,8 @@ Next stages / partial items:
 ## 10. Remaining open questions
 
 - Whether Threads are joinable, detached, or both at the user ABI level.
-- Whether private per-Thread capability tables or dedicated Thread objects
-  are needed beyond the implemented Flow-table restriction masks.
+- Whether dedicated Thread objects are needed beyond Flow-scoped IDs; private
+  per-Thread capability tables and restriction masks are implemented.
 - How cancellation interacts with in-flight kernel operations and IPC across
   all architectures.
 - Whether Thread migration of individual Threads should be exposed to users.
@@ -317,10 +332,12 @@ Next stages / partial items:
 
 - `src/tests/test_main.c`: 32 host tests, including `flow/thread split`,
   `flow lifecycle`, `flow threads/fuel`, `flow suspend/cancel` and
-  `flow groups`; they verify Serial non-overlap, Parallel overlap, shared
-  capability context, shared Fuel/epoch math, join codes and deadlock
-  rejection, suspend with pending Channel waits, terminate quiescence/waiters/
-  capability drop, fault escalation, and group suspend/resume/terminate.
+  `flow groups`; they verify Serial non-overlap, Parallel overlap, copied
+  private capability tables with Thread-local drops/installs and post-creation
+  isolation, restriction masks, shared Fuel/epoch math, join codes and
+  deadlock rejection, suspend with pending Channel waits, terminate
+  quiescence/waiters/capability drop, fault escalation, and group
+  suspend/resume/terminate.
 - `make selfcheck`: 9 sections, 435 core checks pass on the host.
 - `make arm64-test`: 4-CPU arm64 boot with 9-section self-check and dedicated
   SMP Flow test `arm64 smp flow: serial=OK parallel=OK fuel=OK status=OK
@@ -331,10 +348,11 @@ Next stages / partial items:
   existing process, pthread/Linux compatibility, a.out and shell pipelines
   remain green. `thread.elf` (`[thread] OK`, `abi] ... thread=OK ...`) runs in
   both the x86_64 1-CPU and arm64 4-CPU ABI suites and exercises native
-  Thread create/join/exit codes, per-Thread TLS base isolation, blocked
-  signal-mask inheritance/isolation/delivery and capability slot/rights
-  restriction isolation with nested-Thread inheritance across scheduler
-  switches, process-exit/fault sibling cancellation, Flow capability-checked control and
+  Thread create/join/exit codes, per-Thread TLS base isolation, private
+  per-Thread capability-table drop/install isolation, blocked signal-mask
+  inheritance/isolation/delivery and capability slot/rights restriction
+  isolation with nested-Thread inheritance across scheduler switches,
+  process-exit/fault sibling cancellation, Flow capability-checked control and
   Flow Groups over a capability-transferred child Flow. The raw
   `linux-sigthread.elf` fixture in `make linux-test` checks Linux
   `clone(CLONE_VM)` per-Thread signal mask and `sigaltstack` isolation.

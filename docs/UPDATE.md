@@ -2,6 +2,35 @@
 
 Short notes only. GitHub releases carry the per-commit changes.
 
+## 2026-12-16 — private per-Thread capability tables
+
+- Moved the 32-slot capability table (`caps[]`/`cap_count`) and FS-service
+  binding (`fs_req_cap`/`fs_rep_cap`/`fs_bound`) from `fflow_t` to `fthread_t`.
+  Every Thread now owns a private capability table; Thread creation copies the
+  creator Thread's table and binding, intersects `cap_slots`/`cap_rights`, and
+  keeps hidden entries present-but-inaccessible. Fork/clone copies the creating
+  Thread's table, masks and binding into the child Flow's primary Thread; exec
+  preserves the executing Thread's table/binding; Thread release and Flow exit
+  clear the affected tables (`finte_cap_clear_thread`/`finte_cap_drop_all`).
+- Central capability operations resolve the running Thread when it belongs to
+  the target Flow, otherwise the Flow's primary Thread. Checks, installs,
+  grants/dups, drops, masking, revocation, flow-info cap counts, namespace/
+  console/signal/service scope scans, FS bridge requests and `FS_BIND` now use
+  the target Thread's private table; cross-Flow `CAP_GRANT` installs into the
+  target Flow's primary Thread. `finte_cap_install_cap_at` remains available
+  for exact-slot internal installs.
+- Added host `flow threads/fuel` isolation coverage: a worker drops and
+  replaces slot 0, the parent's slot 0 stays intact, the parent installs a new
+  slot after worker creation, and the existing worker cannot observe that
+  later parent install. Extended `thread.elf` on x86_64/arm64 with a ring-3
+  worker that drops its copied capability and installs/drops a local self
+  capability while the main Thread's capabilities remain valid.
+- Updated `thread.h`, `object.h` comments, README, ABI/services/SDK/userlib/
+  architecture/ADR/FNKA/testing/status docs for private per-Thread tables,
+  Thread-local FS bindings and the `flow_info.caps` Thread-table count.
+- Size/build: added `-Os` rules for `lfc1.o`/`ext4.o`/`ntfs.o` in the x86
+  kernel; `make kernel` is 377,024 bytes (< 0x60000).
+
 ## 2026-12-16 — kernel-managed FS bootstrap bridges and pathsvc narrowing
 
 - Removed the unbound kernel path adapter fallback: `usermode_run_common`
@@ -82,7 +111,8 @@ Short notes only. GitHub releases carry the per-commit changes.
 ## 2026-12-16 — per-Thread capability restrictions
 
 - Added immutable per-Thread capability restrictions: `fthread_t.cap_slots`
-  (visible Flow capability-slot bitmask) and `cap_rights` (rights ceiling).
+  (visible capability-slot bitmask; later applied to private per-Thread tables)
+  and `cap_rights` (rights ceiling).
   `finte_cap_check()` applies the slot mask and intersects stored rights with
   the ceiling, returning effective rights; derived grants/copies preserve only
   effective rights; capability installs choose visible free slots and narrow
@@ -103,7 +133,8 @@ Short notes only. GitHub releases carry the per-commit changes.
   drop/`flow_info` denial and narrowed self-cap install checks.
 - Updated capability/Flow/Thread/ABI/syscall/SDK/userlib/ADR/testing/README/
   UPDATE/status docs; x86 BIOS kernel remains 388,544 bytes (< 0x60000).
-  Private per-Thread capability tables remain future work.
+  Private per-Thread capability tables remained future work at that pass
+  (implemented in the following private per-Thread capability-table pass).
 
 ## 2026-12-16 — per-Thread signal masks and altstack
 
@@ -185,9 +216,10 @@ Short notes only. GitHub releases carry the per-commit changes.
   wrappers), `CAP_TYPE_FLOW`/`CAP_TYPE_FLOW_GROUP` and
   `CAP_RIGHT_EXEC`/`SIGNAL` constants.
 - Native user process Flows now run in Parallel mode so created Threads can
-  execute concurrently on SMP while sharing the Flow address space, file table
-  and capability table; process exit and fatal Thread faults cancel sibling
-  Threads before finalization.
+  execute concurrently on SMP while sharing the Flow address space and file
+  table (per-Thread private capability tables were added in a later pass);
+  process exit and fatal Thread faults cancel sibling Threads before
+  finalization.
 - Added `src/user/thread.c` (`thread.elf`) to the shared x86_64/arm64 process
   ABI suite (`[thread] OK`, `abi] ... thread=OK ...`) covering Thread
   create/join/exit codes, self/unknown joins, process exit and fatal-fault

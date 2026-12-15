@@ -346,7 +346,8 @@ static void st_caps(void)
     ST(flow_cap >= 0);
     ST(fx_cap_grant(sender, (uint16_t)flow_cap, (uint16_t)rd,
                     FINTE_R_READ).status == FINTE_OK);
-    ST(receiver->caps[0].rights == FINTE_R_READ);
+    fthread_t *rx_thread = finte_cap_target_thread(receiver);
+    ST(rx_thread && rx_thread->caps[0].rights == FINTE_R_READ);
     ST(fx_console_write(receiver, 0, "", 0).status == FINTE_ERR_PERM);
     ST(fx_cap_grant(sender, (uint16_t)flow_cap, (uint16_t)rd,
                     FINTE_R_READ | FINTE_R_WRITE).status == FINTE_ERR_PERM);
@@ -773,7 +774,7 @@ static void st_flow_lifecycle(void)
                                     NULL).status == FINTE_OK);
         ST(finte_flow_terminate(h2, 7).status == FINTE_OK);
         ST(f2->state == FINTE_FLOW_DEAD && f2->exit_code == 7);
-        ST(f2->cap_count == 0 && f2->thread_count == 0);
+        ST(finte_cap_table_count(f2) == 0 && f2->thread_count == 0);
         ST(f2->thread == NULL);
         ST(finte_node_type(ch) == FINTE_NODE_FREE);
         ST(!finte_flow_alive(h2));
@@ -1014,10 +1015,10 @@ static void st_flow_threads(void)
     ST(file != FINTE_HANDLE_NONE && capf != NULL);
     if (capf) {
         ST(finte_cap_install(capf, file, FINTE_R_READ) == 0);
-        ST(capf->cap_count == 1);
+        ST(finte_cap_table_count(capf) == 1);
         ST(finte_flow_thread_create(caph, "cap-w", st_th_cap_entry, NULL,
                                     0, 0, NULL).status == FINTE_OK);
-        ST(capf->cap_count == 1);
+        ST(finte_cap_table_count(capf) == 1);
         ST(finte_flow_start(caph).status == FINTE_OK);
         finte_run();
         ST(st_th_cap_ok == 2);
@@ -1219,7 +1220,7 @@ static void st_tm_controller(fflow_t *f)
     fflow_t *tf = finte_flow_lookup(st_tm_handle);
     st_tm_state = tf ? (int)tf->state : -1;
     st_tm_running = tf ? (int)tf->running_threads : -1;
-    st_tm_caps = tf ? (int)tf->cap_count : -1;
+    st_tm_caps = tf ? (int)finte_cap_table_count(tf) : -1;
     int before = __atomic_load_n(&st_tm_counter, __ATOMIC_SEQ_CST);
     for (int i = 0; i < 4; i++) {
         fx_yield(f);
@@ -1549,7 +1550,8 @@ static void st_flow_suspend_groups(void)
         ST(finte_flow_group_count(st_grp_handle) == 2);
         ST(finte_flow_group_add(st_grp_handle, st_grp_h1).status == FINTE_OK);
         ST(finte_flow_group_count(st_grp_handle) == 2);
-        ST(g1->cap_count == 0 && g2->cap_count == 0);
+        ST(finte_cap_table_count(g1) == 0 &&
+           finte_cap_table_count(g2) == 0);
         ST(finte_flow_start(st_grp_h1).status == FINTE_OK);
         ST(finte_flow_start(st_grp_h2).status == FINTE_OK);
         ST(finte_flow_start(gc).status == FINTE_OK);

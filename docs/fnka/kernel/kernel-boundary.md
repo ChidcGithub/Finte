@@ -89,8 +89,9 @@ table. Verbs are serialized by the global core lock.
 ### Capability validation
 
 Every cross-boundary operation that touches an object must validate a
-capability in the calling Flow's table. The kernel never trusts a raw object
-handle supplied by userland as authority.
+capability in the calling Thread's private table (or, for Flow-targeted
+control operations, the target Flow's primary Thread table). The kernel never
+trusts a raw object handle supplied by userland as authority.
 
 ### User memory access
 
@@ -179,9 +180,11 @@ services, not the interrupt controller, timer or boot console.
 - The native syscall ABI is frozen at v1.0 with `ABI_INFO` negotiation and
   additive feature bits; a ring-3 status/value wrapper remains future work.
   Per-Thread TLS base (`THREAD_SET_TLS`/`GET_TLS`), per-Thread signal state
-  (`SIGPROCMASK`/`SIGRETURN`; actions/pending sets stay Flow/process-wide) and
-  immutable per-Thread capability restriction masks (`THREAD_CREATE` flag bit
-  0 / `thread_create_restricted`; supported features `0x7ffff` including
+  (`SIGPROCMASK`/`SIGRETURN`; actions/pending sets stay Flow/process-wide),
+  private per-Thread 32-slot capability tables copied from the creator at
+  Thread creation/fork with Thread-local FS bindings, and immutable per-Thread
+  capability restriction masks (`THREAD_CREATE` flag bit 0 /
+  `thread_create_restricted`; supported features `0x7ffff` including
   `IPC_CAP_MSG`) are implemented; composite mount views
   (`NS_COMPOSE`/`FS_RESOLVE`) and the `FS_BIND` bridge route native/Linux
   legacy path callers through explicit user-space FS-service endpoints.

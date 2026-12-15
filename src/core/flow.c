@@ -24,6 +24,8 @@ static fthread_t *thread_alloc(fflow_t *f)
         t->quantum = FINTE_FUEL_QUANTUM;
         t->cap_slots = FINTE_CAP_SLOTS_ALL;
         t->cap_rights = FINTE_R_ALL;
+        t->fs_req_cap = -1;
+        t->fs_rep_cap = -1;
         uint32_t ncpu = hal_cpu_count();
         if (ncpu == 0) {
             ncpu = 1;
@@ -129,6 +131,7 @@ void finte_thread_release(fthread_t *t)
     if (!t || !t->in_use) {
         return;
     }
+    finte_cap_clear_thread(t);
     if (t->release_space) {
         finte_as_unref(t->release_space);
         t->release_space = NULL;
@@ -282,6 +285,9 @@ static void flow_finalize_locked(fflow_t *f, fthread_t *last, int code)
         }
     }
     flow_wake_waiters_locked(f);
+    if (last) {
+        finte_cap_clear_thread(last);
+    }
     finte_cap_drop_all(f);
     f->serial_scheduled = NULL;
     f->serial_head = NULL;
@@ -384,8 +390,6 @@ fhandle_t finte_flow_create_mode(const char *name, const fprogram_t *prog,
         finte_strlcpy(f->name,
                       name ? name : (prog && prog->name ? prog->name : "flow"),
                       sizeof(f->name));
-        f->fs_req_cap = -1;
-        f->fs_rep_cap = -1;
         for (int c = 0; c < FINTE_MAX_CAPS; c++) {
             f->linux.fd_cap[c] = -1;
         }
@@ -561,6 +565,7 @@ static fret_t flow_thread_create_impl(fhandle_t flow, const char *name,
         finte_core_unlock();
         return finte_ret(FINTE_ERR_LIMIT, 0);
     }
+    fthread_t *creator = finte_cap_target_thread(f);
     fthread_t *t = thread_alloc(f);
     if (!t) {
         finte_core_unlock();
@@ -569,8 +574,17 @@ static fret_t flow_thread_create_impl(fhandle_t flow, const char *name,
     t->id = (uint32_t)id;
     t->entry = entry;
     t->arg = arg;
-    t->cap_slots = cap_slots;
-    t->cap_rights = cap_rights & FINTE_R_ALL;
+    if (creator) {
+        (void)finte_cap_copy_thread(t, creator);
+        t->cap_slots = cap_slots & creator->cap_slots;
+        t->cap_rights = (cap_rights & creator->cap_rights) & FINTE_R_ALL;
+        t->fs_bound = creator->fs_bound;
+        t->fs_req_cap = creator->fs_req_cap;
+        t->fs_rep_cap = creator->fs_rep_cap;
+    } else {
+        t->cap_slots = cap_slots & FINTE_CAP_SLOTS_ALL;
+        t->cap_rights = cap_rights & FINTE_R_ALL;
+    }
     if (user_thread) {
         t->user_entry = user_entry;
         t->user_arg = user_arg;

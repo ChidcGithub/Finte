@@ -110,8 +110,10 @@ without pulling any library members.
   scoped by the caller's namespace capability and registered by owner PID;
   lookup installs a fresh slot with the registered rights, and owner exit
   removes service entries and closes registered service channels before reap.
-  Flow capabilities are copied on fork/clone and preserved across exec;
-  open-file handles are not yet passable over IPC.
+  Each Thread owns a private capability table copied from its creator at
+  Thread creation; fork/clone copies the creating Thread's table and FS
+  binding into the child's primary Thread, and exec preserves the executing
+  Thread's table and binding; open-file handles are not yet passable over IPC.
 - Open file capabilities follow renames through the disk manager and are
   invalidated when their pathname is unlinked, rather than retargeting a new
   file created at the old name.
@@ -147,8 +149,9 @@ without pulling any library members.
 - `thread.h` wraps native Thread/Flow/Flow-group syscalls `223-229` and
   `231-238`: `thread_create(fn, arg, stack_top)` stores a 16-byte trampoline
   record at the 16-byte-aligned `stack_top` and calls `fn(arg)` in a new
-  Thread sharing the Flow address space/capabilities; the Thread exits with
-  code 0 when `fn` returns (`thread_exit(code)` for explicit codes).
+  Thread sharing the Flow address space and file table while receiving a
+  private copy of the creator's capability table and FS binding; the Thread
+  exits with code 0 when `fn` returns (`thread_exit(code)` for explicit codes).
   `thread_join(tid, &code)` returns the per-Thread exit code; join-self,
   invalid IDs and null/bad entries return `-1`. `thread_set_tls(base)` and
   `thread_get_tls()` set/read the calling Thread's user TLS base (x86_64
@@ -178,12 +181,13 @@ not assume the following POSIX/libc behavior:
 - No POSIX `pthread` API, process groups, `sigaction`, or `fork`+`execve`
   POSIX wrappers in the library. Native Threads use `thread.h`
   (`thread_create`/`join`/`exit` plus `thread_set_tls`/`thread_get_tls`) with
-  caller-provided stacks and Flow-shared capability/address-space context;
-  per-Thread TLS base, signal masks and capability restrictions are
-  kernel-supported (`THREAD_SET_TLS`, raw `SIGPROCMASK`,
-  `thread_create_restricted`), but POSIX thread-local storage conventions and
-  pthread synchronization are not implemented. `fork()` + `exec_args()` is
-  the native process launch mechanism; `kill()` is a raw signal send.
+  caller-provided stacks, shared address-space context and private per-Thread
+  capability tables copied from the creator; per-Thread TLS base, signal masks
+  and capability restrictions are kernel-supported (`THREAD_SET_TLS`, raw
+  `SIGPROCMASK`, `thread_create_restricted`), but POSIX thread-local storage
+  conventions and pthread synchronization are not implemented. `fork()` +
+  `exec_args()` is the native process launch mechanism; `kill()` is a raw
+  signal send.
 - `FILE` supports only `r`/`rb`/`w`/`wb`; no append or update modes, no
   `fseek`/`ftell`/`rewind`/`ungetc`, and at most eight open `FILE *` objects
   with 256-byte buffers. `stdin` has line-oriented console input; there is no

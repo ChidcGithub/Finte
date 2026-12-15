@@ -1,11 +1,12 @@
 # FNKA concepts overview
 
 > **Status:** Partial — the five mechanisms exist; the multi-Thread Flow model
-> (Serial/Parallel, shared Fuel, lifecycle, Flow Groups) is implemented in the
-> core and exposed through capability-checked native ring-3 verbs. Several
-> ownership/policy refinements (transitive revocation, dedicated Thread
-> objects, private per-Thread capability tables) remain targets; runtime
-> path callers use explicit FS-service endpoints and unbound calls fail closed.
+> (Serial/Parallel, shared Fuel, lifecycle, Flow Groups) and private per-Thread
+> 32-slot capability tables copied from creators with restriction masks are
+> implemented in the core and exposed through capability-checked native ring-3
+> verbs. Several ownership/policy refinements (transitive revocation, dedicated
+> Thread objects, broader hardware validation) remain targets; runtime path
+> callers use explicit FS-service endpoints and unbound calls fail closed.
 >
 > **Scope:** Shared vocabulary and relationships. Individual contracts are in
 > the linked documents.
@@ -44,19 +45,22 @@ authority is granted, and what happens when a component fails.
 
 They are related but must not be collapsed:
 
-- A **Flow** holds or references capabilities, Fuel, Channels and Arenas.
-- A **Thread** executes a Flow; its CPU context is not the Flow identity.
-- A **Capability** is authority, not a name or a raw object ID.
+- A **Flow** owns shared Fuel, lifecycle state, a bounded Thread set, and
+  Channels/Arenas accessed through its Threads' capabilities.
+- A **Thread** executes a Flow and owns a private capability table copied
+  from its creator; its CPU context is not the Flow identity.
+- A **Capability** is authority, not a name or a raw object ID; capability
+  indices are local to each Thread.
 - A **Channel** carries messages; bulk data belongs in an Arena.
 - An **Arena** is memory; mapping it does not grant unrelated authority.
 
-## Target relationship model
+## Relationship model
 
 ```text
                  +----------------------+
                  |        Flow          |
-                 |  caps, fuel, state   |
-                 |  channels, arenas    |
+                 |  fuel, state         |
+                 |  bounded thread set  |
                  +----------+-----------+
                             |
               +-------------+-------------+
@@ -64,20 +68,25 @@ They are related but must not be collapsed:
         +-----v-----+               +-----v-----+
         |  Thread A |               |  Thread B |
         | CPU ctx   |               | CPU ctx   |
+        | caps[]    |               | caps[]    |
         +-----------+               +-----------+
 ```
 
 A Flow may have zero, one, or many Threads. A Serial Flow permits at most one
 Thread to execute at a time. A Parallel Flow permits more than one, with
-explicit synchronization and shared-budget rules.
+explicit synchronization and shared-budget rules. Each Thread starts with a
+copy of its creator's capability table and FS binding (intersected with its
+restriction masks); drops and installs remain local to that Thread.
 
-**Current implementation:** `fflow_t` owns caps, shared Fuel, Channel/Arena
-references, immutable concurrency mode, persona, lifecycle state and a bounded
-Thread set; `fthread_t` owns the context, stack, CPU affinity, ID, scheduler
-and blocking state. Flows support Serial and Parallel modes, joinable Threads,
-explicit suspend/resume/terminate quiescence, whole-Flow fault escalation and
-Flow Groups. Native ring-3 `THREAD_*`/`FLOW_*`/`FLOW_GROUP_*` verbs and
-`<thread.h>` wrappers expose Thread/Flow/Group control with capability checks.
+**Current implementation:** `fflow_t` owns shared Fuel, immutable concurrency
+mode, persona, lifecycle state and a bounded Thread set; `fthread_t` owns the
+context, stack, CPU affinity, ID, scheduler and blocking state, a private
+32-slot capability table copied from its creator (with `cap_slots`/`cap_rights`
+restrictions) and Thread-local FS-service bindings. Flows support Serial and
+Parallel modes, joinable Threads, explicit suspend/resume/terminate quiescence,
+whole-Flow fault escalation and Flow Groups. Native ring-3
+`THREAD_*`/`FLOW_*`/`FLOW_GROUP_*` verbs and `<thread.h>` wrappers expose
+Thread/Flow/Group control with capability checks.
 
 ## Principles
 
@@ -137,8 +146,9 @@ UEFI, ACPI, Device Tree, PCIe, interrupt controllers, timers and CPU startup.
 **Current implementation:** `src/include/finte/hal.h` is the common HAL.
 `src/arch/x86_64/` and `src/arch/arm64/` provide the two ports. Platform and
 architecture code are still mixed, and the arm64 HAL hard-codes QEMU `virt`
-devices. The scheduler now dispatches `fthread_t` objects; user-visible Thread
-handles and parallel Flows are not implemented.
+devices. The scheduler dispatches `fthread_t` objects; native ring-3
+Thread/Flow/Flow-group verbs, per-Thread TLS/signal state and private
+per-Thread capability tables are implemented on both architectures.
 
 ## Contract vocabulary
 
@@ -150,20 +160,25 @@ handles and parallel Flows are not implemented.
 - **Implemented / Partial / Proposed / Open:** Support labels defined in the
   [README](../README.md).
 
-## Current reading of the baseline
+## Current reading of the implementation
 
-The current kernel already has the vocabulary and much of the mechanism:
+The current kernel has the core mechanisms in place:
 
-- capability tables with per-Flow rights;
-- a Flow object with lifecycle, Fuel, caps, Channels and Arenas;
-- per-CPU run queues, affinity and migration;
-- ring-3 user processes on x86_64;
-- a common HAL and two architecture ports.
+- private per-Thread capability tables copied from creators with restriction
+  masks and Thread-local FS bindings;
+- multi-Thread Flow execution with immutable Serial/Parallel modes, shared
+  Fuel, lifecycle quiescence and Flow Groups;
+- per-CPU run queues, affinity and migration (work stealing remains disabled);
+- ring-3 user processes on x86_64 and arm64 with a frozen native ABI v1.0 and
+  SDK;
+- init/service supervisor, filesystem service, explicit device resource
+  capabilities and a ring-3 QEMU edu driver host;
+- a common HAL, shared core and two architecture ports with GICv2/GICv3,
+  SMMUv3 discovery/probe and bounded QEMU/ACPI/DTB platform discovery.
 
-What it does not yet have is the separation that makes the model durable:
-Threads, a stable native ABI, a unified boot handoff, cross-architecture
-interrupt/SMP parity, and a broader driver framework outside the kernel.
-
-The next architectural milestone is therefore **contracts and separation**, not
-more features. See the [Flow](flow.md) and [Thread](thread.md) documents for the
-central refactor.
+Remaining work is concentrated in physical arm64 hardware validation, live
+concurrent multi-SMMU/>4 GiB/wider-SID/MSI-ITS validation, migration of Linux
+`clone(CLONE_VM)` threads onto native multi-Thread Flows, broader stress and
+lockdep coverage, transitive revocation/revocation domains, and dedicated
+Thread objects where needed. See the [Flow](flow.md), [Thread](thread.md) and
+[Capability](capability.md) documents for the contracts.

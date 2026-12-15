@@ -9,7 +9,8 @@ architecture plan. They do not authorize a broad rewrite of working code.
 
 ## 1. Authority and security
 
-1. Every resource operation must obtain authority through a Flow capability
+1. Every resource operation must obtain authority through a capability in the
+   calling Thread's private table (or the target Flow's primary Thread table)
    with explicit rights, or through an explicitly documented kernel-internal
    privilege with a narrow trusted caller. Do not add ambient paths, UID/GID
    shortcuts, global name lookups, or implicit console/signal/device authority.

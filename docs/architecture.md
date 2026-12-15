@@ -135,9 +135,11 @@ Every Flow is created with a primary Thread; additional Threads are created
 with `finte_flow_thread_create()`, up to 8 live Thread records. Serial Flows
 dispatch at most one Thread at a time through a per-Flow FIFO queue; Parallel
 Flows may execute multiple Threads on different CPUs while sharing the Flow's
-Fuel and capability table. Each Thread owns its context, stack, CPU affinity,
-scheduler links, entry/argument, ID and blocking state. The Flow owns
-capabilities, Fuel, persona, lifecycle state, Thread set and task state.
+Fuel. Each Thread owns its context, stack, CPU affinity, scheduler links,
+entry/argument, ID, blocking state, a private 32-slot capability table copied
+from its creator (with immutable slot/rights restriction masks) and a
+Thread-local FS-service binding. The Flow owns Fuel, persona, lifecycle state,
+Thread set and task state.
 
 Flow control includes legal-transition checks for `start`, `suspend`,
 `resume`, `terminate` and `join`; external suspend/terminate waits for Thread
@@ -146,7 +148,9 @@ related Flows for lifecycle operations without granting authority. Native
 user processes run Parallel Flows and expose `THREAD_CREATE`/`JOIN`/`EXIT`
 (231-233), Flow capability/info/control (234-238) and Flow-group verbs
 (223-229) through `<thread.h>`; user Threads share the Flow address space and
-capability table and start with a caller-provided stack and explicit entry.
+file table, own private capability tables copied from their creator (drops and
+installs are Thread-local), and start with a caller-provided stack and
+explicit entry.
 Threads also own independent TLS bases, blocked signal masks, saved handler
 frames and immutable capability restriction masks (`THREAD_SET_TLS`/`GET_TLS`,
 native `SIGPROCMASK` and `THREAD_CREATE` flag bit 0 / `thread_create_restricted`

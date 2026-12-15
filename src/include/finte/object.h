@@ -127,11 +127,20 @@ struct fthread {
     uint64_t initial_fs_base;
     uint64_t linux_frame[20];
     uint8_t linux_frame_valid;
-    /* Immutable per-Thread capability view over the Flow capability table:
-     * bit i of cap_slots permits Flow slot i and cap_rights is the rights
-     * ceiling applied to every check and derived install. */
+    /* Private per-Thread capability table (copied from the creator Thread at
+     * creation) plus immutable restriction metadata: bit i of cap_slots
+     * permits local slot i and cap_rights is the rights ceiling applied to
+     * every check and derived install. */
+    fcap_t caps[FINTE_MAX_CAPS];
+    uint16_t cap_count;
     uint32_t cap_slots;
     uint32_t cap_rights;
+    /* Per-Thread FS-service binding endpoints (capability indices in this
+     * Thread's table). Inherited by Thread/fork copies and exec-preserved. */
+    int16_t fs_req_cap;
+    int16_t fs_rep_cap;
+    uint8_t fs_bound;
+    uint8_t fs_reserved[3];
     /* Per-Thread signal state: blocked/saved masks, alternate stack and the
      * saved trap frame restored by SIGRETURN. Handlers/dispositions and
      * pending signals remain Flow/process-wide in fproc_t. */
@@ -173,14 +182,12 @@ struct fflow {
     uint8_t suspended;
     uint8_t terminating;
     uint16_t slot;
-    uint16_t cap_count;
     uint32_t fuel;
     uint32_t fuel_max;
     uint32_t exit_code;
     int32_t terminate_code;
     fhandle_t self;
     const fprogram_t *prog;
-    fcap_t caps[FINTE_MAX_CAPS];
     fthread_t *thread;
     fthread_t *threads[FINTE_MAX_FLOW_THREADS];
     uint32_t thread_count;
@@ -197,10 +204,6 @@ struct fflow {
     struct fthread *waiters;
     fflow_stats_t stats;
     flinux_state_t linux;
-    int16_t fs_req_cap;
-    int16_t fs_rep_cap;
-    uint8_t fs_bound;
-    uint8_t fs_reserved[3];
     void *user;
     struct faddr_space *space;
     char name[FINTE_NAME_MAX];
@@ -442,8 +445,9 @@ fret_t finte_flow_thread_create_restricted(fhandle_t flow, const char *name,
 /* Create a user-mode Thread in an existing Flow. The kernel entry trampoline
  * switches to the Flow's shared address space and enters EL0/ring 3 at
  * user_entry with user_arg in the first argument register and user_stack as
- * the initial stack pointer. cap_slots/cap_rights are the inherited and
- * intersected per-Thread capability restrictions. */
+ * the initial stack pointer. The new Thread receives a private copy of the
+ * creator's capability table and FS binding; cap_slots/cap_rights are the
+ * inherited and intersected per-Thread capability restrictions. */
 fret_t finte_flow_thread_create_user(fhandle_t flow, fthread_entry_t entry,
                                      uint64_t user_entry, uint64_t user_arg,
                                      uint64_t user_stack, uint32_t priority,
@@ -496,6 +500,13 @@ uint32_t finte_node_type(fhandle_t h);
 uint32_t finte_node_refs(fhandle_t h);
 
 /* Capability table operations. */
+/* Resolve the capability table owner for a Flow operation: the running Thread
+ * when it belongs to f, otherwise the Flow's primary Thread. */
+fthread_t *finte_cap_target_thread(fflow_t *f);
+const fthread_t *finte_cap_target_thread_const(const fflow_t *f);
+int finte_cap_copy_thread(fthread_t *dst, const fthread_t *src);
+void finte_cap_clear_thread(fthread_t *t);
+uint16_t finte_cap_table_count(fflow_t *f);
 int finte_cap_install(fflow_t *f, fhandle_t h, uint32_t rights);
 int finte_cap_install_scoped(fflow_t *f, fhandle_t h, uint32_t rights,
                              uint64_t offset, uint64_t length);

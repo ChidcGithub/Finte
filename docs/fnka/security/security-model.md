@@ -50,13 +50,15 @@
 | Flow → Flow | Capability and page-table isolation |
 | Service → service | Channels and explicit Arena caps |
 | User-space driver → device | Device capability with explicit `MMIO`/`IRQ`/`DMA`/`QUEUE`/`RESET` rights; exclusive claim, VT-d window on x86, owner-exit revoke/free |
-| Kernel → userland | Native ABI v1.0 frozen (`ABI_INFO` negotiation, additive feature changes with new majors/feature bits); user pointers copied/validated, Threads share Flow capability context |
+| Kernel → userland | Native ABI v1.0 frozen (`ABI_INFO` negotiation, additive feature changes with new majors/feature bits); user pointers copied/validated, each Thread owns a private 32-slot capability table copied from its creator with inherited restriction masks |
 
 ## 4. Principles
 
 ### Default deny
 
-A new Flow has no capabilities. Access requires an explicit grant.
+A newly created Flow's primary Thread has an empty capability table; each new
+Thread receives a private copy of its creator's table and restrictions, and
+access requires an explicit grant.
 
 ### Least authority
 

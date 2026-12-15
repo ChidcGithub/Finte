@@ -35,14 +35,17 @@ static fhandle_t service_scope(fproc_t *p)
     if (!p || !p->flow) {
         return FINTE_HANDLE_NONE;
     }
+    fthread_t *t = finte_cap_target_thread(p->flow);
+    if (!t) {
+        return FINTE_HANDLE_NONE;
+    }
     for (uint32_t i = 0; i < FINTE_MAX_CAPS; i++) {
-        if (!finte_cap_thread_slot_ok(p->flow, (uint16_t)i)) {
+        if ((t->cap_slots & (1u << i)) == 0) {
             continue;
         }
-        fcap_t *c = &p->flow->caps[i];
+        fcap_t *c = &t->caps[i];
         if (!finte_handle_valid(c->handle) ||
-            (finte_cap_thread_rights(p->flow, c->rights) &
-             FINTE_R_READ) == 0) {
+            ((c->rights & t->cap_rights) & FINTE_R_READ) == 0) {
             continue;
         }
         fnode_t *n = finte_node_get(c->handle);

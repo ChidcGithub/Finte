@@ -9,17 +9,20 @@
 Finte is an independent capability-first OS. Authority must be explicit,
 resource-bound, transferable only under defined rules, and revocable so that
 faulty or compromised components cannot retain authority invisibly. The core
-currently has a solid foundation: Flow-local capability tables, generation-
-checked node handles, explicit rights checks, bounded channels and arenas, and
-reference-counted objects. Several paths still use ambient authorization or
-authorization markers instead of real capabilities.
+currently has a solid foundation: private per-Thread capability tables copied
+from their creators with inherited restriction masks within Flows,
+generation-checked node handles, explicit rights checks, bounded channels and
+arenas, and reference-counted objects. Several paths still use ambient
+authorization or authorization markers instead of real capabilities.
 
 ## Decision
 
-1. **Default deny:** a newly created Flow has no capabilities; every resource
-   operation requires a valid Flow capability with the required rights. Names,
-   addresses, numeric IDs, or process identity do not by themselves grant
-   authority.
+1. **Default deny:** a newly created Flow's primary Thread has an empty
+   capability table; each Thread owns a private 32-slot table copied from its
+   creator at creation/fork and narrowed by immutable restriction masks. Every
+   resource operation requires a valid capability with the required rights in
+   the calling Thread's table. Names, addresses, numeric IDs, or process
+   identity do not by themselves grant authority.
 2. **Capabilities bind to resources:** a capability references a kernel object
    or resource view, not merely a permission flag or a mutable path string.
    File capabilities must target a specific file object; namespace capabilities
@@ -68,7 +71,8 @@ authorization markers instead of real capabilities.
 ## Alternatives considered
 
 - **UID/GID + mode/ACL as primary kernel authority:** familiar, but gives
-  ambient identity-based authority and conflicts with Flow capability ownership.
+  ambient identity-based authority and conflicts with Thread capability-table
+  ownership.
   UID/GID and mode checks may remain compatibility policy inside a service,
   not the native core authority model.
 - **Simple permission-bit capability tables without object binding:** cheap,

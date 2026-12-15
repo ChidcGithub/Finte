@@ -185,7 +185,8 @@ the service-side peer has died, even before supervisor unregistration.
 When the underlying Channel node is destroyed (all endpoint/raw-channel
 references gone), `finte_chan_release_queue()` wakes/detaches waiters and
 releases all attached capability references for queued messages; no dangling
-queued caps remain. If a Flow exits, its capability table is dropped; the
+queued caps remain. If a Flow exits, all of its Thread capability tables are
+dropped; releasing an individual Thread drops only that Thread's table. The
 Channel remains alive while other node/capability references exist. Queued
 messages and their attachments are owned by the Channel, not by the exiting
 sender.
