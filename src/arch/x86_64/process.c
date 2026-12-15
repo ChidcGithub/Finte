@@ -29,6 +29,8 @@ static int g_nxe_ready[FINTE_MAX_CPUS];
 
 extern void um_enter(uint64_t rip, uint64_t rsp, uint64_t flags)
     __attribute__((noreturn));
+extern void um_enter_arg(uint64_t rip, uint64_t arg, uint64_t rsp,
+                         uint64_t flags) __attribute__((noreturn));
 extern void um_enter_compat(uint64_t rip, uint64_t rsp, uint64_t flags)
     __attribute__((noreturn));
 extern void um_enter_frame(void *frame, uint64_t kstack_top)
@@ -472,6 +474,18 @@ static void x86_enter_user(uint64_t entry, uint64_t usp, uint64_t kstack_top)
     um_enter(entry, usp, 0x202u);
 }
 
+static void x86_enter_user_arg(uint64_t entry, uint64_t arg, uint64_t usp,
+                               uint64_t kstack_top)
+    __attribute__((noreturn));
+static void x86_enter_user_arg(uint64_t entry, uint64_t arg, uint64_t usp,
+                               uint64_t kstack_top)
+{
+    ensure_nxe();
+    usermode_prepare_cpu(hal_cpu_self()->id);
+    hal_user_bind_stack((void *)(uintptr_t)kstack_top);
+    um_enter_arg(entry, arg, usp - 8u, 0x202u);
+}
+
 static void x86_exec_frame(void *frame, uint64_t entry, uint64_t sp)
 {
     uint64_t *regs = (uint64_t *)frame;
@@ -625,6 +639,7 @@ static const fproc_arch_ops_t g_x86_ops = {
     .kernel_root = x86_kernel_root,
     .flush_space = x86_flush_space,
     .enter_user = x86_enter_user,
+    .enter_user_arg = x86_enter_user_arg,
     .enter_frame = um_enter_frame,
     .exec_frame = x86_exec_frame,
     .prepare = usermode_prepare,

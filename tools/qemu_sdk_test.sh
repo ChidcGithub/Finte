@@ -23,6 +23,7 @@ for pat in \
     '\[sdk\] endpoints/tags=OK' \
     '\[sdk\] namespace=OK' \
     '\[sdk\] service audit=OK' \
+    '\[sdk\] flow=OK' \
     '\[sdk\] PASS' \
     '\[boot\] init SUCCESS'; do
     if ! grep -Eq "$pat" "$LOG"; then

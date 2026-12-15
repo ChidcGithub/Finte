@@ -1,9 +1,12 @@
 # Thread contract
 
-> **Status:** Implemented in the core — `fthread_t` is the scheduler-dispatched
-> execution entity; Flows own bounded Thread sets with Serial and Parallel
-> modes, joinable Thread IDs, suspend/cancel quiescence and fault escalation.
-> User-visible native Thread verbs/handles are not exposed yet.
+> **Status:** Implemented in the core and native ring-3 ABI — `fthread_t` is
+> the scheduler-dispatched execution entity; Flows own bounded Thread sets with
+> Serial and Parallel modes, joinable Thread IDs, suspend/cancel quiescence and
+> fault escalation. Native syscalls `THREAD_CREATE`/`JOIN`/`EXIT` (231-233)
+> and `<thread.h>` wrappers start user-mode Threads sharing their Flow's
+> address space and capability table; per-Thread TLS/signal masks remain
+> future work.
 >
 > **Normative for:** the CPU execution entity, its relationship to a Flow,
 > scheduling state and lifetime.
@@ -243,16 +246,30 @@ Completed in the multi-Thread pass:
 7. Preserved Linux compatibility (`clone(CLONE_VM)` creates separate
    compatibility Flows sharing `fproc_t`) and x86_64-only Linux scope.
 
+Native user ABI (implemented):
+`THREAD_CREATE(entry, arg, stack_top, flags=0)` validates an executable user
+entry and 16-byte-aligned writable user stack, creates a Thread in the caller
+Flow (IDs 1-based, grants no capability) and enters ring 3/EL0 with `arg` in
+the first argument register; `THREAD_JOIN(tid, out_code*)` waits and returns
+the per-Thread exit code; `THREAD_EXIT(code)` exits only the calling Thread.
+`FLOW_SELF_CAP` installs explicit `READ|CONTROL|SIGNAL|GRANT` rights on the
+caller's own Flow; `FLOW_INFO_CAP` (READ) reports the extended 80-byte Flow
+info; `FLOW_SUSPEND_CAP`/`RESUME_CAP`/`TERMINATE_CAP` require `CONTROL`.
+Native user process Flows run in Parallel mode. Process exit (`60`) and fatal
+Thread faults terminate all sibling Threads; `<thread.h>` wraps the verbs and
+provides `thread_create(fn, arg, stack_top)` via a user trampoline that exits
+with code 0 when `fn` returns.
+
 Next stages / partial items:
 
-1. Expose capability-checked native user Thread/Flow-control verbs and user
-   library wrappers (Thread handles should not become an ambient authority).
-2. Add per-Thread capability restrictions if needed by a future ABI.
-3. Reconcile Linux compatibility threads with the native multi-Thread Flow
+1. Add per-Thread TLS/signal masks and per-Thread capability restrictions if
+   needed by a future ABI (Thread handles remain Flow-scoped IDs; Flow/Group
+   control capabilities are explicit).
+2. Reconcile Linux compatibility threads with the native multi-Thread Flow
    model or keep the documented separate compatibility mapping.
-4. Add user-space synchronization primitives and SMP stress/lockdep tests for
+3. Add user-space synchronization primitives and SMP stress/lockdep tests for
    Parallel Flows.
-5. Allow finer fault policy selection per Flow/fault class.
+4. Allow finer fault policy selection per Flow/fault class.
 
 ## 10. Remaining open questions
 
@@ -282,4 +299,8 @@ Next stages / partial items:
 - `make abi-test`, `make qemu-test` (`hwtest` reruns the 9-section suite with
   4 x86 CPUs online), `make linux-test`, `make aout-test`, `make usersh-test`:
   existing process, pthread/Linux compatibility, a.out and shell pipelines
-  remain green.
+  remain green. `thread.elf` (`[thread] OK`, `abi] ... thread=OK ...`) runs in
+  both the x86_64 1-CPU and arm64 4-CPU ABI suites and exercises native
+  Thread create/join/exit codes, process-exit/fault sibling cancellation, Flow
+  capability-checked control and Flow Groups over a capability-transferred
+  child Flow.

@@ -36,6 +36,9 @@ extern void arm64_mmu_flush_asid(uint32_t asid);
 extern void arm64_mmu_flush_all(void);
 extern void arm64_um_enter(uint64_t entry, uint64_t usp,
                            uint64_t kstack_top) __attribute__((noreturn));
+extern void arm64_um_enter_arg(uint64_t entry, uint64_t arg, uint64_t usp,
+                               uint64_t kstack_top)
+    __attribute__((noreturn));
 extern void arm64_um_enter_frame(void *frame, uint64_t kstack_top)
     __attribute__((noreturn));
 
@@ -382,6 +385,7 @@ static const fproc_arch_ops_t g_arm_ops = {
     .kernel_root = arm_kernel_root,
     .flush_space = arm_flush_space,
     .enter_user = arm64_um_enter,
+    .enter_user_arg = arm64_um_enter_arg,
     .enter_frame = arm64_um_enter_frame,
     .exec_frame = arm_exec_frame,
     .prepare = arm_user_prepare,

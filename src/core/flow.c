@@ -499,10 +499,12 @@ fret_t finte_flow_start(fhandle_t flow)
     return finte_ret_ok(0);
 }
 
-fret_t finte_flow_thread_create(fhandle_t flow, const char *name,
-                                fthread_entry_t entry, void *arg,
-                                uint32_t priority, uint32_t cpu,
-                                uint32_t *out_id)
+static fret_t flow_thread_create_impl(fhandle_t flow, const char *name,
+                                      fthread_entry_t entry, void *arg,
+                                      uint32_t priority, uint32_t cpu,
+                                      int user_thread, uint64_t user_entry,
+                                      uint64_t user_arg, uint64_t user_stack,
+                                      uint32_t *out_id)
 {
     (void)name;
     if (!entry) {
@@ -558,6 +560,11 @@ fret_t finte_flow_thread_create(fhandle_t flow, const char *name,
     t->id = (uint32_t)id;
     t->entry = entry;
     t->arg = arg;
+    if (user_thread) {
+        t->user_entry = user_entry;
+        t->user_arg = user_arg;
+        t->user_stack = user_stack;
+    }
     if (priority < 2) {
         t->priority = priority;
     }
@@ -592,6 +599,25 @@ fret_t finte_flow_thread_create(fhandle_t flow, const char *name,
         finte_sched_enqueue_thread(t);
     }
     return finte_ret_ok((uint64_t)id + 1u);
+}
+
+fret_t finte_flow_thread_create(fhandle_t flow, const char *name,
+                                fthread_entry_t entry, void *arg,
+                                uint32_t priority, uint32_t cpu,
+                                uint32_t *out_id)
+{
+    return flow_thread_create_impl(flow, name, entry, arg, priority, cpu, 0,
+                                   0, 0, 0, out_id);
+}
+
+fret_t finte_flow_thread_create_user(fhandle_t flow, fthread_entry_t entry,
+                                     uint64_t user_entry, uint64_t user_arg,
+                                     uint64_t user_stack, uint32_t priority,
+                                     uint32_t cpu, uint32_t *out_id)
+{
+    return flow_thread_create_impl(flow, "user-thread", entry, NULL, priority,
+                                   cpu, 1, user_entry, user_arg, user_stack,
+                                   out_id);
 }
 
 fret_t finte_flow_thread_join(fhandle_t flow, uint32_t thread_id,

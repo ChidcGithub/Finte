@@ -25,6 +25,7 @@ build/finte-sdk/
     syscall.h                    optional low-level fuser_syscall6 helper
     service.h                    capabilities, channels/endpoints, services
     device.h                     device manager/resource wrappers
+    thread.h                     native Thread, Flow and Flow-group wrappers
     unistd.h stdio.h stdlib.h string.h
   lib/
     libfinte-x86_64.a
@@ -111,12 +112,14 @@ if (finte_abi_require(FINTE_ABI_MAJOR, FINTE_ABI_MINOR,
 }
 ```
 
-Feature bits in v1.0: `CAPABILITIES`, `CHANNELS`, `ENDPOINTS`, `TAGS`,
-`SERVICE_DISCOVERY`, `SERVICE_AUDIT`, `FS_SERVICE`, `DEVICES`, `SIGNALS`,
-`MMAP`, `PIPES`, `NETWORK`, `SWAP`. `finte_abi_require` checks major/minor,
-magic, structure size, pointer width, page size, and requested features.
+Feature bits in v1.0 (mask `0x7fff`): `CAPABILITIES`, `CHANNELS`,
+`ENDPOINTS`, `TAGS`, `SERVICE_DISCOVERY`, `SERVICE_AUDIT`, `FS_SERVICE`,
+`DEVICES`, `SIGNALS`, `MMAP`, `PIPES`, `NETWORK`, `SWAP`, `THREADS` (13),
+`FLOW_GROUPS` (14). `finte_abi_require` checks major/minor, magic, structure
+size, pointer width, page size, and requested features.
 `make init-test`/`make driver-test` also run this negotiation from init on
-x86_64 and arm64.
+x86_64 and arm64; the SDK probe requires `THREADS`/`FLOW_GROUPS` and checks
+`flow_self_cap`/`flow_info_cap` (`[sdk] flow=OK`).
 
 ## Calling convention and frozen syscall ABI
 
@@ -176,9 +179,19 @@ validate obvious null pointers and cast sizes on the caller side.
 5. **Devices.** Use `DEV_COUNT`/`DEV_INFO`/`DEV_CLAIM` with the device-manager
    capability and an explicit subset of `MMIO|IRQ|DMA|QUEUE|RESET`; only
    granted windows are mapped/allocated and owner exit revokes them.
-6. **Resource limits.** The native libc is freestanding, single-threaded and
-   bounded: fixed capability table (32 slots per Flow), 256 descriptors per
-   process, 64-page mmap cap, 8 `FILE` streams, no floating-point `printf`.
+6. **Threads and Flows.** `<thread.h>` exposes `thread_create(fn, arg,
+   stack_top)`, `thread_join(tid, &code)`, `thread_exit(code)` and
+   capability-checked Flow control (`flow_self_cap`, `flow_info_cap`,
+   `flow_suspend_cap`/`resume_cap`/`terminate_cap`, `flow_group_*`). Threads
+   share the Flow address space, file table and capability table; native
+   process Flows run in Parallel mode. The caller owns the Thread stack; the
+   wrapper stores a 16-byte trampoline record at `stack_top` (which must be
+   16-byte aligned). Process exit (`_exit`) and fatal Thread faults terminate
+   sibling Threads. Per-Thread TLS/signal masks and POSIX `pthread`-style
+   synchronization remain outside the native libc.
+7. **Resource limits.** The native libc is freestanding and bounded (not
+   thread-safe): fixed capability table (32 slots per Flow), 256 descriptors
+   per process, 64-page mmap cap, 8 `FILE` streams, no floating-point `printf`.
    See [userlib.md](userlib.md) for the stable libc subset and limits.
 
 ## Versioning, migration and compatibility rules
@@ -202,6 +215,8 @@ validate obvious null pointers and cast sizes on the caller side.
   structure size/alignment and kernel/user syscall-number agreement; QEMU
   `make sdk-test` builds and runs the SDK example in a shell-less native boot
   checking major/missing-feature/short-buffer rejection, tail zero-fill,
-  endpoint/tag IPC, namespace read-only denial and service audit. `make
-  init-test`/`make driver-test`/`make arm64-test` exercise ABI negotiation
-  through init on x86_64 and arm64.
+  endpoint/tag IPC, namespace read-only/scoped denial, service audit and
+  native Flow self-cap/info (`[sdk] flow=OK`). `make init-test`/`make
+  driver-test`/`make arm64-test` exercise ABI negotiation through init on
+  x86_64 and arm64, and `thread.elf` exercises the Thread/Flow/Flow-group
+  verbs in both process ABI suites.

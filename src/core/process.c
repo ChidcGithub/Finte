@@ -2594,13 +2594,22 @@ void finte_proc_pipe_remove_thread(fthread_t *t)
     proc_unlock(flags);
 }
 
+static fthread_t *proc_current_thread(fflow_t *f)
+{
+    fthread_t *t = finte_thread_current();
+    if (f && t && t->flow == f) {
+        return t;
+    }
+    return f ? f->thread : NULL;
+}
+
 static int pipe_read_flow(fflow_t *f, ffile_desc_t *o, void *dst, size_t len)
 {
     if (!o || o->kind != FPROC_FD_PIPE || o->pipe_end != 0) {
         return -1;
     }
     for (;;) {
-        fthread_t *t = f ? f->thread : NULL;
+        fthread_t *t = proc_current_thread(f);
         fthread_t *wake_writers = NULL;
         uint64_t flags = proc_lock();
         fpipe_t *pipe = pipe_at(o->pipe_id);
@@ -2679,7 +2688,7 @@ static int pipe_write_flow(fflow_t *f, ffile_desc_t *o, const void *src,
         return -1;
     }
     for (;;) {
-        fthread_t *t = f ? f->thread : NULL;
+        fthread_t *t = proc_current_thread(f);
         fthread_t *wake_readers = NULL;
         uint64_t flags = proc_lock();
         fpipe_t *pipe = pipe_at(o->pipe_id);
@@ -3482,6 +3491,23 @@ static void user_process_entry(fflow_t *f)
     fproc_arch()->enter_user(p->entry, usp, kstack_top);
 }
 
+static void user_thread_entry(fflow_t *f, void *arg)
+{
+    (void)arg;
+    fthread_t *t = finte_thread_current();
+    fproc_t *p = f ? (fproc_t *)f->user : NULL;
+    if (!p || !p->space || !t || !t->ctx) {
+        finte_flow_exit(f, 1);
+    }
+    fhal_ctx_t *ctx = t->ctx;
+    ctx->addr_space = finte_as_root(p->space);
+    finte_as_switch(p->space);
+    uint64_t kstack_top = (uint64_t)(uintptr_t)ctx->stack + ctx->stack_size;
+    fproc_arch()->enter_user_arg(t->user_entry, t->user_arg, t->user_stack,
+                                 kstack_top);
+    finte_flow_exit(f, 1);
+}
+
 static const fprogram_t g_user_program = {
     "user-process", user_process_entry, 1u << 20
 };
@@ -3637,8 +3663,9 @@ fproc_t *finte_proc_create(const char *name, const char *elf, uint32_t pid,
             return NULL;
         }
     }
-    p->flow_handle = finte_flow_create(name, &g_user_program,
-                                       1u << 20, FINTE_PERSONA_NATIVE);
+    p->flow_handle = finte_flow_create_mode(name, &g_user_program, 1u << 20,
+                                            FINTE_PERSONA_NATIVE,
+                                            FINTE_FLOW_MODE_PARALLEL);
     if (!finte_handle_valid(p->flow_handle)) {
         finte_as_unref(p->space);
         proc_free_aux(p);
@@ -4260,6 +4287,21 @@ uint64_t finte_proc_linux_fork(fproc_t *parent, const uint64_t *parent_frame)
 }
 #endif
 
+/* Terminate the whole Flow from its current Thread (process exit, fatal
+ * Thread fault or default signal action). Sibling Threads are cancelled by
+ * finte_flow_terminate before the calling Thread exits; the Flow finalizes
+ * once its last Thread is reaped. */
+static void proc_exit_flow(fflow_t *f, int code)
+{
+    if (!f) {
+        return;
+    }
+    if (f->live_threads > 1) {
+        (void)finte_flow_terminate(f->self, code);
+    }
+    finte_flow_exit(f, code);
+}
+
 void finte_user_fault(uint64_t vec, uint64_t rip, uint64_t cr2)
 {
     fflow_t *f = finte_flow_current();
@@ -4285,7 +4327,7 @@ void finte_user_fault(uint64_t vec, uint64_t rip, uint64_t cr2)
             hal_watchdog_strike(reason);
         }
     }
-    finte_flow_exit(f, 128 + (int)vec);
+    proc_exit_flow(f, 128 + (int)vec);
 }
 
 static void proc_timer_poll(fproc_t *p);
@@ -4320,7 +4362,7 @@ void finte_process_signal_check(fproc_t *p, void *frame)
         if (p->killed) {
             p->killed = 0;
             p->term_sig = FPROC_SIGKILL;
-            finte_flow_exit(p->flow, 128 + FPROC_SIGKILL);
+            proc_exit_flow(p->flow, 128 + FPROC_SIGKILL);
         }
         if (!p->stopped) {
             break;
@@ -4377,7 +4419,7 @@ void finte_process_signal_check(fproc_t *p, void *frame)
             continue;
         }
         p->term_sig = sig;
-        finte_flow_exit(p->flow, 128 + (int)sig);
+        proc_exit_flow(p->flow, 128 + (int)sig);
     }
 }
 
@@ -5335,6 +5377,40 @@ static uint64_t proc_ipc_send_common(fproc_t *p, fflow_t *f, uint16_t cap,
     return finte_failed(r) ? (uint64_t)-1 : len;
 }
 
+static fflow_t *proc_flow_from_cap(fflow_t *f, uint64_t cap, uint32_t need)
+{
+    if (!f || cap >= FINTE_MAX_CAPS) {
+        return NULL;
+    }
+    fcap_t c;
+    if (finte_cap_check(f, (uint16_t)cap, need, &c) < 0) {
+        return NULL;
+    }
+    fnode_t *n = finte_node_get(c.handle);
+    if (!n || n->type != FINTE_NODE_FLOW) {
+        return NULL;
+    }
+    return finte_flow_lookup(c.handle);
+}
+
+static int proc_group_from_cap(fflow_t *f, uint64_t cap, uint32_t need,
+                               fhandle_t *out)
+{
+    if (!f || !out || cap >= FINTE_MAX_CAPS) {
+        return -1;
+    }
+    fcap_t c;
+    if (finte_cap_check(f, (uint16_t)cap, need, &c) < 0) {
+        return -1;
+    }
+    fnode_t *n = finte_node_get(c.handle);
+    if (!n || n->type != FINTE_NODE_FLOW_GROUP) {
+        return -1;
+    }
+    *out = c.handle;
+    return 0;
+}
+
 uint64_t finte_proc_syscall(fproc_t *p, uint64_t nr, uint64_t a0,
                             uint64_t a1, uint64_t a2, uint64_t a3,
                             uint64_t a4, uint64_t a5, void *frame)
@@ -5594,7 +5670,7 @@ uint64_t finte_proc_syscall(fproc_t *p, uint64_t nr, uint64_t a0,
     }
     if (nr == FPROC_SYS_EXIT) {
         if (p && f) {
-            finte_flow_exit(f, (int)a0);
+            proc_exit_flow(f, (int)a0);
         }
         (void)finte_disk_sync();
         hal_exit(0);
@@ -5992,6 +6068,194 @@ uint64_t finte_proc_syscall(fproc_t *p, uint64_t nr, uint64_t a0,
         }
         return (uint64_t)-1;
     }
+    if (nr == FPROC_SYS_THREAD_CREATE) {
+        if (!p || !p->space || !f || a3 != 0 || a0 < FPROC_USER_BASE ||
+            a0 >= FPROC_USER_LIMIT || (a2 & 0xFull) != 0 ||
+            a2 < FPROC_USER_BASE + 32u || a2 > FPROC_USER_LIMIT) {
+            return (uint64_t)-1;
+        }
+        uint64_t page = a0 & ~0xFFFull;
+        if (finte_as_translate(p->space, page, 0) == 0 ||
+            (finte_as_prot(p->space, page) & FPROC_PROT_EXEC) == 0 ||
+            proc_user_range(p, a2 - 16u, 16u, 1) != 0) {
+            return (uint64_t)-1;
+        }
+        uint32_t tid = 0;
+        fret_t r = finte_flow_thread_create_user(f->self, user_thread_entry,
+                                                 a0, a1, a2, 0, 0, &tid);
+        return finte_failed(r) ? (uint64_t)-1 : (uint64_t)tid;
+    }
+    if (nr == FPROC_SYS_THREAD_JOIN) {
+        if (!p || !p->space || !f || a0 == 0 ||
+            a0 > FINTE_MAX_FLOW_THREADS) {
+            return (uint64_t)-1;
+        }
+        int code = 0;
+        fret_t r = finte_flow_thread_join(f->self, (uint32_t)a0, &code);
+        if (finte_failed(r)) {
+            return (uint64_t)-1;
+        }
+        if (a1 && proc_copy_out(p, a1, &code, sizeof(code)) != 0) {
+            return (uint64_t)-1;
+        }
+        return 0;
+    }
+    if (nr == FPROC_SYS_THREAD_EXIT) {
+        if (!f) {
+            return (uint64_t)-1;
+        }
+        finte_flow_exit(f, (int)a0);
+        return (uint64_t)-1;
+    }
+    if (nr == FPROC_SYS_FLOW_SELF_CAP) {
+        const uint64_t allowed = FINTE_R_READ | FINTE_R_CONTROL |
+                                 FINTE_R_SIGNAL | FINTE_R_GRANT;
+        if (!f || a0 == 0 || (a0 & ~allowed) != 0) {
+            return (uint64_t)-1;
+        }
+        int slot = finte_cap_install(f, f->self, (uint32_t)a0);
+        return slot < 0 ? (uint64_t)-1 : (uint64_t)slot;
+    }
+    if (nr == FPROC_SYS_FLOW_INFO_CAP) {
+        if (!p || !p->space || !f || a1 == 0 || a0 >= FINTE_MAX_CAPS) {
+            return (uint64_t)-1;
+        }
+        fcap_t c;
+        if (finte_cap_check(f, (uint16_t)a0, FINTE_R_READ, &c) < 0) {
+            return (uint64_t)-1;
+        }
+        fnode_t *n = finte_node_get(c.handle);
+        if (!n || n->type != FINTE_NODE_FLOW) {
+            return (uint64_t)-1;
+        }
+        fflow_t *tf = finte_flow_lookup(c.handle);
+        if (!tf) {
+            return (uint64_t)-1;
+        }
+        finte_flow_info_t info;
+        finte_memset(&info, 0, sizeof(info));
+        info.handle = tf->self;
+        info.state = tf->state;
+        info.persona = tf->persona;
+        info.fuel = tf->fuel;
+        info.fuel_max = tf->fuel_max;
+        info.caps = tf->cap_count;
+        finte_strlcpy(info.name, tf->name, sizeof(info.name));
+        info.mode = tf->mode;
+        info.threads = tf->thread_count;
+        info.live_threads = tf->live_threads;
+        info.running_threads = __atomic_load_n(&tf->running_threads,
+                                               __ATOMIC_ACQUIRE);
+        info.flags = (tf->suspended ? FINTE_ABI_FLOW_FLAG_SUSPENDED : 0) |
+                     (tf->terminating ? FINTE_ABI_FLOW_FLAG_TERMINATING : 0);
+        if (proc_copy_out(p, a1, &info, sizeof(info)) != 0) {
+            return (uint64_t)-1;
+        }
+        return 0;
+    }
+    if (nr == FPROC_SYS_FLOW_SUSPEND_CAP) {
+        fflow_t *tf = proc_flow_from_cap(f, a0, FINTE_R_CONTROL);
+        if (!tf) {
+            return (uint64_t)-1;
+        }
+        return finte_failed(finte_flow_suspend(tf->self)) ? (uint64_t)-1 : 0;
+    }
+    if (nr == FPROC_SYS_FLOW_RESUME_CAP) {
+        fflow_t *tf = proc_flow_from_cap(f, a0, FINTE_R_CONTROL);
+        if (!tf) {
+            return (uint64_t)-1;
+        }
+        return finte_failed(finte_flow_resume(tf->self)) ? (uint64_t)-1 : 0;
+    }
+    if (nr == FPROC_SYS_FLOW_TERMINATE_CAP) {
+        fflow_t *tf = proc_flow_from_cap(f, a0, FINTE_R_CONTROL);
+        if (!tf) {
+            return (uint64_t)-1;
+        }
+        if (finte_failed(finte_flow_terminate(tf->self, (int)a1))) {
+            return (uint64_t)-1;
+        }
+        if (tf == f) {
+            finte_flow_exit(f, (int)a1);
+        }
+        return 0;
+    }
+    if (nr == FPROC_SYS_FLOW_GROUP_CREATE) {
+        if (!f) {
+            return (uint64_t)-1;
+        }
+        fhandle_t g = finte_flow_group_create("flow-group");
+        if (!finte_handle_valid(g)) {
+            return (uint64_t)-1;
+        }
+        int slot = finte_cap_install(f, g, FINTE_R_READ | FINTE_R_CONTROL |
+                                           FINTE_R_GRANT);
+        if (slot < 0) {
+            finte_node_unref(g);
+            return (uint64_t)-1;
+        }
+        return (uint64_t)slot;
+    }
+    if (nr == FPROC_SYS_FLOW_GROUP_ADD) {
+        fhandle_t gh = FINTE_HANDLE_NONE;
+        if (proc_group_from_cap(f, a0, FINTE_R_CONTROL, &gh) != 0) {
+            return (uint64_t)-1;
+        }
+        fflow_t *tf = proc_flow_from_cap(f, a1, FINTE_R_CONTROL);
+        if (!tf) {
+            return (uint64_t)-1;
+        }
+        return finte_failed(finte_flow_group_add(gh, tf->self)) ? (uint64_t)-1
+                                                                 : 0;
+    }
+    if (nr == FPROC_SYS_FLOW_GROUP_REMOVE) {
+        fhandle_t gh = FINTE_HANDLE_NONE;
+        if (proc_group_from_cap(f, a0, FINTE_R_CONTROL, &gh) != 0 ||
+            a1 >= FINTE_MAX_CAPS) {
+            return (uint64_t)-1;
+        }
+        fcap_t fc;
+        if (finte_cap_check(f, (uint16_t)a1, 0, &fc) < 0) {
+            return (uint64_t)-1;
+        }
+        fnode_t *fn = finte_node_get(fc.handle);
+        if (!fn || fn->type != FINTE_NODE_FLOW) {
+            return (uint64_t)-1;
+        }
+        return finte_failed(finte_flow_group_remove(gh, fc.handle))
+                   ? (uint64_t)-1
+                   : 0;
+    }
+    if (nr == FPROC_SYS_FLOW_GROUP_COUNT) {
+        fhandle_t gh = FINTE_HANDLE_NONE;
+        if (proc_group_from_cap(f, a0, FINTE_R_READ, &gh) != 0) {
+            return (uint64_t)-1;
+        }
+        return finte_flow_group_count(gh);
+    }
+    if (nr == FPROC_SYS_FLOW_GROUP_SUSPEND ||
+        nr == FPROC_SYS_FLOW_GROUP_RESUME ||
+        nr == FPROC_SYS_FLOW_GROUP_TERMINATE) {
+        fhandle_t gh = FINTE_HANDLE_NONE;
+        if (proc_group_from_cap(f, a0, FINTE_R_CONTROL, &gh) != 0) {
+            return (uint64_t)-1;
+        }
+        fret_t r;
+        if (nr == FPROC_SYS_FLOW_GROUP_SUSPEND) {
+            r = finte_flow_group_suspend(gh);
+        } else if (nr == FPROC_SYS_FLOW_GROUP_RESUME) {
+            r = finte_flow_group_resume(gh);
+        } else {
+            r = finte_flow_group_terminate(gh, (int)a1);
+        }
+        if (finte_failed(r)) {
+            return (uint64_t)-1;
+        }
+        if (f && f->terminating && nr == FPROC_SYS_FLOW_GROUP_TERMINATE) {
+            finte_flow_exit(f, (int)a1);
+        }
+        return 0;
+    }
     if (nr == FPROC_SYS_SERVICE_AUDIT) {
         if (!p || !p->space) {
             return (uint64_t)-1;
@@ -6176,8 +6440,10 @@ uint64_t finte_proc_fork(fproc_t *parent, void *frame)
     finte_memset(child->sig_frame, 0, 4096);
     finte_memset(child->fork_frame, 0, 4096);
     fproc_arch()->fork_frame(child->fork_frame, frame);
-    child->flow_handle = finte_flow_create(child->name, &g_fork_program,
-                                           1u << 20, FINTE_PERSONA_NATIVE);
+    child->flow_handle = finte_flow_create_mode(child->name, &g_fork_program,
+                                                1u << 20,
+                                                FINTE_PERSONA_NATIVE,
+                                                FINTE_FLOW_MODE_PARALLEL);
     if (!finte_handle_valid(child->flow_handle)) {
         finte_as_unref(child->space);
         hal_pages_free(child->sig_frame, 4096);
@@ -7270,6 +7536,8 @@ int finte_proc_abi_test(void)
     }
     int abi = finte_usermode_run("abi.elf");
     hal_console_write("[abi] stage fd/mmap done\n", 26);
+    int thread_rc = finte_usermode_run("thread.elf");
+    hal_console_write("[abi] stage thread done\n", 25);
     int fork_rc = finte_usermode_run("fork.elf");
     hal_console_write("[abi] stage fork done\n", 23);
     int wait_rc = finte_usermode_run("wait.elf");
@@ -7332,15 +7600,16 @@ int finte_proc_abi_test(void)
         finte_node_unref(chan);
     }
 
-    char buf[256];
+    char buf[320];
     int n = finte_format(buf, sizeof(buf),
-                         "[abi] space=%s user=%s fork=%s wait=%s cow=%s "
-                         "filemap=%s exec=%s signal=%s sigset=%s job=%s "
-                         "pgroup=%s alarm=%s cputime=%s fdtab=%s vm=%s "
-                         "cap=%s service=%s bad=%s dyn=%s libc=%s churn=%s "
-                         "blocked=%s\n",
+                         "[abi] space=%s user=%s thread=%s fork=%s wait=%s "
+                         "cow=%s filemap=%s exec=%s signal=%s sigset=%s "
+                         "job=%s pgroup=%s alarm=%s cputime=%s fdtab=%s "
+                         "vm=%s cap=%s service=%s bad=%s dyn=%s libc=%s "
+                         "churn=%s blocked=%s\n",
                          ok_str(space_ok), ok_str(abi == 0),
-                         ok_str(fork_rc == 0), ok_str(wait_rc == 0),
+                         ok_str(thread_rc == 0), ok_str(fork_rc == 0),
+                         ok_str(wait_rc == 0),
                          ok_str(cow_rc == 0), ok_str(filemap_rc == 0),
                          ok_str(exec_rc == 0),
                          ok_str(sig_rc == 0), ok_str(sigset_rc == 0),
@@ -7355,8 +7624,8 @@ int finte_proc_abi_test(void)
         hal_console_write(buf, (size_t)n);
     }
     hal_watchdog_resume();
-    return (space_ok && abi == 0 && fork_rc == 0 && wait_rc == 0 &&
-            cow_rc == 0 && filemap_rc == 0 && exec_rc == 0 &&
+    return (space_ok && abi == 0 && thread_rc == 0 && fork_rc == 0 &&
+            wait_rc == 0 && cow_rc == 0 && filemap_rc == 0 && exec_rc == 0 &&
             sig_rc == 0 && sigset_rc == 0 && job_rc == 0 &&
             pgroup_rc == 0 && alarm_rc == 0 && cputime_rc == 0 &&
             fdtab_rc == 0 && vm_rc == 0 && cap_rc == 0 && svc_rc == 0 &&

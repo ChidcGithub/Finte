@@ -30,6 +30,33 @@ um_enter:
     iretq
 .size um_enter, . - um_enter
 
+.globl um_enter_arg
+.type um_enter_arg, @function
+um_enter_arg:
+    /* rdi = user RIP, rsi = arg (user RDI), rdx = user RSP, rcx = RFLAGS */
+    pushq $0x1B              /* user SS */
+    pushq %rdx               /* user RSP */
+    pushq %rcx               /* RFLAGS */
+    pushq $0x23              /* user CS */
+    pushq %rdi               /* user RIP */
+    movq %rsi, %rdi          /* first argument register for the entry */
+    xorl %eax, %eax
+    xorl %ebx, %ebx
+    xorl %ecx, %ecx
+    xorl %edx, %edx
+    xorl %esi, %esi
+    xorl %ebp, %ebp
+    xorl %r8d, %r8d
+    xorl %r9d, %r9d
+    xorl %r10d, %r10d
+    xorl %r11d, %r11d
+    xorl %r12d, %r12d
+    xorl %r13d, %r13d
+    xorl %r14d, %r14d
+    xorl %r15d, %r15d
+    iretq
+.size um_enter_arg, . - um_enter_arg
+
 .globl um_enter_compat
 .type um_enter_compat, @function
 um_enter_compat:

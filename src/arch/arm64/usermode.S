@@ -11,6 +11,21 @@ arm64_um_enter:
     eret
 .size arm64_um_enter, . - arm64_um_enter
 
+/* x0 = entry, x1 = arg (user x0), x2 = user stack, x3 = kernel stack top. */
+.globl arm64_um_enter_arg
+.type arm64_um_enter_arg, %function
+arm64_um_enter_arg:
+    mov x4, x1
+    mov sp, x3
+    msr sp_el0, x2
+    msr elr_el1, x0
+    msr spsr_el1, xzr
+    mov x0, x4
+    mov x30, xzr
+    isb
+    eret
+.size arm64_um_enter_arg, . - arm64_um_enter_arg
+
 /* x0 = saved 288-byte exception frame, x1 = kernel stack top. */
 .globl arm64_um_enter_frame
 .type arm64_um_enter_frame, %function

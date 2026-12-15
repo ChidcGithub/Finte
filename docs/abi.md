@@ -60,7 +60,8 @@ success it writes the 48-byte structure and zero-fills trailing bytes up to
 `a2` for forward-compatible larger callers. Feature bits in v1.0:
 `CAPABILITIES` (0), `CHANNELS` (1), `ENDPOINTS` (2), `TAGS` (3),
 `SERVICE_DISCOVERY` (4), `SERVICE_AUDIT` (5), `FS_SERVICE` (6), `DEVICES` (7),
-`SIGNALS` (8), `MMAP` (9), `PIPES` (10), `NETWORK` (11), `SWAP` (12).
+`SIGNALS` (8), `MMAP` (9), `PIPES` (10), `NETWORK` (11), `SWAP` (12),
+`THREADS` (13), `FLOW_GROUPS` (14).
 Userlib exposes `finte_abi_query`, `finte_abi_query_ex` and
 `finte_abi_require` (`make sdk-test` and init selftests exercise positive and
 negative negotiation on x86_64 and arm64).
@@ -141,8 +142,8 @@ There is no global `errno`. Status values:
 #define FINTE_R_RECV    (1u << 3)
 #define FINTE_R_EXEC    (1u << 4)   // reserved
 #define FINTE_R_GRANT   (1u << 5)
-#define FINTE_R_CONTROL (1u << 6)   // FLOW_WAIT, CHAN_CLOSE
-#define FINTE_R_SIGNAL  (1u << 7)   // reserved
+#define FINTE_R_CONTROL (1u << 6)   // FLOW_WAIT, CHAN_CLOSE, Flow/Group control
+#define FINTE_R_SIGNAL  (1u << 7)   // Flow signal capability
 #define FINTE_R_MMIO    (1u << 8)   // device BAR/window mapping
 #define FINTE_R_IRQ     (1u << 9)   // device IRQ bind/ack
 #define FINTE_R_DMA     (1u << 10)  // pinned DMA window allocation
@@ -235,10 +236,12 @@ cannot allocate or free inside it.
   only narrow rights; attachments and service registration require
   `FINTE_R_GRANT` on the attached/registered capability. Per-object allowed
   masks are enforced at install: Channel raw caps allow `SEND|RECV|CONTROL|
-  GRANT`; Endpoint caps allow the same; Device caps allow resource bits plus
-  `CONTROL|GRANT`; Device-manager caps allow `CONTROL|GRANT`; namespaces allow
-  `READ|WRITE|CONTROL|GRANT`; files/dirs/arenas/flows/console/free nodes use
-  their documented masks in `src/core/cap.c`.
+  GRANT`; Endpoint caps allow the same; Flow caps allow `READ|CONTROL|GRANT|
+  SIGNAL`; Flow-group caps allow `READ|CONTROL|GRANT`; Device caps allow
+  resource bits plus `CONTROL|GRANT`; Device-manager caps allow
+  `CONTROL|GRANT`; namespaces allow `READ|WRITE|CONTROL|GRANT`;
+  files/dirs/arenas/flows/console/free nodes use their documented masks in
+  `src/core/cap.c`.
 - **Revocation.** `CAP_REVOKE` (verb 23; native capability revoke support)
   advances a node’s epoch, invalidating other copies node-wide while keeping
   the caller’s cap current; device release/owner exit advances the device node
@@ -344,16 +347,55 @@ Flow states (`fflow_info_t.state`): `FREE=0`, `READY=1`, `RUNNING=2`,
 `threads`, `live_threads`, `running_threads` and `flags` bit 0 suspended /
 bit 1 terminating.
 
-Core lifecycle APIs (trusted kernel/control-plane layer; native user verbs are
-not exposed yet for these):
-`finte_flow_thread_create/join`, `finte_flow_suspend/resume/terminate`,
-`finte_flow_cancelled`, `finte_flow_running_threads`, and Flow Group
-create/add/remove/suspend/resume/terminate/count. Thread IDs are 1-based;
-new Threads receive the next free ID + 1. Suspension parks Threads and skips
-dispatch/Fuel burn; termination cancels and reaps all Threads before external
-quiescence returns. Flow Groups organize Flows without granting caps.
+Core lifecycle APIs (`finte_flow_thread_create/join`,
+`finte_flow_suspend/resume/terminate`, `finte_flow_cancelled`,
+`finte_flow_running_threads`, Flow Group create/add/remove/suspend/resume/
+terminate/count) are exposed to native user space through capability-checked
+syscall verbs and `<thread.h>` wrappers:
 
-Native ring-3 additions for the user-space init/service manager:
+| Syscall | Arguments | Result |
+| ---: | --- | --- |
+| 231 `THREAD_CREATE` | `entry`, `arg`, `stack_top`, `flags=0` | new Thread ID (>0) or -1 |
+| 232 `THREAD_JOIN` | `tid`, `out_code*` | 0 after exit or -1; writes per-Thread exit code |
+| 233 `THREAD_EXIT` | `code` | does not return; exits calling Thread only |
+| 234 `FLOW_SELF_CAP` | `rights` | cap slot for caller's Flow (`READ\|CONTROL\|SIGNAL\|GRANT` subset) |
+| 235 `FLOW_INFO_CAP` | `flow_cap`, `out*` | 0; fills `finte_flow_info_t` (80 bytes) |
+| 236 `FLOW_SUSPEND_CAP` | `flow_cap` | 0 or -1 (requires `CONTROL`) |
+| 237 `FLOW_RESUME_CAP` | `flow_cap` | 0 or -1 (requires `CONTROL`) |
+| 238 `FLOW_TERMINATE_CAP` | `flow_cap`, `code` | 0 or -1 (requires `CONTROL`; self unwinds immediately) |
+| 223 `FLOW_GROUP_CREATE` | — | cap slot for a new Flow Group (`READ\|CONTROL\|GRANT`) |
+| 224 `FLOW_GROUP_ADD` | `group_cap`, `flow_cap` | 0 or -1 (requires `CONTROL` on both) |
+| 225 `FLOW_GROUP_REMOVE` | `group_cap`, `flow_cap` | 0 or -1 (requires group `CONTROL`) |
+| 226 `FLOW_GROUP_COUNT` | `group_cap` | member count or -1 (requires `READ`) |
+| 227/228 `FLOW_GROUP_SUSPEND`/`RESUME` | `group_cap` | 0 or -1 (requires group `CONTROL`) |
+| 229 `FLOW_GROUP_TERMINATE` | `group_cap`, `code` | 0 or -1 (requires group `CONTROL`; calling-Flow member exits last) |
+
+`finte_flow_info_t` mirrors `fflow_info_t` exactly (80 bytes): `handle`,
+`state`, `persona`, `fuel`, `fuel_max`, `caps`, `pad`, `name[24]`, `mode`,
+`threads`, `live_threads`, `running_threads`, `flags` and `pad2`. `THREAD_CREATE`
+accepts an executable user entry, a 16-byte-aligned writable user stack
+boundary and `arg` delivered in the first argument register; raw entries must
+not return (call `THREAD_EXIT`) while the `<thread.h>` wrapper supplies a
+trampoline that calls `fn(arg)` and exits the Thread with code 0. Thread IDs
+are 1-based; new Threads receive the next free ID + 1. Threads share their
+Flow's address space, file table and capability table; creating a Thread grants
+no authority. Native user process Flows are created in Parallel mode so
+Threads can execute concurrently on SMP. Process `exit` (`60`) and fatal user
+faults cancel all sibling Threads before Flow finalization; `THREAD_EXIT`
+exits only the calling Thread. Suspension parks Threads and skips dispatch/Fuel
+burn; termination cancels and reaps all Threads before external quiescence
+returns. Flow Groups organize Flows without granting authority; membership
+requires a target Flow capability carrying `CONTROL`.
+
+Native ring-3 additions for Thread/Flow/Flow-group control:
+- syscalls `223`-`229` (`FLOW_GROUP_*`) and `231`-`238` (`THREAD_*`,
+  `FLOW_SELF_CAP`, `FLOW_INFO_CAP`, `FLOW_SUSPEND_CAP`, `FLOW_RESUME_CAP`,
+  `FLOW_TERMINATE_CAP`) expose the core Thread and Flow lifecycle with
+  capability checks; userlib wrappers live in `<thread.h>` and the ABI probe
+  checks Flow self-cap/info. The `thread.elf` test in the x86/arm64 process
+  ABI suite covers Thread create/join/exit codes, process exit and fatal fault
+  sibling cancellation, Flow suspend/resume/terminate and Flow Groups over a
+  transferred child Flow capability;
 - syscall `15` (`SERVICE_REG`) accepts an optional `a3` client-rights mask so a
   supervisor can register a channel endpoint exposing only `SEND`/`RECV` to
   lookup callers while retaining `GRANT` locally (`service_register_rights`);
@@ -406,9 +448,11 @@ Native ring-3 additions for the user-space init/service manager:
   the Flow; all Threads of the Flow share one budget with atomic accounting.
 - Priority 0 is the latency band; priority 1 is the batch band.
 - `FLOW_YIELD` returns after the scheduler runs the Thread again.
-- `FLOW_EXIT` exits the calling Thread and records its exit code; through the
-  current single-Thread user process path it drops all Flow caps and never
-  returns. The Flow dies when its last live Thread exits.
+- `FLOW_EXIT` exits the calling Thread and records its exit code; the Flow
+  finalizes and drops all caps when its last live Thread exits. Native user
+  `THREAD_EXIT` (233) has the same per-Thread semantics, while process exit
+  (60) and fatal faults terminate the whole Flow. Thread errors return `-1`
+  (self-join/deadlock, unknown Thread, wrong state, capability denial).
 - `FLOW_WAIT` blocks the calling Thread until the target Flow exits. It
   requires a `CONTROL` cap, returns immediately if the target is already dead,
   and rejects a target that has not started. It is a Flow join, not a process

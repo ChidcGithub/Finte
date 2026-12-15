@@ -142,7 +142,11 @@ capabilities, Fuel, persona, lifecycle state, Thread set and task state.
 Flow control includes legal-transition checks for `start`, `suspend`,
 `resume`, `terminate` and `join`; external suspend/terminate waits for Thread
 quiescence, Thread faults escalate to Flow termination, and Flow Groups group
-related Flows for lifecycle operations without granting authority.
+related Flows for lifecycle operations without granting authority. Native
+user processes run Parallel Flows and expose `THREAD_CREATE`/`JOIN`/`EXIT`
+(231-233), Flow capability/info/control (234-238) and Flow-group verbs
+(223-229) through `<thread.h>`; user Threads share the Flow address space and
+capability table and start with a caller-provided stack and explicit entry.
 
 Flows are created from an in-image program:
 
@@ -756,7 +760,10 @@ includes validated console I/O, `open/read/write/close/lseek`, `mmap`/`munmap`,
 calls, capability drop/mask syscalls (34/35), namespace view resolution
 (isolated compatibility adapter `pathsvc.c`), filesystem service primitives
 (`FS_NS_ROOT` 250, `FS_OPEN` 251, `FS_STAT` 252, `FD_FROM_CAP` 253,
-`FS_RENAME` 254, `FS_UNLINK` 255 with a scoped writable namespace view), shared
+`FS_RENAME` 254, `FS_UNLINK` 255 with a scoped writable namespace view),
+Thread/Flow/Flow-group control (`THREAD_CREATE`/`JOIN`/`EXIT` 231-233,
+`FLOW_SELF_CAP`/`INFO_CAP`/`SUSPEND_CAP`/`RESUME_CAP`/`TERMINATE_CAP`
+234-238, `FLOW_GROUP_*` 223-229), shared
 memory/arena mapping, time/sleep/yield, namespace-scoped fail-closed service
 registration/lookup with audit counters, and the init/service primitives
 (`CHAN_CREATE` 214, paired endpoints `CHAN_ENDPOINT_CREATE` 218, tagged

@@ -7,6 +7,7 @@
 #define FINTE_VERB_H
 
 #include "finte/object.h"
+#include "finte/abi.h"
 
 enum {
     FINTE_VERB_NOP = 0,
@@ -69,25 +70,12 @@ int finte_file_handle_close(fhandle_t h);
 void finte_file_notify_rename(const char *from, const char *to);
 void finte_file_notify_unlink(const char *path);
 
-typedef struct fflow_info {
-    uint64_t handle;
-    uint32_t state;
-    uint32_t persona;
-    uint32_t fuel;
-    uint32_t fuel_max;
-    uint32_t caps;
-    uint32_t pad;
-    char name[FINTE_NAME_MAX];
-    uint32_t mode;
-    uint32_t threads;
-    uint32_t live_threads;
-    uint32_t running_threads;
-    uint32_t flags;
-    uint32_t pad2;
-} fflow_info_t;
+typedef finte_flow_info_t fflow_info_t;
+typedef char fflow_info_size_check[(sizeof(fflow_info_t) ==
+                                    FINTE_ABI_FLOW_INFO_SIZE) ? 1 : -1];
 
-#define FINTE_FLOW_INFO_SUSPENDED 0x01u
-#define FINTE_FLOW_INFO_TERMINATING 0x02u
+#define FINTE_FLOW_INFO_SUSPENDED FINTE_ABI_FLOW_FLAG_SUSPENDED
+#define FINTE_FLOW_INFO_TERMINATING FINTE_ABI_FLOW_FLAG_TERMINATING
 
 #define FCHAN_INFO_ENDPOINT 0x01u
 #define FCHAN_INFO_PEER_CLOSED 0x02u

@@ -129,6 +129,9 @@ struct fthread {
     fchan_t *wait_chan;
     fthread_entry_t entry;
     void *arg;
+    uint64_t user_entry;
+    uint64_t user_arg;
+    uint64_t user_stack;
     struct fthread *next_run;
     struct fthread *next_throttle;
     struct fthread *next_sleep;
@@ -387,6 +390,14 @@ fret_t finte_flow_thread_create(fhandle_t flow, const char *name,
                                 fthread_entry_t entry, void *arg,
                                 uint32_t priority, uint32_t cpu,
                                 uint32_t *out_id);
+/* Create a user-mode Thread in an existing Flow. The kernel entry trampoline
+ * switches to the Flow's shared address space and enters EL0/ring 3 at
+ * user_entry with user_arg in the first argument register and user_stack as
+ * the initial stack pointer. */
+fret_t finte_flow_thread_create_user(fhandle_t flow, fthread_entry_t entry,
+                                     uint64_t user_entry, uint64_t user_arg,
+                                     uint64_t user_stack, uint32_t priority,
+                                     uint32_t cpu, uint32_t *out_id);
 fret_t finte_flow_thread_join(fhandle_t flow, uint32_t thread_id,
                               int *exit_code);
 fret_t finte_flow_suspend(fhandle_t flow);

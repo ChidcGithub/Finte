@@ -146,7 +146,22 @@
 #define FPROC_SYS_SHM_ADDR     220
 #define FPROC_SYS_SERVICE_AUDIT 221
 #define FPROC_SYS_ABI_INFO     FINTE_SYS_ABI_INFO
+#define FPROC_SYS_FLOW_GROUP_CREATE    223
+#define FPROC_SYS_FLOW_GROUP_ADD       224
+#define FPROC_SYS_FLOW_GROUP_REMOVE    225
+#define FPROC_SYS_FLOW_GROUP_COUNT     226
+#define FPROC_SYS_FLOW_GROUP_SUSPEND   227
+#define FPROC_SYS_FLOW_GROUP_RESUME    228
+#define FPROC_SYS_FLOW_GROUP_TERMINATE 229
 #define FPROC_SYS_ARENA_MAP    230
+#define FPROC_SYS_THREAD_CREATE      231
+#define FPROC_SYS_THREAD_JOIN        232
+#define FPROC_SYS_THREAD_EXIT        233
+#define FPROC_SYS_FLOW_SELF_CAP      234
+#define FPROC_SYS_FLOW_INFO_CAP      235
+#define FPROC_SYS_FLOW_SUSPEND_CAP   236
+#define FPROC_SYS_FLOW_RESUME_CAP    237
+#define FPROC_SYS_FLOW_TERMINATE_CAP 238
 
 #define FPROC_SIGINT           2
 #define FPROC_SIGKILL          9
@@ -315,6 +330,8 @@ struct fproc_arch_ops {
     void (*flush_space)(faddr_space_t *as);
     void (*enter_user)(uint64_t entry, uint64_t usp,
                        uint64_t kstack_top) __attribute__((noreturn));
+    void (*enter_user_arg)(uint64_t entry, uint64_t arg, uint64_t usp,
+                           uint64_t kstack_top) __attribute__((noreturn));
     void (*enter_frame)(void *frame,
                         uint64_t kstack_top) __attribute__((noreturn));
     void (*exec_frame)(void *frame, uint64_t entry, uint64_t sp);

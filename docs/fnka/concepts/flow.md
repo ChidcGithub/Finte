@@ -1,11 +1,12 @@
 # Flow contract
 
-> **Status:** Implemented in the core; partially exposed at the native ABI.
+> **Status:** Implemented in the core and native ring-3 ABI.
 > Explicit Flow states, serial/parallel multi-Thread execution, shared Fuel,
 > suspend/resume, termination quiescence, and Flow Groups are implemented and
-> tested on x86_64 and arm64. Native verbs expose the extended `FLOW_INFO`
-> fields; Thread-control and Flow-Group verbs are not yet part of the native
-> user ABI.
+> tested on x86_64 and arm64. Native verbs `THREAD_CREATE`/`JOIN`/`EXIT`,
+> `FLOW_SELF_CAP`, `FLOW_INFO_CAP`, `FLOW_SUSPEND_CAP`/`RESUME_CAP`/
+> `TERMINATE_CAP` and `FLOW_GROUP_*` expose the lifecycle with capability
+> checks and mirror extended Flow info in `finte_flow_info_t`.
 >
 > **Normative for:** task identity, Flow lifecycle, ownership of caps, Fuel,
 > Channels and Arenas, Flow-level concurrency policy, and Flow Groups.
@@ -291,9 +292,10 @@ Native multi-Thread Flows are the target model for Finte-native programs.
 
 ## 11. Remaining open questions / partial ABI
 
-- Native user-visible Thread creation/join and Flow Group/suspend/terminate
-  verbs are not exposed yet; the core APIs and extended `FLOW_INFO` fields are
-  implemented. User Thread handles should remain capability-checked.
+- Native Thread/Flow/Flow-group ring-3 verbs are exposed (`223-229`,
+  `231-238`) with `<thread.h>` wrappers; Threads remain Flow-scoped IDs and
+  Flow/Group handles are explicit capabilities. Per-Thread TLS/signal masks
+  and dedicated Thread capabilities are deferred.
 - Per-Thread capability restrictions are deferred; all Threads currently use
   the Flow's capability table.
 - Linux compatibility threads remain separate compatibility Flows until they
@@ -319,5 +321,10 @@ Native multi-Thread Flows are the target model for Finte-native programs.
 - `make abi-test`, `make qemu-test` (`hwtest` reruns the 9-section suite with
   4 CPUs online), `make arm64-test` (arm64 4-CPU boot; `arm64 smp flow:
   serial=OK parallel=OK fuel=OK status=OK max=4 cpus=f`).
+- Native ring-3 ABI: `thread.elf` in the process ABI suite (`[thread] OK`,
+  `abi] ... thread=OK ...`) on x86_64 and arm64 covers Thread create/join/exit,
+  process-exit/fault sibling cancellation, Flow self-cap/info, Flow
+  suspend/resume/terminate and Flow Groups over a transferred Flow capability;
+  the SDK probe requires `THREADS`/`FLOW_GROUPS` and reports `[sdk] flow=OK`.
 - `make usersh-test`, `make linux-test`, `make aout-test`: existing pipeline,
   pthread/Linux compatibility and a.out regressions remain green.

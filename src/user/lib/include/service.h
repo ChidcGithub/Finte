@@ -9,15 +9,19 @@
  * installs a fresh capability slot in the caller with the same rights; the
  * registry entry disappears when the owner exits. Capabilities can also be
  * passed directly over a channel with cap_send/cap_recv. */
-#define CAP_TYPE_NAMESPACE 7
-#define CAP_TYPE_CHANNEL   2
-#define CAP_TYPE_ENDPOINT  11
+#define CAP_TYPE_CHANNEL    2
+#define CAP_TYPE_FLOW       4
+#define CAP_TYPE_NAMESPACE  7
+#define CAP_TYPE_FLOW_GROUP 8
+#define CAP_TYPE_ENDPOINT   11
 #define CAP_RIGHT_READ    1u
 #define CAP_RIGHT_WRITE   2u
 #define CAP_RIGHT_SEND    4u
 #define CAP_RIGHT_RECV    8u
+#define CAP_RIGHT_EXEC    16u
 #define CAP_RIGHT_GRANT   32u
 #define CAP_RIGHT_CONTROL 64u
+#define CAP_RIGHT_SIGNAL  128u
 #define CAP_MAX_SLOTS     32
 
 /* Channel/endpoint info flags (mirror fchan_info_t). */

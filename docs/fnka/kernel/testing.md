@@ -47,7 +47,7 @@ make qemu-test            # BIOS boot and CLI checks
 make qemu-uefi-test       # UEFI/OVMF boot and CLI checks
 make qemu-disk-test       # BIOS + ATA PIO + lfc1/ext4/NTFS
 make qemu-uefi-disk-test  # UEFI + AHCI + filesystems
-make abi-test             # x86_64 1-CPU fd/mmap/filemmap/cow-fork/waitpid/exec/signal/sigset/job/pgroup/alarm/cputime/fdtab/vm/cap/churn
+make abi-test             # x86_64 1-CPU fd/mmap/filemmap/thread/fork/waitpid/exec/signal/sigset/job/pgroup/alarm/cputime/fdtab/vm/cap/service/churn
 make nvme-test            # x86_64 UEFI + polled NVMe + lfc1 mount/read/write
 make journal-test         # lfc1 replay, data redo and incremental reuse
 make ext4-write-test      # ext4 create/append/rename/unlink + e2fsck
@@ -102,14 +102,14 @@ matrix.
 | SMP startup | Passing | Passing | x86 and arm64 up to 8 CPUs (discovery-bounded); 4-CPU tests |
 | Work stealing | Disabled | N/A | `steal_one()` guarded by `&& 0` |
 | Flow lifecycle | Passing | Passing | Core checks cover states, illegal transitions, suspend/resume, terminate quiescence, Flow Groups; `hwtest` reruns on 4-CPU x86 |
-| Thread execution entity | Passing | Passing | Bounded Flow Thread sets, Serial/Parallel, shared Fuel, join/exit/fault; arm64 4-CPU `arm64 smp flow` PASS; native user Thread verbs partial |
-| Capability validation | Passing | Passing | Core checks; `ABI contract` checks frozen rights/feature/syscall constants |
-| Native ABI/SDK | Passing (`sdk-test`, `ABI contract`) | Passing (arm64 init `abi=OK` + aarch64 SDK sample link/build) | ABI v1.0 negotiation (positive + rejected major/feature/short buffer, tail zero-fill), SDK-only x86_64 QEMU sample run (`[sdk] PASS`), 32 host tests |
+| Thread execution entity | Passing | Passing | Bounded Flow Thread sets, Serial/Parallel, shared Fuel, join/exit/fault; native `THREAD_CREATE`/`JOIN`/`EXIT` user Threads sharing Flow space/caps with per-Thread exit codes and process-exit/fault sibling cancellation; `thread.elf` on x86_64 and arm64; per-Thread TLS/signal masks remain open |
+| Capability validation | Passing | Passing | Core checks; `ABI contract` checks frozen rights/feature/syscall constants; Flow/Flow-group cap masks and `thread.elf` capability denials |
+| Native ABI/SDK | Passing (`sdk-test`, `ABI contract`, `abi-test` thread stage) | Passing (arm64 init `abi=OK`, arm64 `thread.elf`, aarch64 SDK sample link/build) | ABI v1.0 negotiation (positive + rejected major/feature/short buffer, tail zero-fill, features 0x7fff), SDK-only x86_64 QEMU sample run (`[sdk] flow=OK`, `[sdk] PASS`), `thread.elf` Thread/Flow/Flow-group ABI test on x86_64 and arm64, 32 host tests |
 | Linux compatibility runtime | Passing (`linux-test`, `aout-test`, host `test_persona`) | Passing explicit-unsupported policy: arm64 boot marker `compat: ... guard=OK`; capability persona shared selftest | x86_64 static/dynamic musl + `linux_negative.elf` (ENOSYS/EFAULT/escape/ARCH_SET_GS/native-gate closure), a.out 1994/negative bad-entry + RWX confinement, persona/module guards; no arm64 ring-3 Linux ELF/a.out by design |
 | Channel behavior | Passing | Passing | Core checks; paired endpoint close/peer-death, blocked-close wake, queued-cap release, 32-bit tags and service fail-closed lookup covered by host/init/kernel tests |
 | Arena mapping | Passing | Passing | Page-scoped arena caps on both user demos |
 | User-mode transition | Passing | Passing | x86 ring 3 `int 0x80`; arm64 EL0 `svc #0` |
-| Process ABI | Passing (1 CPU) | Passing (4 CPUs) | dynamic fd table with dup/dup2/fcntl and shared open-file descriptions, demand-paged mmap, file-backed mmap, mincore, MADV_PAGEOUT, raw-block swap, COW fork, waitpid, exec, signal masks/SIGUSR1/2/SIGCHLD/defaults, SIGSTOP/SIGCONT job control, process groups via setpgid/getpgrp and group kill/waitpid, SIGALRM/SIGVTALRM/SIGPROF timers, cap transfer, service registry, ET_DYN load, churn, blocked abort |
+| Process ABI | Passing (1 CPU) | Passing (4 CPUs) | dynamic fd table with dup/dup2/fcntl and shared open-file descriptions, demand-paged mmap, file-backed mmap, mincore, MADV_PAGEOUT, raw-block swap, COW fork, waitpid, exec, signal masks/SIGUSR1/2/SIGCHLD/defaults, SIGSTOP/SIGCONT job control, process groups via setpgid/getpgrp and group kill/waitpid, SIGALRM/SIGVTALRM/SIGPROF timers, cap transfer, service registry, ET_DYN load, churn, blocked abort, native Thread create/join/exit and Flow/Flow-group capability control (`thread.elf`) |
 | Init/service supervisor | Passing (`make init-test`, shell-less) | Passing (init role in arm64 boot) | policy-driven start, paired endpoint request/reply channels with server-only caps, tagged RPC/data+cap replies, namespace-scoped fail-closed service discovery/audit, echo/fs capability narrowing, auth-probe/grant/write/console denial, SIGKILL reap/restart with fresh endpoints, stop cleanup |
 | Filesystem service/path policy | Passing | Passing (host `filesystem service primitives` + shared self-check + arm64/x86 init selftests) | isolated `pathsvc.c` compat adapter, bounded `/tmp` `ramfs`, scoped writable namespace delegation (`writable` policy token), user-space fs service namespace normalization + escape/write denial + write/rename/unlink RPCs, file-capability stat/read-only/recovery/restart, race-safe rename/replace/unlink capability transitions, legacy exec-probe init runs without writable cap and still passes read-only selftest |
 | IPC endpoints/tags/service lifecycle | Passing (`make init-test`, host, kernel, arm64 init) | Passing (init selftest on arm64; shared kernel self-check) | paired endpoints, independent close/peer-death, blocked receiver wake, queued-cap release, request/reply tags (data+cap), namespace-scoped fail-closed service lookup, replacement rules and audit counters, supervisor endpoint pair bundles |
@@ -129,9 +129,10 @@ matrix.
   fork/sleep/migration is not stress-tested.
 - No virtio IRQ or queue-stress test; the arm64 block driver is polled.
 - No work-stealing stress test; stealing is disabled.
-- Parallel Flow and shared-Fuel tests exist on host, 4-CPU x86 `hwtest` and
-  arm64 4-CPU SMP; broad sustained SMP stress/lockdep and native user Thread
-  verbs are still absent.
+- Parallel Flow and shared-Fuel tests exist on host, 4-CPU x86 `hwtest`,
+  `thread.elf` and arm64 4-CPU SMP; broad sustained SMP stress/lockdep,
+  per-Thread TLS/signal masks and user-space synchronization primitives remain
+  open.
 - No transitive revocation test.
 - No hardware user-space IRQ event/MSI-X delivery test (device IRQ bind/ack is
   exercised, but the edu driver polls completion); `make driver-test` covers
@@ -141,9 +142,11 @@ matrix.
   endpoint revocation test; paired endpoint close/peer-death/tag/audit paths
   are covered by host, kernel selftest and init/driver QEMU tests.
 - Native ABI v1.0 negotiation and SDK packaging are tested on x86_64 QEMU and
-  by aarch64 sample compile/link + arm64 init; there is no full per-syscall
-  conformance matrix for every legacy syscall on both architectures, and native
-  Thread/Flow-group verbs/status-value ring-3 wrappers remain unimplemented.
+  by aarch64 sample compile/link + arm64 init/ABI; `thread.elf` covers native
+  Thread/Flow/Flow-group verbs on both architectures, but there is no full
+  per-syscall conformance matrix for every legacy syscall on both
+  architectures, and per-Thread TLS/signal masks plus status-value ring-3
+  wrappers remain unimplemented.
 - Linux compatibility is comprehensive only for the x86_64 fixture matrix;
   arm64 explicitly asserts ring-3 Linux ELF/a.out unsupported (no `svc`
   Linux persona or 32-bit entry); signed a.out signals, `readdir`, `select`

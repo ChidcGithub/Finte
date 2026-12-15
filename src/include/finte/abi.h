@@ -28,6 +28,8 @@
 #define FINTE_ABI_FEATURE_PIPES           (1u << 10)
 #define FINTE_ABI_FEATURE_NETWORK         (1u << 11)
 #define FINTE_ABI_FEATURE_SWAP            (1u << 12)
+#define FINTE_ABI_FEATURE_THREADS         (1u << 13)
+#define FINTE_ABI_FEATURE_FLOW_GROUPS     (1u << 14)
 #define FINTE_ABI_SUPPORTED_FEATURES                                      \
     (FINTE_ABI_FEATURE_CAPABILITIES | FINTE_ABI_FEATURE_CHANNELS |        \
      FINTE_ABI_FEATURE_ENDPOINTS | FINTE_ABI_FEATURE_TAGS |               \
@@ -35,7 +37,8 @@
      FINTE_ABI_FEATURE_SERVICE_AUDIT | FINTE_ABI_FEATURE_FS_SERVICE |     \
      FINTE_ABI_FEATURE_DEVICES | FINTE_ABI_FEATURE_SIGNALS |              \
      FINTE_ABI_FEATURE_MMAP | FINTE_ABI_FEATURE_PIPES |                   \
-     FINTE_ABI_FEATURE_NETWORK | FINTE_ABI_FEATURE_SWAP)
+     FINTE_ABI_FEATURE_NETWORK | FINTE_ABI_FEATURE_SWAP |                 \
+     FINTE_ABI_FEATURE_THREADS | FINTE_ABI_FEATURE_FLOW_GROUPS)
 
 /* Frozen native syscall numbers (never reused). */
 #define FINTE_SYS_WRITE                 1
@@ -93,7 +96,22 @@
 #define FINTE_SYS_SHM_ADDR              220
 #define FINTE_SYS_SERVICE_AUDIT         221
 #define FINTE_SYS_ABI_INFO              222
+#define FINTE_SYS_FLOW_GROUP_CREATE     223
+#define FINTE_SYS_FLOW_GROUP_ADD        224
+#define FINTE_SYS_FLOW_GROUP_REMOVE     225
+#define FINTE_SYS_FLOW_GROUP_COUNT      226
+#define FINTE_SYS_FLOW_GROUP_SUSPEND    227
+#define FINTE_SYS_FLOW_GROUP_RESUME     228
+#define FINTE_SYS_FLOW_GROUP_TERMINATE  229
 #define FINTE_SYS_ARENA_MAP             230
+#define FINTE_SYS_THREAD_CREATE         231
+#define FINTE_SYS_THREAD_JOIN           232
+#define FINTE_SYS_THREAD_EXIT           233
+#define FINTE_SYS_FLOW_SELF_CAP         234
+#define FINTE_SYS_FLOW_INFO_CAP         235
+#define FINTE_SYS_FLOW_SUSPEND_CAP      236
+#define FINTE_SYS_FLOW_RESUME_CAP       237
+#define FINTE_SYS_FLOW_TERMINATE_CAP    238
 #define FINTE_SYS_SOCKET                240
 #define FINTE_SYS_CONNECT               241
 #define FINTE_SYS_SEND                  242
@@ -133,6 +151,41 @@ typedef struct finte_abi_info {
     unsigned features;
     unsigned flags;
 } finte_abi_info_t;
+
+/* Native Flow/Thread inspection layout (syscall 235 FLOW_INFO_CAP). The
+ * layout matches the kernel's internal fflow_info_t; callers should
+ * zero-initialize the structure. */
+#define FINTE_ABI_FLOW_INFO_SIZE 80u
+#define FINTE_ABI_FLOW_MODE_SERIAL   0u
+#define FINTE_ABI_FLOW_MODE_PARALLEL 1u
+#define FINTE_ABI_FLOW_STATE_READY       1u
+#define FINTE_ABI_FLOW_STATE_RUNNING     2u
+#define FINTE_ABI_FLOW_STATE_BLOCKED     3u
+#define FINTE_ABI_FLOW_STATE_SLEEPING    4u
+#define FINTE_ABI_FLOW_STATE_THROTTLED   5u
+#define FINTE_ABI_FLOW_STATE_DEAD        6u
+#define FINTE_ABI_FLOW_STATE_CREATED     7u
+#define FINTE_ABI_FLOW_STATE_SUSPENDED   8u
+#define FINTE_ABI_FLOW_STATE_TERMINATING 9u
+#define FINTE_ABI_FLOW_FLAG_SUSPENDED    0x01u
+#define FINTE_ABI_FLOW_FLAG_TERMINATING  0x02u
+
+typedef struct finte_flow_info {
+    unsigned long long handle;
+    unsigned state;
+    unsigned persona;
+    unsigned fuel;
+    unsigned fuel_max;
+    unsigned caps;
+    unsigned pad;
+    char name[24];
+    unsigned mode;
+    unsigned threads;
+    unsigned live_threads;
+    unsigned running_threads;
+    unsigned flags;
+    unsigned pad2;
+} finte_flow_info_t;
 
 int finte_abi_query(unsigned requested_major, finte_abi_info_t *out);
 int finte_abi_query_ex(unsigned requested_major, unsigned requested_features,

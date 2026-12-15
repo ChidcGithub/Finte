@@ -174,7 +174,9 @@ services, not the interrupt controller, timer or boot console.
 - The device manager is kernel-resident and delegates only via the init-held
   device-manager capability; there is no user-space device-manager service or
   driver matching/hotplug layer.
-- The native syscall ABI is not stable.
+- The native syscall ABI is frozen at v1.0 with `ABI_INFO` negotiation and
+  additive feature bits; per-Thread TLS/signal masks and a ring-3 status/value
+  wrapper remain future work.
 - The Linux capability persona runs in the kernel as a capability translator;
   the x86_64 ring-3 Linux ELF/a.out runtime is a separately compiled
   compatibility module (`src/compat/linux_x86_64.c`), excluded from arm64

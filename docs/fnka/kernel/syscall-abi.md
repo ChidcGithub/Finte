@@ -101,6 +101,10 @@ The native syscall numbers are defined in `src/include/finte/process.h` and
 | 221 | `SERVICE_AUDIT` copy service registration/lookup/denial counters to user space |
 | 222 | `ABI_INFO` negotiate ABI major/minor, feature mask, pointer/page/size and max syscall |
 | 220/230 | shared-memory address, arena map |
+| 223-229 | `FLOW_GROUP_CREATE`/`ADD`/`REMOVE`/`COUNT`/`SUSPEND`/`RESUME`/`TERMINATE` capability-checked group lifecycle |
+| 231/232/233 | `THREAD_CREATE`/`THREAD_JOIN`/`THREAD_EXIT` native multi-Thread Flow execution and per-Thread exit codes |
+| 234/235 | `FLOW_SELF_CAP` install a capability for the caller's own Flow; `FLOW_INFO_CAP` copy 80-byte `finte_flow_info_t` |
+| 236/237/238 | `FLOW_SUSPEND_CAP`/`FLOW_RESUME_CAP`/`FLOW_TERMINATE_CAP` Flow lifecycle control |
 | 250 | `FS_NS_ROOT` read namespace view root (service holds namespace cap) |
 | 251 | `FS_OPEN` open normalized backend path into object-bound file capability |
 | 252 | `FS_STAT` stat normalized backend path inside namespace view |
@@ -132,6 +136,9 @@ resource grants to a user-space driver host and cap 3 scoped writable
 namespace rooted at `/tmp` for delegating write/rename/unlink to the
 policy-marked `writable` filesystem service. The root namespace remains
 read-only; fs-service write paths are restricted to the delegated view.
+Native user process Flows are created in Parallel mode so native Threads may
+run concurrently; Linux compatibility threads remain separate compatibility
+Flows for now.
 The user-space init/service supervisor (`src/user/init.c`) uses syscalls 15/16/
 17/34/35/215/216/217/218/219 plus fork/exec/waitpid/kill to create paired
 endpoint channels, exchange tagged RPC request/replies, observe peer death and
@@ -149,7 +156,7 @@ current, `1` = native ABI v1), `a1` = user pointer to `finte_abi_info_t`,
 rejects unknown majors, unsupported feature bits and too-small/oversized
 buffers (`-1`); on success it writes the 48-byte structure (magic
 `0x46494E5445414249`, kernel release packed in `kernel_version`, ABI 1.0,
-pointer_bits 64, page_size 4096, max_syscall 270, feature bits 0x1fff) and
+pointer_bits 64, page_size 4096, max_syscall 270, feature bits 0x7fff) and
 zero-fills trailing bytes up to `a2`. Userlib wrappers are `finte_abi_query`,
 `finte_abi_query_ex` and `finte_abi_require` in `<finte_abi.h>`.
 
@@ -213,18 +220,19 @@ only reduce rights; channel attachments and service registration require
 `FINTE_R_GRANT` on the source cap.
 
 Frozen rights (`src/include/finte/base.h`): bits 0-7 core
-`READ|WRITE|SEND|RECV|EXEC(reserved)|GRANT|CONTROL|SIGNAL(reserved)`; bits 8-13
-device resource `MMIO|IRQ|DMA|QUEUE|RESET|POWER`. Per-object allowed-rights
-masks are enforced at install (`src/core/cap.c`): Console `READ|WRITE|CONTROL|
-GRANT`; Channel/Endpoint `SEND|RECV|CONTROL|GRANT`; Arena `READ|WRITE|CONTROL|
-GRANT`; Flow `READ|CONTROL|GRANT|SIGNAL`; File/Dir/Namespace `READ|WRITE|
-CONTROL|GRANT`; Device `DEVICE_RES|CONTROL|GRANT`; Device-manager `CONTROL|
-GRANT`.
+`READ|WRITE|SEND|RECV|EXEC(reserved)|GRANT|CONTROL|SIGNAL`; bits 8-13 device
+resource `MMIO|IRQ|DMA|QUEUE|RESET|POWER`. Per-object allowed-rights masks are
+enforced at install (`src/core/cap.c`): Console `READ|WRITE|CONTROL|GRANT`;
+Channel/Endpoint `SEND|RECV|CONTROL|GRANT`; Arena `READ|WRITE|CONTROL|GRANT`;
+Flow `READ|CONTROL|GRANT|SIGNAL`; Flow-group `READ|CONTROL|GRANT`;
+File/Dir/Namespace `READ|WRITE|CONTROL|GRANT`; Device `DEVICE_RES|CONTROL|
+GRANT`; Device-manager `CONTROL|GRANT`.
 
 Native operations: `CAP_DROP` (34), `CAP_MASK_TYPE` (35), verb `CAP_REVOKE`
 (node-wide epoch advance), service discovery (`15/16/17/221`), paired
-endpoint/Channel ops (`210-219`), filesystem service (`250-255`) and device
-manager (`260-270`). Fork copies the Flow cap table with node references; exec
+endpoint/Channel ops (`210-219`), Flow-group/Thread/Flow control (`223-229`,
+`231-238`), filesystem service (`250-255`) and device manager (`260-270`).
+Fork copies the Flow cap table with node references; exec
 preserves Flow caps and closes `FD_CLOEXEC` descriptors; no ambient grants are
 added by exec. Owner exit before reap removes services, closes endpoints
 (`peer_dead`), revokes device grants and releases process maps/fds. Namespace
@@ -286,9 +294,13 @@ signals, threads, file descriptors, synchronization and networking semantics.
 ## 9. Current limitations
 
 - The native libc covers strings, formatted output, malloc and basic file/
-  process/IPC wrappers, but is not POSIX-complete.
-- Native Thread and Flow-Group lifecycle operations are implemented in the core
-  but not yet exposed as ring-3 syscall verbs.
+  process/IPC wrappers, but is not POSIX-complete; the Thread wrapper starts
+  one user entry per native Thread, while per-Thread TLS/signal masks and
+  pthread-level synchronization remain outside the bounded libc.
+- Native Thread and Flow-Group lifecycle operations are exposed as ring-3
+  verbs (`223-229`, `231-238`) and `<thread.h>` wrappers; Flow handles are
+  explicit capabilities and per-Thread capability restrictions/fault events
+  remain future work.
 - Ring-3 syscalls keep the single-register negative-error convention for v1.0;
   a separate status/value result structure is not exposed to user space yet
   (the kernel `fret_t` remains internal).
@@ -299,8 +311,9 @@ signals, threads, file descriptors, synchronization and networking semantics.
 
 ## 10. Open questions
 
-- Exposing Thread/Flow-group handles and lifecycle verbs as a future ABI
-  minor/major extension.
+- Whether Thread handles should gain dedicated per-Thread capabilities or
+  stay Flow-scoped IDs, and whether per-Thread TLS/signal masks become part of
+  a future ABI minor/major extension.
 - Whether a future major adds an explicit status/value syscall/return pair.
 - Native libc breadth, thread safety and runtime startup evolution.
 - Compatibility strategy for additional filesystems/handles beyond the current
@@ -319,7 +332,14 @@ signals, threads, file descriptors, synchronization and networking semantics.
   init.elf and checks `abi query=OK abi=1.0 max=270`, `require=OK`,
   `reject=OK` (wrong major, unsupported feature, short buffer), `tail=OK`
   (zero-filled forward tail), `endpoints/tags=OK`, `namespace=OK`,
-  `service audit=OK`, `[sdk] PASS`, `[boot] init SUCCESS`.
+  `service audit=OK`, `flow=OK`, `[sdk] PASS`, `[boot] init SUCCESS`.
+  The SDK probe requires `THREADS` and `FLOW_GROUPS` features and checks
+  `flow_self_cap`/`flow_info_cap`.
+- `make abi-test` / `make arm64-test`: the shared process ABI suite runs
+  `thread.elf` (`[thread] OK`) checking native Thread create/join/exit codes,
+  process exit and fatal-fault sibling cancellation, Flow self-cap/info and
+  capability-checked Flow/Group suspend/resume/terminate over a transferred
+  child Flow capability (`abi] ... thread=OK ...`).
 - `make init-test` / `make driver-test`: `[init] abi=OK` plus tagged RPC,
   endpoints and services; `make arm64-test`: arm64 `[init] abi=OK` and
   `arm64 self-check: PASS (9 sections, 435 checks)`.

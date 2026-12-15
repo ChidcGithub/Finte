@@ -50,7 +50,7 @@
 | Flow → Flow | Capability and page-table isolation |
 | Service → service | Channels and explicit Arena caps |
 | User-space driver → device | Device capability with explicit `MMIO`/`IRQ`/`DMA`/`QUEUE`/`RESET` rights; exclusive claim, VT-d window on x86, owner-exit revoke/free |
-| Kernel → userland | Native ABI not stable |
+| Kernel → userland | Native ABI v1.0 frozen (`ABI_INFO` negotiation, additive feature changes with new majors/feature bits); user pointers copied/validated, Threads share Flow capability context |
 
 ## 4. Principles
 

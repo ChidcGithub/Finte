@@ -6,6 +6,7 @@
  * Runs as init.elf in the dedicated SDK QEMU image. */
 #include <finte_abi.h>
 #include <service.h>
+#include <thread.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -44,7 +45,9 @@ int main(void)
                     FINTE_ABI_FEATURE_TAGS |
                     FINTE_ABI_FEATURE_SERVICE_DISCOVERY |
                     FINTE_ABI_FEATURE_FS_SERVICE |
-                    FINTE_ABI_FEATURE_DEVICES;
+                    FINTE_ABI_FEATURE_DEVICES |
+                    FINTE_ABI_FEATURE_THREADS |
+                    FINTE_ABI_FEATURE_FLOW_GROUPS;
     if (finte_abi_require(FINTE_ABI_MAJOR, FINTE_ABI_MINOR, need) == 0) {
         printf("[sdk] abi require=OK\n");
     } else {
@@ -135,6 +138,21 @@ int main(void)
     } else {
         printf("[sdk] FAIL service audit\n");
         ok = 0;
+    }
+
+    int self_cap = flow_self_cap(CAP_RIGHT_READ | CAP_RIGHT_CONTROL);
+    finte_flow_info_t finfo;
+    memset(&finfo, 0, sizeof(finfo));
+    if (self_cap >= 0 && flow_info_cap(self_cap, &finfo) == 0 &&
+        finfo.handle != 0 && finfo.live_threads >= 1 &&
+        finfo.mode == FINTE_ABI_FLOW_MODE_PARALLEL) {
+        printf("[sdk] flow=OK\n");
+    } else {
+        printf("[sdk] FAIL flow info\n");
+        ok = 0;
+    }
+    if (self_cap >= 0) {
+        (void)cap_drop(self_cap);
     }
 
     if (ok) {

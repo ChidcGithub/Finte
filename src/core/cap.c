@@ -30,6 +30,8 @@ static uint32_t cap_allowed_rights(uint16_t type)
     case FINTE_NODE_FLOW:
         return FINTE_R_READ | FINTE_R_CONTROL | FINTE_R_GRANT |
                FINTE_R_SIGNAL;
+    case FINTE_NODE_FLOW_GROUP:
+        return FINTE_R_READ | FINTE_R_CONTROL | FINTE_R_GRANT;
     case FINTE_NODE_FILE:
     case FINTE_NODE_DIR:
     case FINTE_NODE_NAMESPACE:

@@ -2,6 +2,38 @@
 
 Short notes only. GitHub releases carry the per-commit changes.
 
+## 2026-12-16 — Native Thread/Flow-group ring-3 ABI
+- Exposed native user-mode Thread and Flow control: syscalls 231
+  `THREAD_CREATE` (validated executable user entry, 16-byte-aligned writable
+  user stack, arg in first argument register), 232 `THREAD_JOIN`, 233
+  `THREAD_EXIT`, 234 `FLOW_SELF_CAP`, 235 `FLOW_INFO_CAP` (80-byte
+  `finte_flow_info_t`), and 236-238 `FLOW_SUSPEND_CAP`/`FLOW_RESUME_CAP`/
+  `FLOW_TERMINATE_CAP` with `READ`/`CONTROL` capability checks.
+- Exposed Flow Groups through syscalls 223-229 (`FLOW_GROUP_CREATE`/`ADD`/
+  `REMOVE`/`COUNT`/`SUSPEND`/`RESUME`/`TERMINATE`); Flow-group capabilities
+  have an explicit `READ|CONTROL|GRANT` allowed-rights mask, adding a Flow
+  requires `CONTROL` on its capability, and group terminate of a caller member
+  exits last.
+- Added `src/user/lib/include/thread.h` + `thread.c` wrappers (`thread_create`
+  with a user trampoline, `thread_join`, `thread_exit`, Flow and Flow-group
+  wrappers), `CAP_TYPE_FLOW`/`CAP_TYPE_FLOW_GROUP` and
+  `CAP_RIGHT_EXEC`/`SIGNAL` constants.
+- Native user process Flows now run in Parallel mode so created Threads can
+  execute concurrently on SMP while sharing the Flow address space, file table
+  and capability table; process exit and fatal Thread faults cancel sibling
+  Threads before finalization.
+- Added `src/user/thread.c` (`thread.elf`) to the shared x86_64/arm64 process
+  ABI suite (`[thread] OK`, `abi] ... thread=OK ...`) covering Thread
+  create/join/exit codes, self/unknown joins, process exit and fatal-fault
+  sibling cancellation, Flow self-cap/info/rights checks, Flow suspend/resume/
+  terminate, and Flow Groups over a channel-transferred child Flow capability.
+- Added `FINTE_ABI_FEATURE_THREADS`/`FLOW_GROUPS` (supported feature mask
+  `0x7fff`), updated SDK probe to require them and check Flow self-cap/info
+  (`[sdk] flow=OK`), extended host `ABI contract` checks, updated ABI/syscall/
+  SDK/userlib/thread/flow/flow-group/testing/status/README docs, and added
+  `-Os` rules for `flow.c`/`sched.c` keeping the x86 BIOS kernel at 386,240
+  bytes (< 0x60000).
+
 ## 2026-12-16 — Writable filesystem-service delegation
 - Added bounded in-memory `ramfs` backend (`src/core/ramfs.c`, 24 nodes,
   64 KiB/file, 192 KiB total, page-backed payloads, mount/stat/read/write/
@@ -31,7 +63,8 @@ Short notes only. GitHub releases carry the per-commit changes.
   cap 3 `/tmp` escape denial, and updated `tools/qemu_init_test.sh` markers;
   fixed arm64 initrd Makefile
   dependencies on `src/ramdisk/*` and added `-Os` rules for `ramfs.c`/`disk.c`
-  so the x86 BIOS kernel stays below 0x60000 (391,232 bytes). Updated
+  so the x86 BIOS kernel stayed below 0x60000 (391,232 bytes at that pass;
+  386,240 after the later Thread/Flow-group pass). Updated
   services/ABI/syscall/architecture/status/README/testing/security/threat/
   ADR-004 docs. Remaining follow-ups: general policy-driven mount view composition and
   moving legacy native/Linux callers fully onto the filesystem service.

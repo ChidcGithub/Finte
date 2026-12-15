@@ -1,9 +1,11 @@
 # Flow Group contract
 
-> **Status:** Implemented in the core — `FINTE_NODE_FLOW_GROUP` objects,
-> membership references, suspend/resume and two-phase terminate exist and are
-> tested on x86_64 and arm64. Native user ABI verbs for groups are not exposed
-> yet; group Fuel accounting/limits and nested groups remain future work.
+> **Status:** Implemented in the core and native ring-3 ABI —
+> `FINTE_NODE_FLOW_GROUP` objects, membership references, suspend/resume and
+> two-phase terminate exist and are tested on x86_64 and arm64. Native
+> `FLOW_GROUP_*` syscalls `223-229` and `<thread.h>` wrappers operate on
+> capability-protected group handles; group Fuel accounting/limits and nested
+> groups remain future work.
 >
 > **Normative for:** the optional organization layer for related Flows. It is
 > not an authority mechanism.
@@ -63,10 +65,19 @@ each started member to become `DEAD`, and terminates a calling-Flow member last
 so the caller cannot block on itself. Repeated group termination skips already
 dead members and returns OK.
 
+Native ABI (`223-229`): `FLOW_GROUP_CREATE` installs the group node as a
+capability with `READ|CONTROL|GRANT` rights; `FLOW_GROUP_ADD` requires
+`CONTROL` on both the group cap and a target Flow cap; `FLOW_GROUP_REMOVE`
+requires group `CONTROL` and a matching Flow cap; `FLOW_GROUP_COUNT` requires
+`READ`; `FLOW_GROUP_SUSPEND`/`RESUME`/`TERMINATE` require group `CONTROL`.
+Groups grant no authority; membership holds a node reference and a Flow
+capability remains the explicit handle. The `<thread.h>` userlib wrappers are
+tested by `thread.elf` in the x86/arm64 process ABI suites (group suspend,
+resume, terminate exit code, idempotent add, removal and capability denials).
+
 Not yet implemented: direct group `start`/`wait` helpers, aggregate group Fuel
 accounting/limits/division, parent/nested groups, explicit failure/exit policy
-configuration, group-level statistics, and native user ABI verbs/capability
-representation for groups.
+configuration, and group-level statistics.
 
 ## 4. Invariants
 
@@ -87,7 +98,9 @@ representation for groups.
 - How coordinated shutdown waits for active Threads.
 - Whether a group can own Channels or Arenas, or only reference them.
 - How group failure policy interacts with Flow fault policy.
-- Whether Flow Groups belong in the first native ABI.
+- What aggregate Fuel accounting, exit-policy configuration and nesting
+  semantics Flow Groups should expose beyond the current capability-protected
+  organization/lifecycle verbs.
 
 ## 6. Current status and evidence
 
@@ -96,5 +109,7 @@ The core Flow Group object and lifecycle operations are implemented. Tests in
 membership refs/count/idempotent add, no authority grant, group suspend/resume
 with frozen counters, calling-state restore, deterministic two-phase group
 terminate/freeze/idempotence, member join codes, removal and group destruction.
-Native user ABI exposure, aggregate accounting/exit policy, and nesting remain
-open.
+The native ring-3 verbs and `thread.elf` test additionally cover group
+capability creation, Flow-capability transfer over a channel, group membership
+control gates, suspend/resume state observation and terminate exit codes on
+x86_64 and arm64. Aggregate accounting/exit policy and nesting remain open.
