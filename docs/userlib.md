@@ -7,7 +7,7 @@ personality: native processes enter through `int 0x80` (x86_64) or `svc #0`
 
 ## Archive and headers
 
-`make user` builds:
+`make user` builds the x86_64 archive; `make arm64` builds the AArch64 archive:
 
 ```text
 build/libfinte.a             x86_64
@@ -19,13 +19,13 @@ The public headers live in `src/user/lib/include/`:
 | Header | Contents |
 | --- | --- |
 | `string.h` | `memcpy`, `memmove`, `memset`, `memcmp`, `strlen`, `strnlen`, `strcmp`, `strncmp`, `strcpy`, `strncpy`, `strcat`, `strchr`, `strrchr`, `strstr` |
-| `stdio.h` | `printf`, `snprintf`, `vsnprintf`, `puts`, `putchar` |
+| `stdio.h` | `FILE`, `stdin`/`stdout`/`stderr`, `fopen`, `fclose`, `fflush`, `fread`, `fwrite`, `fgetc`, `fputc`, `fgets`, `fputs`, `feof`, `ferror`, `clearerr`, `fprintf`, `vfprintf`, `printf`, `snprintf`, `vsnprintf`, `puts`, `putchar` |
 | `stdlib.h` | `malloc`, `calloc`, `realloc`, `free`, `atoi`, `strtoul` |
 | `unistd.h` | `open`, `read`, `write`, `close`, `lseek`, `mmap`, `munmap`, `getpid`, `_exit`, `O_*` flags |
 
-`src/user/lib/crt0.c` provides `_start`, builds a native argv stack
-(`argc`, argv pointers, strings), calls `int main(int argc, char **argv)`, and
-exits with the return value. The shell passes arguments through
+`src/user/lib/crt0.c` provides `_start`, reads the native argv stack,
+calls `int main(int argc, char **argv)`, flushes output, and exits with
+the return value. The shell passes arguments through
 `finte_usermode_run_args_as()`. Programs that define their own `_start` do not
 pull `crt0` from the archive.
 
@@ -55,10 +55,17 @@ without pulling any library members.
 
 - `write` uses `WRITE_FD` (14); `read` uses syscall 3, `open` 4, `close` 5,
   `lseek` 6, `mmap` 7, `munmap` 8, `getpid` 39 and `_exit` 60.
-- `printf` formats into a 1 KiB stack buffer and writes with one syscall.
+- `printf` and `fprintf` use the same formatter as `snprintf`, writing
+  formatted output in chunks.
   Supported conversions are `%s`, `%c`, `%d`/`%i`, `%u`, `%x`/`%X`, `%o`,
-  `%p`, `%%`, width, `-`/`0` flags and integer precision. Floating point is
-  not supported.
+  `%p`, `%%`, width, `-`/`0` flags and precision for strings and integers.
+  Width and precision are capped at 999. Floating point is not supported.
+- `fopen` accepts `r`, `rb`, `w`, and `wb`. Append and read/write update
+  modes are unsupported. Up to eight files can be open through `fopen` at
+  once. Files use 256-byte buffers; `stdout` and `stderr` write immediately.
+  `stdin` wraps native descriptor 0 and does not add keyboard input to
+  the native console. `fflush(NULL)` flushes open output streams; input
+  buffers are left alone. Check `fflush` or `fclose` to detect write errors.
 - `malloc` obtains 64 KiB anonymous mappings through `mmap` and uses a
   first-fit free list with block splitting. It is single-threaded, does not
   coalesce freed blocks, does not `munmap` chunks, and is limited by Finte's
@@ -74,15 +81,16 @@ without pulling any library members.
 wc hello.txt
 ```
 
-It opens the path passed in `argv[1]`, reads it in 256-byte chunks, counts
+It opens the path passed in `argv[1]`, uses `fgetc` over buffered input, counts
 newlines, word transitions and bytes, and prints:
 
 ```text
 wc: hello.txt lines=3 words=18 bytes=103
 ```
 
-`cmd_wc` in the shell calls `finte_usermode_run_args_as("wc.elf", ..., 2,
-args)`. The BIOS and UEFI CLI tests run the command and check that exact line.
+`ucat readme.txt` runs the native `src/user/ucat.c` app, which copies a file
+byte for byte with `fread` and `fwrite`. The BIOS and UEFI CLI tests run both
+utilities.
 
 ## Validation
 
@@ -95,4 +103,6 @@ reports `libc=OK` and the program prints:
 [libc] string=OK format=OK malloc=OK file=OK
 ```
 
-The same test runs in the arm64 UEFI ABI suite.
+The same test runs in the arm64 UEFI ABI suite. With a writable test disk
+mounted, it also checks formatted and binary writes, flushing, and reopening
+the file to verify its contents.

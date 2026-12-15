@@ -12,6 +12,55 @@ static int verify(const char *name, int ok)
     return ok;
 }
 
+static int stream_test(void)
+{
+    FILE *file = fopen("hello.txt", "r");
+    if (!file) {
+        return 0;
+    }
+    char line[64];
+    int ok = fgets(line, sizeof(line), file) &&
+             strcmp(line, "Hello from the Finte ramdisk.\n") == 0;
+    ok &= fputc('x', file) == EOF && ferror(file);
+    clearerr(file);
+    while (fgetc(file) != EOF) {
+    }
+    ok &= feof(file) && !ferror(file);
+    ok &= fclose(file) == 0;
+
+    const char *path = "/mnt/stdio-test";
+    file = fopen(path, "wb");
+    if (!file) {
+        path = "/mnt1/stdio-test";
+        file = fopen(path, "wb");
+    }
+    if (!file) {
+        return ok; /* Direct ABI runs can have no writable test disk. */
+    }
+    ok &= fprintf(file, "%.300d", 42) == 300;
+    ok &= fflush(file) == 0;
+    const char tail[] = "\0end";
+    ok &= fwrite(tail, 2, 2, file) == 2;
+    ok &= fclose(file) == 0;
+    file = fopen(path, "rb");
+    if (!file) {
+        return 0;
+    }
+    char data[304];
+    ok &= fread(data, 2, sizeof(data) / 2, file) == sizeof(data) / 2 &&
+          data[0] == '0' && memcmp(data + 298, "42\0end", 6) == 0;
+    ok &= fgetc(file) == EOF && feof(file) && !ferror(file);
+    ok &= fclose(file) == 0;
+    /* lfc1 keeps file data resident; release the test payload before the
+     * ABI runner checks that the process returned all its pages. */
+    file = fopen(path, "w");
+    ok &= file && fclose(file) == 0;
+    if (ok) {
+        puts("[libc] stream round trip=OK");
+    }
+    return ok;
+}
+
 int main(int argc, char **argv)
 {
     (void)argc;
@@ -74,6 +123,7 @@ int main(int argc, char **argv)
         ok &= verify("read", got == 5 && buf[0] == 'H' && buf[4] == 'o');
     }
     ok &= verify("getpid", getpid() > 0);
+    ok &= verify("streams", stream_test());
 
     if (ok) {
         printf("[libc] string=OK format=OK malloc=OK file=OK\n");

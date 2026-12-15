@@ -1467,6 +1467,30 @@ static void cmd_wc(const sh_ctx_t *ctx)
     }
 }
 
+static void cmd_ucat(const sh_ctx_t *ctx)
+{
+    const char *name = sh_arg(ctx, 1);
+    if (!name || ctx->argc != 2) {
+        sh_puts("usage: ucat <path>\n");
+        return;
+    }
+    char path[FDISK_PATH_MAX];
+    if (is_disk_arg(name)) {
+        if (disk_arg(name, path) != 0) {
+            sh_puts("ucat: path too long\n");
+            return;
+        }
+        name = path;
+    }
+    char *args[] = {"ucat.elf", (char *)name};
+    sh_sync();
+    int rc = finte_usermode_run_args_as("ucat.elf", finte_account_uid(),
+                                       finte_account_gid(), 2, args);
+    if (rc != 0) {
+        sh_printf("ucat: %s\n", finte_disk_error(rc));
+    }
+}
+
 static void cmd_linux(const sh_ctx_t *ctx)
 {
     const char *name = sh_arg(ctx, 1);
@@ -1974,6 +1998,7 @@ static const sh_command_t sh_command_table[] = {
     { "uname", "system identity", cmd_uname },
     { "uptime", "time since boot", cmd_uptime },
     { "user", "run init.elf in ring 3", cmd_user },
+    { "ucat", "copy a file to the console from ring 3", cmd_ucat },
     { "version", "show the Finte version", cmd_version },
     { "wc", "count lines, words and bytes in a file", cmd_wc },
     { "watchdog", "show or test the 3-strike system watchdog", cmd_watchdog },

@@ -57,6 +57,10 @@ if ! grep -Fq 'abi] space=OK user=OK fork=OK wait=OK cow=OK filemap=OK exec=OK s
     echo "missing: full process ABI suite"
     ok=0
 fi
+if ! grep -Fq '[libc] stream round trip=OK' "$LOG"; then
+    echo "missing: stdio disk round trip"
+    ok=0
+fi
 
 if [ "$ok" -eq 1 ]; then
     echo "arm64 UEFI test: OK"

@@ -48,7 +48,7 @@ ARM64_USER_CFLAGS := --target=$(ARM64_TARGET) -std=c11 -O2 -ffreestanding \
                      -Wall -Wextra
 USER_CFLAGS += -Isrc/user -Isrc/user/lib/include
 ARM64_USER_CFLAGS += -Isrc/user -Isrc/user/lib/include
-USER_PROGS := init ipc abi fork exec signal kill cap bad svc svc_client dyn wait cow filemap sigset job pgroup alarm cputimer fdtab vm fdchild exit block net udp stack aslr libc wc
+USER_PROGS := init ipc abi fork exec signal kill cap bad svc svc_client dyn wait cow filemap sigset job pgroup alarm cputimer fdtab vm fdchild exit block net udp stack aslr libc wc ucat
 USER_LIB_SRC := $(wildcard src/user/lib/*.c)
 USER_LIB_OBJ := $(patsubst src/user/lib/%.c,$(BUILD)/libfinte/%.o,$(USER_LIB_SRC))
 ARM64_USER_LIB_OBJ := $(patsubst src/user/lib/%.c,$(BUILD)/arm64/libfinte/%.o,$(USER_LIB_SRC))
@@ -323,7 +323,7 @@ $(BUILD)/libsvc.so: src/user/libsvc.c src/user/libsvc_x86.ld
 
 $(BUILD)/libfinte/%.o: src/user/lib/%.c $(wildcard src/user/lib/include/*.h)
 	@mkdir -p $(BUILD)/libfinte
-	$(CC) $(USER_CFLAGS) -c $< -o $@
+	$(CC) $(USER_CFLAGS) -Os -ffunction-sections -fdata-sections -c $< -o $@
 
 $(BUILD)/libfinte.a: $(USER_LIB_OBJ)
 	$(AR) rcs $@ $^
@@ -332,7 +332,8 @@ $(BUILD)/%.elf: src/user/%.c src/user/syscall.h src/user/user.ld \
                 $(BUILD)/libfinte.a
 	@mkdir -p $(BUILD)
 	$(CC) $(USER_CFLAGS) -c $< -o $(BUILD)/$*.o
-	$(LD) -m elf_x86_64 -s -T src/user/user.ld -o $@ $(BUILD)/$*.o \
+	$(LD) -m elf_x86_64 -s $(if $(filter libc wc ucat,$*),--gc-sections -z max-page-size=0x10) \
+	  -T src/user/user.ld -o $@ $(BUILD)/$*.o \
 	  $(BUILD)/libfinte.a
 
 $(BUILD)/finte.img: $(BUILD)/boot.bin $(BUILD)/stage2.bin $(BUILD)/kernel64.bin \

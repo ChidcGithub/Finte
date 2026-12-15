@@ -1,10 +1,15 @@
 #include <unistd.h>
+#include <stdio.h>
 
 extern int main(int argc, char **argv);
 
 void __libc_start_main(int argc, char **argv)
 {
-    _exit(main(argc, argv));
+    int status = main(argc, argv);
+    if (fflush(NULL) == EOF && status == 0) {
+        status = 1;
+    }
+    _exit(status);
 }
 
 #if defined(__aarch64__)
