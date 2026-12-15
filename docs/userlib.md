@@ -21,7 +21,8 @@ The public headers live in `src/user/lib/include/`:
 | `string.h` | `memcpy`, `memmove`, `memset`, `memcmp`, `strlen`, `strnlen`, `strcmp`, `strncmp`, `strcpy`, `strncpy`, `strcat`, `strchr`, `strrchr`, `strstr` |
 | `stdio.h` | `FILE`, `stdin`/`stdout`/`stderr`, `fopen`, `fclose`, `fflush`, `fread`, `fwrite`, `fgetc`, `fputc`, `fgets`, `fputs`, `feof`, `ferror`, `clearerr`, `fprintf`, `vfprintf`, `printf`, `snprintf`, `vsnprintf`, `puts`, `putchar` |
 | `stdlib.h` | `malloc`, `calloc`, `realloc`, `free`, `atoi`, `strtoul` |
-| `unistd.h` | `open`, `read`, `write`, `close`, `lseek`, `mmap`, `munmap`, `getpid`, `fork`, `exec_args`, `waitpid`, `pipe`, `dup`, `dup2`, `sync`, `_exit`, `O_*` flags |
+| `unistd.h` | `open`, `read`, `write`, `close`, `lseek`, `mmap`, `munmap`, `getpid`, `fork`, `exec_args`, `waitpid`, `pipe`, `dup`, `dup2`, `sync`, `kill`, `_exit`, `O_*` flags, `SIG*` constants |
+| `service.h` | `service_register`, `service_lookup`, `service_unregister`, `ipc_send`, `ipc_recv`, `cap_send`, `cap_recv` |
 
 `src/user/lib/crt0.c` provides `_start`, reads the native argv stack,
 calls `int main(int argc, char **argv)`, flushes output, and exits with
@@ -54,10 +55,29 @@ without pulling any library members.
 ## Runtime behavior
 
 - `write` uses `WRITE_FD` (14); `read` uses syscall 3, `open` 4, `close` 5,
-  `lseek` 6, `mmap` 7, `munmap` 8, `fork` 9, `exec_args` 20, `pipe` 21,
-  `sync` 22, `dup` 32, `dup2` 33, `getpid` 39, `waitpid` 40 and `_exit` 60.
-- Relative disk paths resolve from `/`; a mounted filesystem at `/` can be
-  written by native programs with `open` and `sync`.
+  `lseek` 6, `mmap` 7, `munmap` 8, `fork` 9, `kill` 11, `exec_args` 20,
+  `pipe` 21, `sync` 22, `dup` 32, `dup2` 33, `getpid` 39, `waitpid` 40 and
+  `_exit` 60.
+- Path helpers (`open`, file-backed stat, and program loading through
+  `exec_args`) require a namespace capability with `FINTE_R_READ` /
+  `FINTE_R_WRITE` in the process Flow; the launcher installs the root
+  namespace capability and fork/exec preserve it. Path names remain
+  convenience lookups backed by a file capability stored in the open
+  descriptor. See [services.md](services.md). Relative disk paths resolve from
+  `/`; a mounted filesystem at `/` can be written by native programs with
+  `open` and `sync`.
+- `pipe()` creates a shared 4 KiB byte-stream pipe. Readers and writers block
+  on scheduler wait queues (no polling): readers wake on data or last-writer
+  close, writers wake on freed space or last-reader close. Fork/dup share the
+  open-file description while each process keeps independent descriptor slots.
+  `exec_args(path, argv, argc)` replaces the image from the initrd or a
+  mounted filesystem and builds a native `argc`/`argv` stack. `dup2()` returns
+  the new descriptor number. `kill(pid, sig)` sends a native signal.
+- Capability transfer and service helpers live in `service.h`. Services are
+  named capabilities registered by their owner PID; lookup installs a fresh
+  slot with the same rights and owner exit removes the entries. Flow
+  capabilities are copied on fork/clone and preserved across exec; open-file
+  handles are not yet passable over IPC.
 - `printf` and `fprintf` use the same formatter as `snprintf`, writing
   formatted output in chunks.
   Supported conversions are `%s`, `%c`, `%d`/`%i`, `%u`, `%x`/`%X`, `%o`,
@@ -70,17 +90,43 @@ without pulling any library members.
   input (echo, backspace, newline) for user processes. `fflush(NULL)` flushes
   open output streams; input buffers are left alone. Check `fflush` or
   `fclose` to detect write errors.
-- `pipe()` creates a shared 4 KiB byte-stream pipe. Reads block until data or
-  writer EOF, writes block while full, and fork/dup share the open-file
-  description while each process keeps independent descriptor slots.
-  `exec_args(path, argv, argc)` replaces the image and builds a native
-  `argc`/`argv` stack. `dup2()` returns the new descriptor number.
 - `malloc` obtains 64 KiB anonymous mappings through `mmap` and uses a
   first-fit free list with block splitting. It is single-threaded, does not
   coalesce freed blocks, does not `munmap` chunks, and is limited by Finte's
   64-page (256 KiB) per-mapping cap.
 - `open` flags are Finte's native bits: `O_RDONLY=1`, `O_WRONLY=2`,
   `O_RDWR=3`, `O_CREAT=4`, `O_TRUNC=8`.
+
+## Limits: not a POSIX libc
+
+This is a compact freestanding runtime, not glibc or musl. Applications must
+not assume the following POSIX/libc behavior:
+
+- No `errno`, `perror`, locale/wide-character support, `setjmp`/`longjmp`,
+  dynamic loader, environment-variable API (`getenv`/`setenv`), `qsort`,
+  `bsearch`, `time`/date formatting, `printf` floating point, or `scanf`
+  family.
+- No threads/TLS, process groups, `sigaction`, or `fork`+`execve` POSIX
+  wrappers in the library. `fork()` + `exec_args()` is the native process
+  launch mechanism; `kill()` is a raw signal send.
+- `FILE` supports only `r`/`rb`/`w`/`wb`; no append or update modes, no
+  `fseek`/`ftell`/`rewind`/`ungetc`, and at most eight open `FILE *` objects
+  with 256-byte buffers. `stdin` has line-oriented console input; there is no
+  terminal-mode API.
+- `malloc` does not coalesce or return chunks to the kernel, is not
+  thread-safe, and is bounded by the 64-page mapping cap. There is no
+  `alloca`/`posix_memalign`.
+- Filesystem helpers expose only file operations (`open`/`read`/`write`/
+  `lseek`/`close`), not directories, `unlink`, `rename`, `chmod`, `stat`, or
+  symbolic links. Path resolution is the namespace helper described above;
+  it is not a POSIX root/cwd virtual filesystem.
+- The formatter supports `%s`, `%c`, `%d`/`%i`, `%u`, `%x`/`%X`, `%o`, `%p`
+  and `%%` with width, flags and integer/string precision capped at 999.
+- Failures return `-1` (or `NULL`/`EOF`), not portable POSIX error codes.
+
+Use the Linux persona's musl environment for POSIX applications; the native
+library is intended for small, explicit Finte user-space programs and
+services.
 
 ## Example apps and user-space shell
 

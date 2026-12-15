@@ -48,7 +48,7 @@ ARM64_USER_CFLAGS := --target=$(ARM64_TARGET) -std=c11 -O2 -ffreestanding \
                      -Wall -Wextra
 USER_CFLAGS += -Isrc/user -Isrc/user/lib/include
 ARM64_USER_CFLAGS += -Isrc/user -Isrc/user/lib/include
-USER_PROGS := init ipc abi fork exec signal kill cap bad svc svc_client dyn wait cow filemap sigset job pgroup alarm cputimer fdtab vm fdchild exit block net udp stack aslr libc wc ucat
+USER_PROGS := init ipc abi fork exec signal kill cap capexec bad svc svc_client dyn wait cow filemap sigset job pgroup alarm cputimer fdtab vm fdchild exit block net udp stack aslr libc wc ucat
 USER_LIB_SRC := $(wildcard src/user/lib/*.c)
 USER_LIB_OBJ := $(patsubst src/user/lib/%.c,$(BUILD)/libfinte/%.o,$(USER_LIB_SRC))
 ARM64_USER_LIB_OBJ := $(patsubst src/user/lib/%.c,$(BUILD)/arm64/libfinte/%.o,$(USER_LIB_SRC))
@@ -332,7 +332,7 @@ $(BUILD)/%.elf: src/user/%.c src/user/syscall.h src/user/user.ld \
                 $(BUILD)/libfinte.a
 	@mkdir -p $(BUILD)
 	$(CC) $(USER_CFLAGS) -c $< -o $(BUILD)/$*.o
-	$(LD) -m elf_x86_64 -s $(if $(filter libc wc ucat sh,$*),--gc-sections -z max-page-size=0x10) \
+	$(LD) -m elf_x86_64 -s $(if $(filter libc wc ucat sh cap capexec,$*),--gc-sections -z max-page-size=0x10) \
 	  -T src/user/user.ld -o $@ $(BUILD)/$*.o \
 	  $(BUILD)/libfinte.a
 
@@ -388,6 +388,15 @@ $(BUILD)/aout_hello.elf: tools/mkaout.py tools/aout_hello.S
 $(BUILD)/aout_spin.elf: tools/mkaout.py tools/aout_spin.S
 	$(PYTHON) tools/mkaout.py tools/aout_spin.S $@
 
+$(BUILD)/aout_uselib.elf: tools/mkaout.py tools/aout_uselib.S
+	$(PYTHON) tools/mkaout.py tools/aout_uselib.S $@
+
+$(BUILD)/aout_badentry.elf: tools/mkaout.py tools/aout_hello.S
+	$(PYTHON) tools/mkaout.py tools/aout_hello.S $@ --entry 0x2000
+
+$(BUILD)/thinlib: tools/mkaout_lib.py
+	$(PYTHON) tools/mkaout_lib.py $@
+
 $(BUILD)/aout-root-src/hello.txt: src/ramdisk/hello.txt
 	@mkdir -p $(dir $@)
 	cp $< $@
@@ -397,6 +406,18 @@ $(BUILD)/aout-root-src/aout_hello.elf: $(BUILD)/aout_hello.elf
 	cp $< $@
 
 $(BUILD)/aout-root-src/aout_spin.elf: $(BUILD)/aout_spin.elf
+	@mkdir -p $(dir $@)
+	cp $< $@
+
+$(BUILD)/aout-root-src/aout_uselib.elf: $(BUILD)/aout_uselib.elf
+	@mkdir -p $(dir $@)
+	cp $< $@
+
+$(BUILD)/aout-root-src/aout_badentry.elf: $(BUILD)/aout_badentry.elf
+	@mkdir -p $(dir $@)
+	cp $< $@
+
+$(BUILD)/aout-root-src/lib/thinlib: $(BUILD)/thinlib
 	@mkdir -p $(dir $@)
 	cp $< $@
 
@@ -423,11 +444,14 @@ $(BUILD)/aout-root-src/lib/libc.so.4: $(AOUT_FIXTURES)/libc.so.4.5.23.gz
 $(BUILD)/aout-root.img: $(BUILD)/aout-root-src/hello.txt \
                         $(BUILD)/aout-root-src/aout_hello.elf \
                         $(BUILD)/aout-root-src/aout_spin.elf \
+                        $(BUILD)/aout-root-src/aout_uselib.elf \
+                        $(BUILD)/aout-root-src/aout_badentry.elf \
                         $(BUILD)/aout-root-src/echo.elf \
                         $(BUILD)/aout-root-src/cal.elf \
                         $(BUILD)/aout-root-src/hexdump.elf \
                         $(BUILD)/aout-root-src/lib/ld.so \
                         $(BUILD)/aout-root-src/lib/libc.so.4 \
+                        $(BUILD)/aout-root-src/lib/thinlib \
                         tools/mk_lfc1_disk.py tools/mklfc1.py
 	$(PYTHON) tools/mk_lfc1_disk.py --source $(BUILD)/aout-root-src \
 	  --out $@ --label AOUT --size-mb 4

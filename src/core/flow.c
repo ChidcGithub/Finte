@@ -214,6 +214,27 @@ void finte_flow_sleep(fflow_t *f, uint64_t ns)
     finte_core_unlock();
 }
 
+/* Block a flow whose Thread has already been placed in the scheduler's
+ * sleep list (with t->blocking set) while the caller published its event wait
+ * condition under a lock. Wakers may race before the context switch; the
+ * scheduler's wake_pending path handles that, matching finte_flow_sleep. */
+void finte_flow_wait_scheduled(fflow_t *f)
+{
+    fthread_t *t = f ? f->thread : NULL;
+    if (!f || !t || !t->ctx || !hal_cpu_self()->sched_ctx) {
+        return;
+    }
+    finte_core_lock();
+    uint32_t depth = finte_core_lock_suspend();
+    hal_ctx_switch(t->ctx, hal_cpu_self()->sched_ctx);
+    finte_core_lock_resume(depth);
+    t->blocking = 0;
+    t->wake_pending = 0;
+    f->state = FINTE_FLOW_RUNNING;
+    t->state = FINTE_THREAD_RUNNING;
+    finte_core_unlock();
+}
+
 void finte_flow_block(fflow_t *f, fchan_t *ch, int is_send)
 {
     fthread_t *t = f ? f->thread : NULL;
@@ -337,6 +358,7 @@ void finte_flow_exit(fflow_t *f, int code)
         hal_panic("flow exit without thread");
     }
     fthread_t *t = f->thread;
+    finte_proc_pipe_remove_thread(t);
     finte_core_lock();
     f->state = FINTE_FLOW_DEAD;
     t->state = FINTE_THREAD_DEAD;

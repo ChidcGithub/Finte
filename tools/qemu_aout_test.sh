@@ -25,7 +25,7 @@ for _ in $(seq 1 900); do
     if ! kill -0 "$qpid" 2>/dev/null; then break; fi
     sleep 0.1
 done
-printf 'mount hd0p1 /\nlinux echo.elf hello from 1994\nlinux cal.elf 4 1994\nlinux hexdump.elf -x hello.txt\nlinux aout_hello.elf\nlinux aout_spin.elf\nshutdown\n' >&3 || true
+printf 'mount hd0p1 /\nlinux echo.elf hello from 1994\nlinux cal.elf 4 1994\nlinux hexdump.elf -x hello.txt\nlinux aout_hello.elf\nlinux aout_spin.elf\nlinux aout_uselib.elf\nlinux aout_badentry.elf\nshutdown\n' >&3 || true
 exec 3>&-
 for _ in $(seq 1 400); do
     if grep -q "power off" "$LOG" 2>/dev/null; then break; fi
@@ -41,14 +41,19 @@ for pat in 'mounted hd0p1 on / type=lfc1 label=AOUT' \
            'hello from 1994' 'April 1994' \
            '0000000    6548    6c6c' \
            'hello from a.out i386' \
-           'a.out spin complete'; do
+           'a.out spin complete' \
+           'uselib ZMAGIC align OK'; do
     if ! grep -aFq "$pat" "$LOG"; then
         echo "missing: $pat"
         ok=0
     fi
 done
-if [ "$(grep -ac 'linux: OK' "$LOG")" -lt 5 ]; then
-    echo "expected five successful a.out executions"
+if [ "$(grep -ac 'linux: OK' "$LOG")" -lt 6 ]; then
+    echo "expected six successful a.out executions"
+    ok=0
+fi
+if grep -aFq 'uselib ZMAGIC align FAIL' "$LOG"; then
+    echo "uselib alignment check failed"
     ok=0
 fi
 if grep -aqE '\[user\].*killed|EXCEPTION|PANIC|watchdog.*abnormal' "$LOG"; then

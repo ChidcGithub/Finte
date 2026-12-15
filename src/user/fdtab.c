@@ -9,11 +9,14 @@
 #define SYS_LSEEK 6
 #define SYS_FORK 9
 #define SYS_EXEC 10
+#define SYS_WRITE_FD 14
+#define SYS_PIPE 21
 #define SYS_DUP 32
 #define SYS_DUP2 33
 #define SYS_WAITPID 40
 #define SYS_EXIT 60
 #define SYS_FCNTL 72
+#define SYS_SLEEP 201
 
 #define F_DUPFD 0
 #define F_GETFD 1
@@ -136,6 +139,92 @@ static int read_one(int fd, unsigned char expect)
     unsigned char c = 0;
     long n = sc(SYS_READ, fd, (long)&c, 1);
     return n == 1 && c == expect;
+}
+
+static unsigned char pipe_buf[4096];
+static unsigned char pipe_sink[4096];
+
+/* Event-driven pipe waits: reader blocks for data and EOF, writer blocks for
+ * space, and closing the last endpoint wakes the opposite side. */
+static int pipe_wait_test(void)
+{
+    int p[2];
+    int ok = 1;
+
+    /* Reader waits for data, then for the last writer to close. */
+    ok = ok && sc(SYS_PIPE, (long)p, 0, 0) == 0;
+    long pid = sc(SYS_FORK, 0, 0, 0);
+    if (pid == 0) {
+        sc(SYS_CLOSE, p[0], 0, 0);
+        sc(SYS_SLEEP, 2000000, 0, 0);
+        sc(SYS_WRITE_FD, p[1], (long)"Z", 1);
+        sc(SYS_CLOSE, p[1], 0, 0);
+        sc(SYS_EXIT, 0, 0, 0);
+        for (;;) {
+        }
+    }
+    sc(SYS_CLOSE, p[1], 0, 0);
+    unsigned char c = 0;
+    ok = ok && sc(SYS_READ, p[0], (long)&c, 1) == 1 && c == 'Z';
+    ok = ok && sc(SYS_READ, p[0], (long)&c, 1) == 0;
+    sc(SYS_CLOSE, p[0], 0, 0);
+    int status = -1;
+    ok = ok && pid > 0 &&
+         sc(SYS_WAITPID, pid, (long)&status, 0) == pid &&
+         WIFEXITED(status) && WEXITSTATUS(status) == 0;
+
+    /* Writer blocks when the 4 KiB pipe is full and wakes when the reader
+     * drains space. */
+    ok = ok && sc(SYS_PIPE, (long)p, 0, 0) == 0;
+    pid = sc(SYS_FORK, 0, 0, 0);
+    if (pid == 0) {
+        sc(SYS_CLOSE, p[1], 0, 0);
+        sc(SYS_SLEEP, 2000000, 0, 0);
+        long got = sc(SYS_READ, p[0], (long)pipe_sink, 4096);
+        int zero = got == 4096;
+        for (int i = 0; zero && i < 4096; i++) {
+            if (pipe_sink[i] != 0) {
+                zero = 0;
+            }
+        }
+        /* Leave the reader open long enough for the woken writer to place its
+         * final byte. */
+        sc(SYS_SLEEP, 2000000, 0, 0);
+        sc(SYS_CLOSE, p[0], 0, 0);
+        sc(SYS_EXIT, zero ? 0 : 43, 0, 0);
+        for (;;) {
+        }
+    }
+    sc(SYS_CLOSE, p[0], 0, 0);
+    ok = ok && sc(SYS_WRITE_FD, p[1], (long)pipe_buf, 4096) == 4096;
+    ok = ok && sc(SYS_WRITE_FD, p[1], (long)"Y", 1) == 1;
+    sc(SYS_CLOSE, p[1], 0, 0);
+    status = -1;
+    ok = ok && pid > 0 &&
+         sc(SYS_WAITPID, pid, (long)&status, 0) == pid &&
+         WIFEXITED(status) && WEXITSTATUS(status) == 0;
+
+    /* Closing the last reader wakes a writer blocked on a full pipe. */
+    ok = ok && sc(SYS_PIPE, (long)p, 0, 0) == 0;
+    pid = sc(SYS_FORK, 0, 0, 0);
+    if (pid == 0) {
+        sc(SYS_CLOSE, p[1], 0, 0);
+        sc(SYS_SLEEP, 2000000, 0, 0);
+        sc(SYS_CLOSE, p[0], 0, 0);
+        sc(SYS_EXIT, 0, 0, 0);
+        for (;;) {
+        }
+    }
+    sc(SYS_CLOSE, p[0], 0, 0);
+    ok = ok && sc(SYS_WRITE_FD, p[1], (long)pipe_buf, 4096) == 4096;
+    long blocked = sc(SYS_WRITE_FD, p[1], (long)"Y", 1);
+    ok = ok && blocked < 0;
+    sc(SYS_CLOSE, p[1], 0, 0);
+    status = -1;
+    ok = ok && pid > 0 &&
+         sc(SYS_WAITPID, pid, (long)&status, 0) == pid &&
+         WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    return ok;
 }
 
 void _start(void)
@@ -271,6 +360,10 @@ void _start(void)
     ok = ok && read_one(9, 'H');
     ok = ok && sc(SYS_CLOSE, 9, 0, 0) == 0;
     ok = ok && sc(SYS_CLOSE, cloexec, 0, 0) == 0;
+
+    int pipe_ok = pipe_wait_test();
+    print(pipe_ok ? "[fdtab] pipe=OK\n" : "[fdtab] pipe=FAIL\n");
+    ok = ok && pipe_ok;
 
     /* If a writable filesystem is mounted, prove that many independent
      * file-backed descriptors no longer consume capability slots. */

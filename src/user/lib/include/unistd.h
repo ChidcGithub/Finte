@@ -10,6 +10,9 @@
 #define O_TRUNC  0x8
 
 #define WNOHANG 1
+#define SIGINT  2
+#define SIGKILL 9
+#define SIGTERM 15
 
 int open(const char *path, int flags);
 long read(int fd, void *buf, size_t len);
@@ -26,6 +29,7 @@ int pipe(int fds[2]);
 int dup(int fd);
 int dup2(int oldfd, int newfd);
 int sync(void);
+int kill(int pid, int sig);
 void _exit(int code) __attribute__((noreturn));
 
 #endif /* FINTE_USER_UNISTD_H */

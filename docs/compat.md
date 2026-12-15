@@ -20,15 +20,17 @@ This is why the core can stay small: compatibility cost is only paid by persona 
 
 There is a second Linux surface for real binaries, implemented in
 `src/core/linux_user.c` and reached from the x86_64 `syscall` instruction.
-The shell runs it with `linux <file>`:
+**This surface is x86_64-only.** The AArch64 port does not dispatch Linux
+`svc` syscalls and has no 32-bit compatibility execution entry; ARM64
+processes use the native EL0 ABI and the capability persona only. On x86_64
+the shell runs Linux binaries with `linux <file>`:
 
 - **Image types**: ET_DYN static-pie (musl `rcrt1.o` self-relocates), ET_EXEC
   linked inside Finte's 4 GiB user window, standard non-PIE ET_EXEC at
   `0x400000`, or a dynamic image with `PT_INTERP`. The main image is read
   from the initrd first, then from a mounted disk path. On x86_64 a private
   low page-table window beginning at `0x400000` keeps the rest of the
-  supervisor-only kernel identity map intact; arm64 still loads user images
-  at `0x100000000`.
+  supervisor-only kernel identity map intact.
 - **PT_INTERP**: the interpreter ELF is loaded at `FPROC_INTERP_BASE`
   (`0x106000000`), `AT_BASE` points at it, `AT_PHDR`/`AT_ENTRY` describe the
   main image, and execution starts at the interpreter entry. The QEMU test
@@ -130,23 +132,35 @@ the expected `linux: OK` lines.
 ## Linux 1.0 i386 a.out path
 
 The `linux <file> [args...]` shell command also runs original Linux 1.0-era
-32-bit `a.out` executables. On x86_64 these execute in hardware compatibility
-mode (CS `0x3B`, DPL3 32-bit code descriptor) in a private address space,
-using the historical Linux 1.0 `int 0x80` register ABI (`eax` syscall number,
-`ebx/ecx/edx/esi/edi/ebp` arguments, negative errno return and carry flag on
-error) and the Linux 1.0 `create_tables()` initial stack layout
-(`argc`, `argv` pointer, `envp` pointer, argv array, envp array).
+32-bit `a.out` executables. **This path is x86_64-only.** The current ARM64
+port has neither the Linux `svc` personality nor a 32-bit compatibility
+execution entry; ARM64 processes still run the native EL0 ABI and the
+capability persona only. On x86_64, a.out executables run in hardware
+compatibility mode (CS `0x3B`, DPL3 32-bit code descriptor) in a private
+address space, using the historical Linux 1.0 `int 0x80` register ABI (`eax`
+syscall number, `ebx/ecx/edx/esi/edi/ebp` arguments, negative errno return
+and carry flag on error) and the Linux 1.0 `create_tables()` initial stack
+layout (`argc`, `argv` pointer, `envp` pointer, argv array, envp array).
 
 - **Image formats**: `OMAGIC`, `ZMAGIC` and `QMAGIC` executables are loaded
   from the initrd or a mounted filesystem. QMAGIC images map file offset 0 at
   `0x1000`; ZMAGIC text maps at virtual 0 from offset 1024; OMAGIC loads
-  text+data from offset 32 at virtual 0 and zero-fills BSS. The initial
-  stack is near `0xBFFE0000`; compatibility page-table windows cover the
-  0-64 MiB executable/brk area, fixed a.out libraries in 1-3 GiB, and the
-  stack, while keeping the kernel's usable 1 GiB identity map intact. PMM
-  reserves 16-64 MiB for the low compatibility mapping window.
+  text+data from offset 32 at virtual 0 and zero-fills BSS. The image entry
+  point must lie inside the loaded text segment, not merely inside the user
+  address space. The initial stack is near `0xBFFE0000`; compatibility
+  page-table windows cover the 0-64 MiB executable/brk area, fixed a.out
+  libraries in 1-3 GiB, and the stack, while keeping the kernel's usable
+  1 GiB identity map intact. PMM reserves 16-64 MiB for the low compatibility
+  mapping window.
+- **RWX restriction**: native ELF segments, stacks and mappings are W^X and
+  `finte_as_map()` rejects any write+execute mapping unless the address
+  space was explicitly opted in by the historical a.out loader. Thus RWX is
+  confined to OMAGIC executables and a.out shared-library mappings in this
+  compatibility environment, not a default native mapping policy.
 - **Shared a.out libraries**: `uselib(path)` maps ZMAGIC/QMAGIC libraries at
-  `a_entry & ~0xfff` with text/data/BSS, which is enough for the original
+  `a_entry & ~0xfff` with text/data/BSS; ZMAGIC data segments start at the
+  next 1024-byte boundary after `a_text`, even when `a_text` is unaligned,
+  matching the main executable convention. This is enough for the original
   1994 `/lib/ld.so` and `/lib/libc.so.4.5.23` pair. The dynamic linker starts
   at `base + 0x20`, loads `libc.so.4` at `0x60000000`, and the executable
   continues through libc. The `ld.so`/`libc` addresses and the 3 GiB 32-bit
@@ -159,15 +173,19 @@ error) and the Linux 1.0 `create_tables()` initial stack layout
   `sync`/`fsync`, and `uselib`.
 - **Limits**: compat signals are not delivered through a 32-bit signal frame,
   `execve` of a.out images, `readdir`, `select` and old SysV IPC are not
-  implemented yet. The x86_64 ELF path above is unchanged.
+  implemented yet. The x86_64 ELF path above is unchanged. ARM64 has no
+  Linux `svc` syscall entry and no 32-bit compatibility mode, so neither the
+  x86_64 ELF surface nor the a.out surface is available there.
 
 `make aout-test` boots the BIOS image with an lfc1 disk holding unmodified
 SLS 1.05 binaries from 1994 (`echo`, `cal`, `hexdump`, with their matching
-`ld.so` and `libc.so.4.5.23`) and a generated QMAGIC probe. Expected evidence:
+`ld.so` and `libc.so.4.5.23`) and generated QMAGIC probes. Expected evidence:
 `hello from 1994`, `April 1994`, a `hexdump -x` line starting
 `0000000    6548`, `hello from a.out i386`, `a.out spin complete` (timer
-interrupt in compatibility mode), and `linux: OK` after each run. Fixture
-provenance is in `tools/fixtures/linux/aout/README.md`.
+interrupt in compatibility mode), `uselib ZMAGIC align OK` (unaligned
+`a_text` data-segment placement), rejection of an entry point outside the
+text segment without a fault, and `linux: OK` after each successful run.
+Fixture provenance is in `tools/fixtures/linux/aout/README.md`.
 
 ## Enabling the persona
 
@@ -315,9 +333,9 @@ The core's `fret_t` status/value split is preserved underneath; the persona flat
   and the shell, and read-only through the new Linux file calls.
 - **No `struct stat` binary compatibility.** The capability persona uses
   Finte's structures, not the exact Linux layout.
-- **x86_64 only for the Linux ELF and a.out paths.** The arm64 port still runs
-  the native user ABI and the capability persona; its Linux `svc` syscall
-  path and 32-bit compatibility entry are not wired.
+- **x86_64 only for the Linux ELF and a.out paths.** The arm64 port runs the
+  native user ABI and the capability persona only; its Linux `svc` syscall
+  personality and 32-bit compatibility execution entry are not wired.
 
 ## Security properties
 

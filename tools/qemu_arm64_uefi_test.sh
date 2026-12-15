@@ -61,6 +61,10 @@ if ! grep -Fq '[libc] stream round trip=OK' "$LOG"; then
     echo "missing: stdio disk round trip"
     ok=0
 fi
+if ! grep -Fq '[fdtab] pipe=OK' "$LOG"; then
+    echo "missing: event-driven pipe wait test"
+    ok=0
+fi
 
 if [ "$ok" -eq 1 ]; then
     echo "arm64 UEFI test: OK"

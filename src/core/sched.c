@@ -211,6 +211,26 @@ void finte_sched_sleep_thread(fthread_t *t, uint64_t wake_ns)
     state_unlock(flags);
 }
 
+/* Atomically mark a Thread as blocking and put it on the sleeper list. Used
+ * by event waits (pipes) whose caller holds a separate wait-queue lock, so a
+ * waker can never observe a half-installed wait. */
+void finte_sched_sleep_block_thread(fthread_t *t, uint64_t wake_ns)
+{
+    if (!t || !t->in_use || !t->flow) {
+        return;
+    }
+    uint64_t flags = state_lock();
+    t->blocking = 1;
+    t->wait_chan = NULL;
+    t->wait_send = 0;
+    t->wake_ns = wake_ns;
+    t->state = FINTE_THREAD_SLEEPING;
+    t->flow->state = FINTE_FLOW_SLEEPING;
+    t->next_sleep = finte_core.sleepers;
+    finte_core.sleepers = t;
+    state_unlock(flags);
+}
+
 void finte_sched_sleep(fflow_t *f, uint64_t wake_ns)
 {
     if (f) {

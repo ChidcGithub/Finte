@@ -160,7 +160,8 @@ typedef enum {
     FINTE_NODE_ARENA = 3,
     FINTE_NODE_FLOW = 4,
     FINTE_NODE_FILE = 5,
-    FINTE_NODE_DIR = 6
+    FINTE_NODE_DIR = 6,
+    FINTE_NODE_NAMESPACE = 7
 } fnode_type_t;
 
 /* Messages are deliberately small and fixed-size. Bulk data moves by passing

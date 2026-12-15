@@ -294,6 +294,12 @@ fhandle_t finte_file_create(const char *name, const void *data, size_t size)
     return FINTE_HANDLE_NONE;
 }
 
+fhandle_t finte_namespace_create(const char *name)
+{
+    (void)name;
+    return finte_node_alloc(FINTE_NODE_NAMESPACE, 0, 0);
+}
+
 fhandle_t finte_dir_create(const char *name)
 {
     for (uint32_t i = 0; i < FINTE_MAX_DIRS; i++) {

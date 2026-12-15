@@ -67,6 +67,7 @@ run_once() {
 
     if grep -q "abi: PASS" "$LOG" &&
         grep -Fq "$ABI_LINE" "$LOG" &&
+        grep -Fq "[fdtab] pipe=OK" "$LOG" &&
         grep -Fq "[fdtab] disk=OK" "$LOG" &&
         grep -Fq "[libc] stream round trip=OK" "$LOG"; then
         return 0

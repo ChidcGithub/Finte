@@ -17,6 +17,7 @@
 #define SYS_GETPID   39
 #define SYS_WAITPID  40
 #define SYS_FORK     9
+#define SYS_KILL     11
 #define SYS_EXIT     60
 
 int open(const char *path, int flags)
@@ -102,6 +103,11 @@ int dup2(int oldfd, int newfd)
 int sync(void)
 {
     return (int)fuser_syscall(SYS_SYNC, 0, 0, 0);
+}
+
+int kill(int pid, int sig)
+{
+    return (int)fuser_syscall(SYS_KILL, pid, sig, 0);
 }
 
 void _exit(int code)

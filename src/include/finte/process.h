@@ -186,6 +186,7 @@ typedef struct fsig {
 struct faddr_space {
     uint32_t refs;
     uint32_t asid;
+    uint8_t allow_rwx; /* historical a.out compatibility only */
     uint64_t root;
     uint64_t kernel_root;
     uint64_t pages[FPROC_MAX_PAGES];
@@ -387,6 +388,7 @@ int finte_proc_fd_pipe(fproc_t *p, int fds[2]);
 int finte_proc_fd_readable(fproc_t *p, int fd);
 int finte_proc_fd_writable(fproc_t *p, int fd);
 int finte_proc_fd_is_pipe(fproc_t *p, int fd);
+void finte_proc_pipe_remove_thread(fthread_t *t);
 int64_t finte_proc_fd_seek(fproc_t *p, int fd, int64_t off, int whence);
 int finte_proc_fd_size(fproc_t *p, int fd, uint64_t *size);
 int finte_proc_fd_stat(fproc_t *p, int fd, fdfs_stat_t *out);

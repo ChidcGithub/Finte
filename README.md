@@ -520,8 +520,11 @@ space.
 The same `linux` command also runs Linux 1.0 i386 `a.out` binaries in
 compatibility mode: OMAGIC, ZMAGIC and QMAGIC images, the Linux 1.0
 `int 0x80` ABI and stack layout, and `uselib` a.out shared libraries at their
-fixed addresses. `make aout-test` runs unmodified 1994 SLS 1.05 `echo`, `cal`
-and `hexdump` with the original `/lib/ld.so` and `/lib/libc.so.4.5.23`.
+fixed addresses. This path is **x86_64-only**; ARM64 has no Linux `svc`
+personality or 32-bit compatibility execution entry. RWX mappings are confined
+to the historical a.out loader environment, and native ELF/stack/mmap
+mappings remain W^X. `make aout-test` runs unmodified 1994 SLS 1.05 `echo`,
+`cal` and `hexdump` with the original `/lib/ld.so` and `/lib/libc.so.4.5.23`.
 Compat signals, `readdir`, `select` and `execve` of a.out images remain
 limits. See [docs/compat.md](docs/compat.md) for the exact table and limits.
 
@@ -790,6 +793,7 @@ run-gui.ps1          windowed QEMU launcher for Windows (BIOS/UEFI)
 - [Architecture](docs/architecture.md) — objects, flows, scheduling, boot path, design trade-offs.
 - [ABI](docs/abi.md) — handles, capabilities, verbs, messages, errors.
 - [Native user library](docs/userlib.md) — strings, stdio, malloc, pipes, process wrappers, crt0 and limits.
+- [Capabilities and services](docs/services.md) — namespace/path boundaries, capability passing, fork/exec inheritance and the service registry.
 - [Linux persona](docs/compat.md) — x86_64 ELF and Linux 1.0 a.out syscall coverage, semantics, limits.
 - [Performance](docs/performance.md) — methodology, numbers, what is and isn't measured.
 - [Bootloader](docs/bootloader.md) — own BIOS/UEFI boot path, hybrid image, Rufus.

@@ -845,6 +845,13 @@ static void test_process_space(void)
     CHECK(finte_as_map(as, FPROC_USER_BASE + 4096u,
                        (uint64_t)(uintptr_t)rw,
                        FPROC_PROT_READ | FPROC_PROT_WRITE) == 0);
+    void *rwx = finte_as_alloc_page(as);
+    CHECK(rwx != NULL);
+    CHECK(finte_as_map(as, FPROC_USER_BASE + 8192u,
+                       (uint64_t)(uintptr_t)rwx,
+                       FPROC_PROT_READ | FPROC_PROT_WRITE |
+                           FPROC_PROT_EXEC) == FINTE_ERR_PERM);
+    finte_as_free_page(as, rwx);
     uint32_t rxp = finte_as_prot(as, FPROC_USER_BASE);
     uint32_t rwp = finte_as_prot(as, FPROC_USER_BASE + 4096u);
     CHECK((rxp & FPROC_PROT_EXEC) != 0);

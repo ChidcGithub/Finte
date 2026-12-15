@@ -106,6 +106,7 @@ struct fthread {
     struct fthread *next_throttle;
     struct fthread *next_sleep;
     struct fthread *wait_next;
+    struct fthread *pipe_next;
     struct faddr_space *release_space;
     fhal_ctx_t *ctx;
 };
@@ -237,6 +238,9 @@ fhandle_t finte_arena_create(const char *name, size_t bytes);
 fhandle_t finte_file_create(const char *name, const void *data, size_t size);
 fhandle_t finte_dir_create(const char *name);
 fret_t finte_dir_add(fhandle_t dir, const char *name, fhandle_t file);
+/* Opaque root for path-based convenience helpers. Holding a namespace cap
+ * with READ/WRITE only gates the helper; it is not an ambient authority. */
+fhandle_t finte_namespace_create(const char *name);
 
 /* Flows are linked images with explicit caps; there is no fork and no exec. */
 fhandle_t finte_flow_create(const char *name, const fprogram_t *prog,
@@ -293,6 +297,7 @@ void finte_chan_release_queue(fchan_t *ch);
 /* Flow scheduling primitives. */
 void finte_flow_yield(fflow_t *f);
 void finte_flow_sleep(fflow_t *f, uint64_t ns);
+void finte_flow_wait_scheduled(fflow_t *f);
 void finte_flow_block(fflow_t *f, fchan_t *ch, int is_send);
 void finte_flow_wait_for(fflow_t *f, fflow_t *target);
 void finte_flow_stop(fflow_t *f);
@@ -307,6 +312,7 @@ void finte_sched_enqueue_thread(fthread_t *t);
 void finte_sched_switch_out_thread(fthread_t *t);
 void finte_sched_preempt_thread(fthread_t *t);
 void finte_sched_sleep_thread(fthread_t *t, uint64_t wake_ns);
+void finte_sched_sleep_block_thread(fthread_t *t, uint64_t wake_ns);
 void finte_sched_throttle_thread(fthread_t *t);
 fthread_t *finte_thread_current(void);
 void finte_thread_release(fthread_t *t);

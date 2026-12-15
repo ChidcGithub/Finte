@@ -120,6 +120,40 @@ static int resolve_app(const char *name, char *out, size_t cap)
     return 0;
 }
 
+static void close_pipe_set(int pipes[MAX_STAGES][2], int count)
+{
+    for (int i = 0; i < count; i++) {
+        if (pipes[i][0] >= 0) {
+            close(pipes[i][0]);
+            pipes[i][0] = -1;
+        }
+        if (pipes[i][1] >= 0) {
+            close(pipes[i][1]);
+            pipes[i][1] = -1;
+        }
+    }
+}
+
+static void abort_children(int *pids, int count)
+{
+    for (int i = 0; i < count; i++) {
+        if (pids[i] > 0) {
+            kill(pids[i], SIGKILL);
+        }
+    }
+    for (int i = 0; i < count; i++) {
+        if (pids[i] > 0) {
+            int status = 0;
+            while (waitpid(pids[i], &status, 0) < 0) {
+                if (kill(pids[i], SIGKILL) != 0) {
+                    break;
+                }
+            }
+            pids[i] = -1;
+        }
+    }
+}
+
 static int run_pipeline(command_t *cmds, int ncmds)
 {
     int pipes[MAX_STAGES][2];
@@ -130,14 +164,23 @@ static int run_pipeline(command_t *cmds, int ncmds)
     for (int i = 0; i + 1 < ncmds; i++) {
         if (pipe(pipes[i]) != 0) {
             fprintf(stderr, "sh: pipe failed\n");
+            close_pipe_set(pipes, i);
             return 1;
         }
     }
     int pids[MAX_STAGES];
+    for (int i = 0; i < MAX_STAGES; i++) {
+        pids[i] = -1;
+    }
     for (int i = 0; i < ncmds; i++) {
         int pid = fork();
         if (pid < 0) {
             fprintf(stderr, "sh: fork failed\n");
+            /* Close our pipe endpoints first so children waiting for EOF/space
+             * cannot remain blocked, then terminate and reap every child that
+             * already started. */
+            close_pipe_set(pipes, ncmds - 1);
+            abort_children(pids, i);
             return 1;
         }
         if (pid == 0) {
@@ -187,10 +230,7 @@ static int run_pipeline(command_t *cmds, int ncmds)
         }
         pids[i] = pid;
     }
-    for (int j = 0; j + 1 < ncmds; j++) {
-        close(pipes[j][0]);
-        close(pipes[j][1]);
-    }
+    close_pipe_set(pipes, ncmds - 1);
     int result = 0;
     for (int i = 0; i < ncmds; i++) {
         int status = 0;
