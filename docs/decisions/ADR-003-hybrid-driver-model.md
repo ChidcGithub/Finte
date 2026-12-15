@@ -8,8 +8,11 @@
   restart containment (`make driver-test`). Most drivers remain kernel-resident
   and no user-space device-manager service exists. arm64 has bounded ACPI/DTB
   platform discovery, GICv2/GICv3 and SMMUv3 discovery/ID probe
-  (`arm64-smmu-test`, `arm64-uefi-smmu-test`) but no SMMU translation domains
-  or DMA enforcement yet; see
+  (`arm64-smmu-test`, `arm64-uefi-smmu-test`). The follow-up implements a
+  bounded SMMUv3 stage-2/stream-table DMA path for the QEMU DTB PCIe `edu`
+  driver host with fault/revoke/restart coverage (`make arm64-driver-test`);
+  ACPI MCFG/DSDT PCIe discovery, multi-SMMU/>4 GiB windows and physical
+  hardware remain open; see
   [arm64-smmu.md](../fnka/drivers/arm64-smmu.md). The context below records the
   pre-T4.3 starting point.
 - **Related:** [Driver contract](../fnka/drivers/driver-model.md), [Device model](../fnka/drivers/device-model.md), [DMA model](../fnka/drivers/dma-model.md), [Assessment](../architecture/assessment-and-plan.md)

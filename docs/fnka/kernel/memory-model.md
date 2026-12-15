@@ -197,9 +197,10 @@ The target contract requires:
   raw block swap device and faults restore the page. There is no automatic
   reclaim under PMM pressure yet.
 - x86 VT-d provides per-device DMA windows for claimed user-space devices
-  (QEMU edu) and selected kernel DMA devices; arm64 discovers/probes SMMUv3
-  but has no SMMU translation domain or DMA enforcement yet, and
-  pass-through devices have no DMA address-space isolation.
+  (QEMU edu) and selected kernel DMA devices; arm64 SMMUv3 stage-2 domains
+  enforce claimed DTB PCIe edu DMA windows (single-SMMU/16-bit SID/39-bit
+  IPA/polled-queue bounds), while virtio-mmio and other pass-through devices
+  still have no DMA address-space isolation.
 - The x86 user low identity map covers 4 GiB supervisor, not a minimal kernel
   window.
 - ACPI/DTB are parsed by the bounded platform layer (`src/platform/`) into a

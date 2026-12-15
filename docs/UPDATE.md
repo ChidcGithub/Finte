@@ -2,6 +2,37 @@
 
 Short notes only. GitHub releases carry the per-commit changes.
 
+## 2026-12-16 — arm64 SMMUv3 translation domains and DMA enforcement
+- Extended `src/platform/arm64/smmu.c` from ID probe to a working SMMUv3
+  driver: two-level stream table (split 8, 16-bit StreamID), 16-entry command
+  and event queues, `GBPA.ABORT`, CR0 enable/CR0ACK polling, STEs with
+  stage-2 translation (39-bit IPA, 4 KiB granule, 44-bit PA, 4 KiB page
+  descriptors), CFGI_STE/TLBI_S12_VMALL/SYNC invalidation, event-queue fault
+  draining (`DEV_FAULT_INFO`), window replacement and revoke.
+- Added DTB parsing for PCIe `pci-host-ecam-generic` (ECAM reg, memory ranges,
+  iommu-map input/output/length/phandle validation) and platform snapshot
+  fields; MMU maps PCIe ECAM/MMIO windows as Device-nGnRnE and arm64 user
+  device mappings use `FPROC_PROT_DEVICE` (MAIR Attr1 non-shareable).
+- Added `src/platform/arm64/device_platform.c` implementing arm64 device
+  manager hooks: allowlisted PCIe `edu` discovery through ECAM, BAR assignment
+  in the PCIe memory window, claim/release/reset command control, and
+  SMMUv3 DMA-window/revoke/fault routing via the `iommu-map` StreamID.
+  Fail-closed when an SMMU is advertised but probe or StreamID mapping fails.
+- Added dedicated arm64 driver-policy initrd/kernel and `make
+  arm64-driver-test` (`virt,highmem=off,gic-version=3,iommu=smmuv3 -device
+  edu,dma_mask=0xFFFFFFFF`): ring-3 `drvhost.elf` mapped DMA succeeds,
+  unmapped DMA `0x3f000000` records `arm64 smmu: fault type=0x10 sid=0x10
+  addr=0x3f000000` and `driver edu0 iommu=OK`, kill/restart revokes and
+  re-attaches the window (`resources released OK`, `restart #1 OK`), and the
+  full self-check/init/procs/ABI suite passes. Init now falls back to the
+  ordinary policy when `/use-driver-policy` exists without a device-manager
+  capability (exec ABI probe).
+- Added synthetic PCIe/iommu-map coverage to the host `platform discovery`
+  test, CI step, and updated arm64/SMMU/DMA/driver/security/threat/testing/
+  hardware-validation/README/status docs with the bounded scope and remaining
+  gaps (ACPI MCFG/DSDT PCIe discovery, multi-SMMU/>4 GiB/wider SID, wired/MSI
+  event delivery, non-coherent cache maintenance, physical hardware).
+
 ## 2026-12-16 — Governance completion and CI regression gates (Phase 5 T5.4)
 - Added ADR-004 (namespace-bound filesystem authority and user-space FS
   service) and ADR-005 (compatibility runtime boundary/architecture policy),

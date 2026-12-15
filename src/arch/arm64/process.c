@@ -7,6 +7,7 @@
 #define APTE_VALID      0x1ull
 #define APTE_TABLE      0x3ull
 #define APTE_SH_INNER   (3ull << 8)
+#define APTE_ATTR_DEV   (1ull << 2)
 #define APTE_AF         (1ull << 10)
 #define APTE_NG         (1ull << 11)
 #define APTE_AP_EL0_RW  (1ull << 6)
@@ -163,6 +164,9 @@ static uint32_t prot_from_pte(uint64_t pte)
     if ((pte & APTE_UXN) == 0) {
         prot |= FPROC_PROT_EXEC;
     }
+    if (pte & APTE_ATTR_DEV) {
+        prot |= FPROC_PROT_DEVICE;
+    }
     return prot;
 }
 
@@ -224,6 +228,11 @@ static int arm_map_page(faddr_space_t *as, uint64_t va, uint64_t pa,
         return FINTE_ERR_NOMEM;
     }
     uint64_t flags = APTE_USER_FLAGS;
+    if (prot & FPROC_PROT_DEVICE) {
+        /* Device-nGnRnE uses MAIR Attr1, non-shareable. */
+        flags &= ~APTE_SH_INNER;
+        flags |= APTE_ATTR_DEV;
+    }
     if (!(prot & FPROC_PROT_EXEC)) {
         flags |= APTE_UXN;
     }

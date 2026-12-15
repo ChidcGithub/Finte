@@ -85,8 +85,12 @@ because its memory/UART/PSCI topology differs from QEMU virt defaults):
       `arm64 smp:` brings up all firmware-described CPUs (verify PSCI method
       HVC vs SMC from `/psci` or ACPI FADT). If GICv3 APs fail, verify the
       GICR frame ordering vs MPIDR affinity topology.
-- [ ] If the board has an SMMU, confirm `smmu=probed`; remember DMA
-      enforcement is not implemented yet, so devices are still pass-through.
+- [ ] If the board has an SMMU, confirm `smmu=probed`. Current enforcement
+      covers only the DTB single-SMMU PCIe allowlisted device path
+      (`arm64-driver-test`, bounded <4 GiB/39-bit IPA/16-bit SID); verify the
+      board DTB exposes the required PCIe ECAM/MMIO/`iommu-map` properties
+      and remember other devices remain pass-through. ACPI MCFG/DSDT PCIe
+      discovery is not implemented yet.
 - [ ] Attach block storage supported on that platform (virtio-mmio on QEMU;
       PCIe/AHCI or USB on real boards requires the corresponding driver/bus
       work) and verify `disks`/`mount`/read/write.
@@ -107,8 +111,9 @@ because its memory/UART/PSCI topology differs from QEMU virt defaults):
 | QEMU virt (direct DTB, GICv2) | QEMU | PASS | `make arm64-test`: DTB discovery, GICv2 timer, 4-CPU SMP, init/procs/ABI, disks |
 | QEMU virt,gic-version=3 (direct DTB) | QEMU | PASS | `make arm64-gicv3-test`: GICv3 discovery/timer/4-CPU SMP/full suite |
 | QEMU virt,gic-version=3,iommu=smmuv3 (direct DTB) | QEMU | PASS | `make arm64-smmu-test`: `smmu=probed`, full GICv3/SMP/ABI/disk suite |
+| QEMU virt,highmem=off,gic-version=3,iommu=smmuv3 + PCIe edu (direct DTB) | QEMU | PASS | `make arm64-driver-test`: arm64 SMMUv3 active, mapped DMA OK, unmapped DMA fault `0x3f000000`, release/revoke and restart re-attach OK, full ABI/procs PASS |
 | QEMU virt (AAVMF, ACPI GICv2) | AAVMF | PASS | `make arm64-uefi-test`: ACPI MADT discovery, PMM/MMU/4-CPU/ABI |
 | QEMU virt,gic-version=3,iommu=smmuv3 (AAVMF) | AAVMF | PASS | `make arm64-uefi-smmu-test`: ACPI GICv3 MADT + IORT SMMUv3 probe, full suite |
 | VMware Workstation, 2 vCPU | VMware UEFI | PASS | `Finte-UEFI.vmx`: `[hw] PASS`, 422 checks, procs/user OK |
 | Physical x86_64 | user hardware | PASS | `hwtest` passed on real hardware (user-reported) |
-| Physical arm64 / Raspberry Pi 5 | | pending | Checklist above; discovery/GICv3 implemented, physical hardware not yet executed |
+| Physical arm64 / Raspberry Pi 5 | | pending | Checklist above; discovery/GICv3/SMMUv3 DTB enforcement implemented on QEMU, physical hardware not yet executed |

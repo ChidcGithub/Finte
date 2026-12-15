@@ -1050,7 +1050,12 @@ int main(int argc, char **argv)
         int marker = open("/use-driver-policy", O_RDONLY);
         if (marker >= 0) {
             close(marker);
-            policy = "/init.driver.policy";
+            /* Driver policy needs the bootstrap device-manager capability;
+             * exec'd copies of init (e.g. the exec ABI probe) lack it and
+             * fall back to the ordinary service policy. */
+            if (device_count(INIT_DEVMGR_CAP) >= 0) {
+                policy = "/init.driver.policy";
+            }
         }
     }
     printf("[init] native service manager starting\n");

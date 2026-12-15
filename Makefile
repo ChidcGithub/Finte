@@ -58,7 +58,8 @@ ARM64_AR ?= aarch64-linux-gnu-ar
 USER_ELF := $(addprefix $(BUILD)/,$(addsuffix .elf,$(USER_PROGS)))
 ARM64_USER_ELF := $(addprefix $(BUILD)/arm64/,$(addsuffix .elf,$(USER_PROGS)))
 
-HEADERS := $(wildcard src/include/finte/*.h) $(wildcard src/arch/x86_64/*.h)
+HEADERS := $(wildcard src/include/finte/*.h) $(wildcard src/arch/x86_64/*.h) \
+           $(wildcard src/platform/arm64/*.h)
 CORE_SRC := src/core/util.c src/core/object.c src/core/cap.c src/core/arena.c src/core/channel.c \
             src/core/flow.c src/core/sched.c src/core/pathsvc.c src/core/device.c src/core/verb.c \
             src/compat/compat_runtime.c src/compat/linux_persona.c \
@@ -89,6 +90,7 @@ KERNEL_OBJ := $(patsubst %.c,$(BUILD)/kobj/%.o,$(KERNEL_SRC)) \
 ARM64_SRC := $(CORE_SRC) src/compat/linux_stub.c \
              src/platform/platform.c src/platform/fdt.c src/platform/acpi.c \
              src/platform/arm64/gic.c src/platform/arm64/smmu.c \
+             src/platform/arm64/device_platform.c \
              src/drivers/virtio_blk.c \
              src/arch/arm64/kmain_arm64.c src/arch/arm64/hal_arm64.c \
              src/arch/arm64/mmu.c src/arch/arm64/process.c \
@@ -108,7 +110,7 @@ ARM64_OBJ := $(patsubst %.c,$(BUILD)/arm64/obj/%.o,$(ARM64_SRC)) \
         update-test iommu-test install-test capacity-test linux-test linux-fixtures \
         user clean FORCE usersh-test init-test driver-test sdk sdk-test aout-test \
         arm64 arm64-test arm64-uefi-test arm64-gicv3-test arm64-smmu-test \
-        arm64-uefi-smmu-test arm64-disk-test arm64-uefi-disk-test \
+        arm64-driver-test arm64-uefi-smmu-test arm64-disk-test arm64-uefi-disk-test \
         abi-test qemu-arm64 images iso vmware nvme-test nvme-iommu-test \
         xhci-test xhci-iommu-test
 
@@ -171,6 +173,28 @@ $(BUILD)/arm64/obj/src/arch/arm64/initrd_blob.o: $(BUILD)/arm64/initrd_blob.c
 $(BUILD)/finte-arm64.elf: $(ARM64_OBJ) src/arch/arm64/kernel.ld
 	$(ARM64_LD) -T src/arch/arm64/kernel.ld -o $@ $(ARM64_OBJ)
 
+# Dedicated arm64 SMMUv3 driver-host kernel: embed the driver policy marker so
+# init runs the ring-3 edu driver host under QEMU virt,highmem=off,iommu=smmuv3.
+$(BUILD)/arm64/initrd-driver.bin: $(ARM64_USER_ELF) $(BUILD)/arm64/libsvc.so \
+                                  $(BUILD)/use-driver-policy.marker tools/mkinitrd.py
+	$(PYTHON) tools/mkinitrd.py --dir src/ramdisk --out $@ \
+	  $(foreach p,$(USER_PROGS),--extra $(p).elf=$(BUILD)/arm64/$(p).elf) \
+	  --extra libsvc.so=$(BUILD)/arm64/libsvc.so \
+	  --extra use-driver-policy=$(BUILD)/use-driver-policy.marker
+
+$(BUILD)/arm64/initrd_driver_blob.c: $(BUILD)/arm64/initrd-driver.bin tools/mkbinarray.py
+	$(PYTHON) tools/mkbinarray.py $< $@ initrd_bin
+
+$(BUILD)/arm64/obj/src/arch/arm64/initrd_driver_blob.o: $(BUILD)/arm64/initrd_driver_blob.c
+	@mkdir -p $(dir $@)
+	$(ARM64_CC) $(ARM64_CFLAGS) -c $< -o $@
+
+ARM64_DRIVER_OBJ := $(filter-out $(BUILD)/arm64/obj/src/arch/arm64/initrd_blob.o,$(ARM64_OBJ)) \
+                    $(BUILD)/arm64/obj/src/arch/arm64/initrd_driver_blob.o
+
+$(BUILD)/finte-arm64-driver.elf: $(ARM64_DRIVER_OBJ) src/arch/arm64/kernel.ld
+	$(ARM64_LD) -T src/arch/arm64/kernel.ld -o $@ $(ARM64_DRIVER_OBJ)
+
 arm64-test: arm64 $(BUILD)/disk-test.img $(BUILD)/swap.img
 	@rm -f $(BUILD)/arm64.log
 	timeout 40 $(QEMU_ARM64) -M virt -cpu cortex-a57 -m 256M -smp 4 \
@@ -209,6 +233,10 @@ arm64-gicv3-test: arm64 $(BUILD)/disk-test.img $(BUILD)/swap.img
 arm64-smmu-test: arm64 $(BUILD)/disk-test.img $(BUILD)/swap.img
 	bash tools/retry.sh env QEMU_ARM64=$(QEMU_ARM64) \
 	  bash tools/qemu_arm64_platform_test.sh smmu
+
+arm64-driver-test: $(BUILD)/finte-arm64-driver.elf $(BUILD)/disk-test.img $(BUILD)/swap.img
+	bash tools/retry.sh env QEMU_ARM64=$(QEMU_ARM64) \
+	  bash tools/qemu_arm64_driver_test.sh
 
 arm64-uefi-smmu-test: $(BUILD)/finte-arm64.iso $(BUILD)/disk-test.img $(BUILD)/swap.img
 	bash tools/retry.sh env QEMU_ARM64=$(QEMU_ARM64) \

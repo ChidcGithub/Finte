@@ -65,7 +65,7 @@ Before merging a change:
     `make sdk-test` (ABI negotiation/packaged SDK), and the arm64 kernel boot,
     UEFI and GICv3/SMMU3-probe targets (`make arm64-test`,
     `make arm64-uefi-test`, `make arm64-gicv3-test`, `make arm64-smmu-test`,
-    `make arm64-uefi-smmu-test`, plus disk tests).
+    `make arm64-driver-test`, `make arm64-uefi-smmu-test`, plus disk tests).
   - **Integration:** `make qemu-test`, `make qemu-uefi-test`, disk/filesystem
     (`ext4-write-test`, `ntfs-write-test`, `qemu-ntfs-write-test`,
     `fat-test`, `journal-test`, `capacity-test`), network, account, recovery,

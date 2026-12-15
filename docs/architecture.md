@@ -839,7 +839,9 @@ budgets, copy-on-write lfc1 with incremental sync, an x86-only Linux/a.out
 compatibility path, kernel-resident critical drivers alongside an allowlisted
 ring-3 driver host (QEMU edu) with explicit device grants and x86 VT-d
 confinement; arm64 has bounded DTB/ACPI platform discovery, GICv2/GICv3 and
-SMMUv3 discovery/probe, but no SMMU translation/DMA enforcement yet.
+SMMUv3 discovery/probe plus stage-2/stream-table DMA enforcement for the
+QEMU DTB PCIe `edu` driver path (bounded; ACPI PCIe discovery/multi-SMMU and
+other devices remain open).
 These are the boundaries of v0.0.2, not accidents.
 
 ## 15. Comparison with Linux

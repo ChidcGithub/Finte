@@ -32,7 +32,7 @@ Finte is a from-scratch x86_64/arm64 system core and a small CLI OS. It has its 
 - **User-space shell and pipelines**: `src/user/sh.c` is a native ring-3 shell with pipelines (`|`), `<`/`>` redirection, `fork`/`exec_args`/`waitpid`, `dup2`, console input, `sync` and `exit`. `make usersh-test` boots straight into `sh.elf` with an lfc1 root mounted at `/`, runs `ucat hello.txt | wc > counts.txt`, syncs, and proves the result survives a reboot (`wc: stdin lines=3 words=18 bytes=103`). The test also reads the persisted file back on a second boot.
 - **User-space init/service manager and filesystem service**: `src/user/init.c` reads `/init.policy` from the read-only bootstrap namespace and supervises capability-bundled native services. The kernel launches it as an ordinary ring-3 process with `FPROC_ROLE_INIT` (read-only namespace + write-only console); services get only narrowed request/reply channel caps plus read-only namespace where needed. `fs_svc.elf` is a ring-3 filesystem service that holds a namespace capability, performs path normalization/escape rejection itself, and returns object-bound file capabilities/stat data over IPC (`FS_NS_ROOT`/`FS_OPEN`/`FS_STAT`/`FD_FROM_CAP`); legacy native/Linux paths use the isolated `src/core/pathsvc.c` compatibility adapter. Tests cover capability-bundle denial, file-capability read-only/write/escape denial, service kill/failure recovery, restart with fresh endpoints, and namespace-scoped discovery. `make init-test` boots a dedicated image directly into init with no kernel shell and powers off on `[init] PASS`; normal boot keeps the shell as recovery/debug CLI.
 - **IPC endpoints, tags and service discovery**: paired `FINTE_NODE_ENDPOINT` capabilities provide independent send/recv/control rights, close/peer-death wakeups and deterministic queued-capability release. Native syscalls 215-219 add tagged messages/capability replies, endpoint pair creation, channel info flags and endpoint close; the init supervisor uses paired endpoint request/reply channels with server-only rights, and echo/fs/driver services echo RPC tags. Service lookup is namespace-scoped, owner-replacement-checked and fails closed when an endpoint peer dies, with kernel audit counters. Host, kernel self-check and `make init-test`/`make driver-test` cover endpoint close/peer-death/tags/caps and service fail-closed cleanup.
-- **User-space driver host and device manager**: the kernel device registry/manager (`src/core/device.c`) grants explicit device resource capabilities (`MMIO`, `IRQ`, `DMA`, `QUEUE`, `RESET`) to an isolated ring-3 driver host (`drvhost.elf`) under init. The first non-critical driver drives the QEMU `edu` device with VT-d-confined DMA, a restricted-rights child denial probe, kill/restart grant release/reclaim, and `DEV_FAULT_INFO` unmapped-DMA fault verification. `make driver-test` boots Q35 + Intel VT-d + `edu` shell-less into init and checks `driver edu0 probe OK`/`iommu=OK`/`resources granted OK`/`resources released OK`/`restart #1 OK`.
+- **User-space driver host and device manager**: the kernel device registry/manager (`src/core/device.c`) grants explicit device resource capabilities (`MMIO`, `IRQ`, `DMA`, `QUEUE`, `RESET`) to an isolated ring-3 driver host (`drvhost.elf`) under init. The first non-critical driver drives the QEMU `edu` device with VT-d-confined DMA (x86) or SMMUv3-confined DMA (arm64 DTB PCIe), a restricted-rights child denial probe, kill/restart grant release/reclaim, and `DEV_FAULT_INFO` unmapped-DMA fault verification. `make driver-test` boots Q35 + Intel VT-d + `edu` shell-less into init and checks `driver edu0 probe OK`/`iommu=OK`/`resources granted OK`/`resources released OK`/`restart #1 OK`; `make arm64-driver-test` runs the same driver host under `virt,highmem=off,iommu=smmuv3` with PCIe `edu`, proving SMMUv3 stage-2 mapped DMA, an unmapped-DMA translation fault (`0x3f000000`), revoke on kill and re-attach on restart.
 - **Shell** with `cd`/`pwd`, `write`, `mkdir`, `rm`, `touch`, `cp`, `mv`, `head`, `tail`, `wc`, `hexdump`, `tree`, `df`, `sync`, history, arrows, home/end/delete and tab completion, in addition to the diagnostic commands.
 - **Accounts and sessions**: `/etc/passwd` and `/etc/shadow` (SHA-256 passwords), `login`/`logout`/`id`/`whoami`, per-session uid/gid, home-directory selection, and owner/group/other checks on shell file operations. New files and directories inherit the session owner on lfc1/ext4; FAT/NTFS do not store POSIX ownership. `make account-test` boots a two-user lfc1 image and proves that neither user can read, list or write the other's home.
 - **Timer preemption**: PIT at 100 Hz on the x86 BSP, calibrated LAPIC timers on x86 APs, and the AArch64 generic timer through GICv2 PPI 30. Flows run with interrupts enabled; the scheduler and verb dispatcher run with them off. The `preempt` command proves two non-yielding flows make progress.
@@ -47,7 +47,7 @@ Finte is a from-scratch x86_64/arm64 system core and a small CLI OS. It has its 
 - **Shared process core**: ELF loading, user-copy validation, syscall dispatch, fault policy, demand-paged anonymous and file-backed mappings, `mincore`, `MADV_PAGEOUT`, raw-block swap, dynamic per-process fd tables with shared open-file descriptions, `dup`/`dup2`/`fcntl(F_DUPFD)`, `mmap`/`munmap`, copy-on-write `fork`, `waitpid` with child reaping, `exec`, signal masks, pending sets, default actions, SIGSTOP/SIGCONT job control, process groups with `setpgid`/`getpgrp` and group `kill`/`waitpid`, SIGALRM and CPU-time interval timers (`alarm`/`setitimer`/`getitimer`), user-to-user cap transfer, a capability-based service registry, fixed-address ET_DYN shared-object loading and the `init`/`procs` orchestration live in `src/core/process.c`; x86_64 and arm64 keep only page-table, root-switch, trap-frame and EL0/ring-3 entry backends.
 - **Flow-owned address spaces**: a refcounted `faddr_space_t` is owned by the Flow. Flow exit queues it for release after switching to the scheduler root, so page tables are freed even if the caller forgets `proc_destroy()`. arm64 uses per-process ASIDs and ASID/TLB invalidation; x86_64 relies on non-global user PTEs and CR3 reload on every root switch. User pages are RX/RW-NX with read-only code mappings.
 - **3-strike watchdog**: unexpected user faults, scheduler deadlocks and disk-sync failures add a strike. On the third, the kernel prints a red panic and powers off. `selfcheck` and the expected `procs` fault are excluded. `watchdog` shows the state, `watchdog test` injects a strike, and `watchdog reset` clears it.
-- **Portable HAL and platform layer**: the core builds against a platform-neutral `finte/hal.h`; `src/platform/` contains bounded DTB and ACPI (RSDP/XSDT/RSDT, MADT/SPCR/IORT) parsers plus a fixed platform snapshot selected as DTB > ACPI > QEMU virt defaults. The x86_64 backend keeps VGA/GOP, PIT/LAPIC/TSC, CR3 and ATA/AHCI; the arm64 backend has MMU/page tables, exception vectors, GICv2/GICv3 from discovered bases, generic timer IRQ, PSCI CPU_ON (HVC/SMC and function IDs from DTB), per-CPU state, EL0 processes with `svc #0`, SMMUv3 discovery/ID-register probe, and a legacy/modern virtio-mmio block driver enumerated from platform discovery. `make arm64-test` runs 4 CPUs with DTB discovery, the 422 core checks, MMU/timer/SMP probes, per-CPU flow distribution, a 4-CPU Serial/Parallel/shared-Fuel Flow test, `init.elf` at EL0 and the full `procs` IPC demo. `make arm64-gicv3-test` and `make arm64-smmu-test` cover GICv3 and SMMUv3-probe machine configurations; `make arm64-uefi-test` and `make arm64-uefi-smmu-test` run ACPI GICv2/GICv3 (+IORT) under AAVMF; `make arm64-disk-test` and `make arm64-uefi-disk-test` mount lfc1/ext4/NTFS over virtio. SMMUv3 translation domains/DMA enforcement remain planned (not implemented).
+- **Portable HAL and platform layer**: the core builds against a platform-neutral `finte/hal.h`; `src/platform/` contains bounded DTB and ACPI (RSDP/XSDT/RSDT, MADT/SPCR/IORT) parsers plus a fixed platform snapshot selected as DTB > ACPI > QEMU virt defaults. The x86_64 backend keeps VGA/GOP, PIT/LAPIC/TSC, CR3 and ATA/AHCI; the arm64 backend has MMU/page tables, exception vectors, GICv2/GICv3 from discovered bases, generic timer IRQ, PSCI CPU_ON (HVC/SMC and function IDs from DTB), per-CPU state, EL0 processes with `svc #0`, SMMUv3 discovery/ID probe plus a bounded stage-2/stream-table DMA driver (DTB PCIe ECAM/MMIO/`iommu-map`, fault event queue, revoke/re-attach), and a legacy/modern virtio-mmio block driver enumerated from platform discovery. `make arm64-test` runs 4 CPUs with DTB discovery, the 422 core checks, MMU/timer/SMP probes, per-CPU flow distribution, a 4-CPU Serial/Parallel/shared-Fuel Flow test, `init.elf` at EL0 and the full `procs` IPC demo. `make arm64-gicv3-test`, `make arm64-smmu-test` and `make arm64-driver-test` cover GICv3, SMMUv3 probe, and SMMUv3/PCIe `edu` DMA fault/revoke/restart; `make arm64-uefi-test` and `make arm64-uefi-smmu-test` run ACPI GICv2/GICv3 (+IORT) under AAVMF; `make arm64-disk-test` and `make arm64-uefi-disk-test` mount lfc1/ext4/NTFS over virtio. ACPI MCFG/DSDT PCIe discovery, multi-SMMU/>4 GiB domains and physical arm64 validation remain open.
 - **Ring 3 / ELF64**: `user` loads `init.elf` from the initrd as an isolated process, enters CPL3 through a GDT/TSS and `int 0x80` gate, and returns to the shell when the process exits.
 - **Boot Protocol v1**: x86 BIOS, x86 UEFI and arm64 UEFI produce one validated structure with kernel/ramdisk, E820 or UEFI memory map, ACPI/DTB, modules and framebuffer. Both UEFI loaders call `ExitBootServices`; the kernel no longer uses firmware Block I/O or ConIn. arm64 consumes ACPI/DTB through the platform layer (no AML interpreter; QEMU ACPI-only virtio-mmio uses the platform board default list).
 - **Physical page allocator**: PMM consumes the v1 memory map, reserves the kernel, ramdisk/modules, boot info, descriptor arrays, ACPI/DTB, framebuffer and page tables, and backs `hal_pages_alloc/free`. Flow stacks and process page tables return to the PMM on teardown; the static heaps and stack caches remain only as a no-boot-info fallback. `make test` includes a churn/fragmentation suite.
@@ -57,9 +57,10 @@ Finte is a from-scratch x86_64/arm64 system core and a small CLI OS. It has its 
 
 **Physical-hardware status:** verified under QEMU BIOS/UEFI/arm64 `virt`,
 VMware UEFI and a physical x86_64 machine (`hwtest`). The UEFI path has native
-AHCI, polled NVMe and xHCI USB HID/storage. arm64 discovery/GICv3/SMMUv3 probe
-are validated on QEMU only; physical arm64 validation remains pending (checklist
-in [hardware-validation.md](docs/hardware-validation.md)). A production Secure
+AHCI, polled NVMe and xHCI USB HID/storage. arm64 discovery/GICv3/SMMUv3
+probe and the SMMUv3/PCIe edu DMA confinement path are validated on QEMU
+only; physical arm64 validation remains pending (checklist in
+[hardware-validation.md](docs/hardware-validation.md)). A production Secure
 Boot signing key exists outside the tree; tagged and nightly CI media are
 signed when the release secrets are configured, while local default builds are
 unsigned. Sign the loader and enroll its certificate, or disable Secure Boot.
@@ -129,6 +130,7 @@ make xhci-iommu-test # same USB HID/storage test with xHCI behind VT-d
 make arm64-test     # 4-CPU DTB discovery + GICv2 MMU/timer/SMP + Flow + EL0 user/procs/ABI + 422 core checks + disks
 make arm64-gicv3-test # DTB discovery + GICv3 timer/SMP + full ABI/user/disk suite
 make arm64-smmu-test # virt,gic-version=3,iommu=smmuv3 DTB SMMUv3 discovery/probe + full suite
+make arm64-driver-test # virt,highmem=off,iommu=smmuv3 + PCIe edu ring-3 driver: SMMU mapped DMA/fault/restart
 make arm64-uefi-test # ACPI discovery + GICv2 checks through AAVMF
 make arm64-uefi-smmu-test # ACPI GICv3 + IORT SMMUv3 probe through AAVMF
 make arm64-disk-test # arm64 virtio-mmio lfc1/ext4/NTFS (legacy + modern)
@@ -740,8 +742,10 @@ The performance argument is structural: handles are direct indexes, capability c
 - **Physical arm64 validation.** x86_64 `hwtest` passes on real hardware and
   under VMware Workstation UEFI; see
   [hardware-validation.md](docs/hardware-validation.md). arm64 ACPI/DTB
-  discovery, GICv2/GICv3 and SMMUv3 probe are implemented and QEMU-tested, but
-  physical arm64 qualification and SMMU DMA enforcement remain pending.
+  discovery, GICv2/GICv3, SMMUv3 probe and DTB PCIe SMMUv3 DMA
+  fault/revoke/restart enforcement are implemented and QEMU-tested; physical
+  arm64 qualification, ACPI PCIe discovery and multi-SMMU/>4 GiB SMMU domains
+  remain pending.
 - **Full Linux ABI.** Static-pie binaries, in-window and standard non-PIE
   ET_EXEC binaries, musl `PT_INTERP` dynamic binaries and shared libraries
   from `/lib` or a configured `/etc/ld-musl-x86_64.path` run.
@@ -777,9 +781,10 @@ The performance argument is structural: handles are direct indexes, capability c
 
 Roadmap order: IPv6 router discovery/SLAAC and external-listener testing →
 ext4 journal replay → ACLs and a PAM-style login stack → per-core scheduler
-shards → arm64 SMMUv3 translation domains/DMA enforcement and physical
-hardware validation (ACPI/DTB discovery + GICv3 are now implemented and
-tested; see `docs/fnka/architecture/arm64.md`).
+shards → arm64 ACPI MCFG/DSDT PCIe discovery, multi-SMMU/>4 GiB SMMUv3
+domains and physical hardware validation (ACPI/DTB discovery, GICv3 and
+DTB PCIe SMMUv3 DMA enforcement are now implemented and tested; see
+`docs/fnka/architecture/arm64.md` and `docs/fnka/drivers/arm64-smmu.md`).
 
 ## Repository map
 
@@ -790,7 +795,7 @@ and generated `build/` output stay outside it.
 src/                 all system source
   include/finte/     public ABI: base, HAL, objects, verbs, persona, boot, platform, UEFI, disk, ANSI
   core/              object table, caps, channels, arenas, scheduler, SMP locks, persona, initrd, disk/fs, file handles, CAS, ANSI
-  platform/          bounded DTB/ACPI discovery, fixed platform snapshot, arm64 GICv2/v3 and SMMUv3 probe
+  platform/          bounded DTB/ACPI discovery, fixed platform snapshot, arm64 GICv2/v3, SMMUv3 DMA driver/device hooks
   drivers/           platform-discovered driver modules (arm64 virtio-mmio block host)
   host/              host HAL, CLI, benchmarks, guest program, image block devices
   tests/             core self-tests

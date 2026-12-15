@@ -59,7 +59,9 @@ static int is_device_block(const fboot_info_t *bi, uint64_t base, uint64_t len)
         overlaps(base, len, pi->gicd_base, pi->gicd_size) ||
         overlaps(base, len, pi->gicc_base, pi->gicc_size) ||
         overlaps(base, len, pi->gicr_base, pi->gicr_size) ||
-        overlaps(base, len, pi->smmu_base, pi->smmu_size)) {
+        overlaps(base, len, pi->smmu_base, pi->smmu_size) ||
+        overlaps(base, len, pi->pcie_ecam_base, pi->pcie_ecam_size) ||
+        overlaps(base, len, pi->pcie_mmio_base, pi->pcie_mmio_size)) {
         return 1;
     }
     for (uint32_t i = 0; i < pi->virtio_mmio_count; i++) {

@@ -18,6 +18,8 @@
 #define FDT_MAX_DEPTH 8
 #define FDT_REG_MAX 32
 #define FDT_INTR_MAX 64
+#define FDT_RANGES_MAX 64
+#define FDT_IOMMU_MAP_MAX 32
 #define FDT_NAME_MAX 32
 
 #define CF_GIC3 (1u << 0)
@@ -26,14 +28,20 @@
 #define CF_SMMU3 (1u << 3)
 #define CF_GIC_ITS (1u << 4)
 #define CF_VIRTIO_MMIO (1u << 5)
+#define CF_PCIE (1u << 6)
 
 typedef struct fdt_frame {
     char name[FDT_NAME_MAX];
     uint32_t compat;
+    uint32_t phandle;
     uint32_t reg_len;
     uint8_t reg[FDT_REG_MAX];
     uint32_t intr_len;
     uint8_t intr[FDT_INTR_MAX];
+    uint32_t ranges_len;
+    uint8_t ranges[FDT_RANGES_MAX];
+    uint32_t iommu_map_len;
+    uint8_t iommu_map[FDT_IOMMU_MAP_MAX];
 } fdt_frame_t;
 
 static uint32_t be32(const uint8_t *p)
@@ -195,6 +203,8 @@ int finte_platform_parse_fdt(const void *dtb, size_t len, fplatform_info_t *out)
     uint32_t addr_cells = 2;
     uint32_t size_cells = 2;
     uint32_t cpus = 0;
+    uint32_t smmu_phandle = 0;
+    uint32_t pcie_map_phandle = 0;
     int finished = 0;
 
     while (pos + 4u <= end) {
@@ -226,8 +236,11 @@ int finte_platform_parse_fdt(const void *dtb, size_t len, fplatform_info_t *out)
             }
             f->name[i] = 0;
             f->compat = 0;
+            f->phandle = 0;
             f->reg_len = 0;
             f->intr_len = 0;
+            f->ranges_len = 0;
+            f->iommu_map_len = 0;
             if (depth >= 1 && str_eq(stack[depth - 1u].name, "cpus") &&
                 node_is_cpu(f->name)) {
                 cpus++;
@@ -307,6 +320,53 @@ int finte_platform_parse_fdt(const void *dtb, size_t len, fplatform_info_t *out)
                     }
                     tmp.has_smmu = 1;
                     tmp.smmu_discovery |= FPLATFORM_SMMU_DTB;
+                    if (f->phandle) {
+                        smmu_phandle = f->phandle;
+                    }
+                }
+            }
+            if (f->compat & CF_PCIE) {
+                if (reg_cells(f->reg, f->reg_len, addr_cells, size_cells, 0,
+                              &base, &size) && base) {
+                    tmp.pcie_ecam_base = base;
+                    tmp.pcie_ecam_size = size;
+                }
+                uint32_t entry_cells = 3u + addr_cells + size_cells;
+                uint32_t entry_bytes = entry_cells * 4u;
+                if (entry_cells > 0 && f->ranges_len >= entry_bytes) {
+                    for (uint32_t off = 0;
+                         off + entry_bytes <= f->ranges_len;
+                         off += entry_bytes) {
+                        uint32_t child_hi = be32(f->ranges + off);
+                        if ((child_hi & 0x03000000u) != 0x02000000u) {
+                            continue;
+                        }
+                        uint64_t pbase = 0, psize = 0;
+                        for (uint32_t c = 0; c < addr_cells; c++) {
+                            pbase = (pbase << 32) |
+                                    be32(f->ranges + off + 12u + c * 4u);
+                        }
+                        for (uint32_t c = 0; c < size_cells; c++) {
+                            psize = (psize << 32) |
+                                    be32(f->ranges + off + 12u +
+                                         addr_cells * 4u + c * 4u);
+                        }
+                        if (pbase && psize &&
+                            pbase + psize <= 0x100000000ull) {
+                            if (!tmp.pcie_mmio_base) {
+                                tmp.pcie_mmio_base = pbase;
+                                tmp.pcie_mmio_size = psize;
+                            }
+                        }
+                    }
+                }
+                if (f->iommu_map_len >= 16u) {
+                    const uint8_t *m = f->iommu_map;
+                    tmp.pcie_iommu_map_present = 1;
+                    tmp.pcie_iommu_input_base = be32(m);
+                    pcie_map_phandle = be32(m + 4);
+                    tmp.pcie_iommu_output_base = be32(m + 8);
+                    tmp.pcie_iommu_length = be32(m + 12);
                 }
             }
             if (f->compat & CF_VIRTIO_MMIO) {
@@ -365,6 +425,27 @@ int finte_platform_parse_fdt(const void *dtb, size_t len, fplatform_info_t *out)
                 if (strlist_has(pdata, plen, "virtio,mmio")) {
                     f->compat |= CF_VIRTIO_MMIO;
                 }
+                if (strlist_has(pdata, plen, "pci-host-ecam-generic")) {
+                    f->compat |= CF_PCIE;
+                }
+            } else if (str_eq(pname, "phandle") ||
+                       str_eq(pname, "linux,phandle")) {
+                if (plen >= 4u) {
+                    f->phandle = be32(pdata);
+                }
+            } else if (str_eq(pname, "ranges")) {
+                uint32_t n = plen < FDT_RANGES_MAX ? plen : FDT_RANGES_MAX;
+                for (uint32_t i = 0; i < n; i++) {
+                    f->ranges[i] = pdata[i];
+                }
+                f->ranges_len = n;
+            } else if (str_eq(pname, "iommu-map")) {
+                uint32_t n = plen < FDT_IOMMU_MAP_MAX ? plen
+                                                      : FDT_IOMMU_MAP_MAX;
+                for (uint32_t i = 0; i < n; i++) {
+                    f->iommu_map[i] = pdata[i];
+                }
+                f->iommu_map_len = n;
             } else if (str_eq(pname, "reg")) {
                 uint32_t n = plen < FDT_REG_MAX ? plen : FDT_REG_MAX;
                 for (uint32_t i = 0; i < n; i++) {
@@ -419,6 +500,11 @@ int finte_platform_parse_fdt(const void *dtb, size_t len, fplatform_info_t *out)
     }
     if (cpus) {
         tmp.cpu_count = cpus;
+    }
+    if (tmp.pcie_iommu_map_present && smmu_phandle &&
+        pcie_map_phandle && pcie_map_phandle != smmu_phandle) {
+        /* Fail closed: the PCIe map does not point at the discovered SMMU. */
+        tmp.pcie_iommu_map_present = 0;
     }
     tmp.virtio_mmio_count = vcount;
     tmp.sources |= FPLATFORM_SRC_FDT;

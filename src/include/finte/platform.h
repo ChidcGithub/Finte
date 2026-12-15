@@ -44,8 +44,16 @@ typedef struct fplatform_info {
     uint32_t smmu_idr1;
     uint32_t smmu_idr5;
     uint32_t psci_method;    /* FPLATFORM_PSCI_* */
+    uint32_t pcie_iommu_map_present;
+    uint32_t pcie_iommu_input_base;
+    uint32_t pcie_iommu_output_base;
+    uint32_t pcie_iommu_length;
     uint64_t psci_cpu_on;
     uint64_t psci_system_off;
+    uint64_t pcie_ecam_base;
+    uint64_t pcie_ecam_size;
+    uint64_t pcie_mmio_base;
+    uint64_t pcie_mmio_size;
     uint64_t uart_base;
     uint64_t uart_size;
     uint64_t gicd_base;

@@ -2282,7 +2282,7 @@ static void test_platform_discovery(void)
     /* Synthetic FDT: PL011, GICv3 (2 reg entries), SMMUv3, memory, timer,
      * PSCI (SMC), virtio-mmio and 4 CPUs. Property reg appears before
      * compatible to exercise node finalization. */
-    uint8_t fdt[1536];
+    uint8_t fdt[2048];
     uint8_t strs[256];
     finte_memset(fdt, 0, sizeof(fdt));
     finte_memset(strs, 0, sizeof(strs));
@@ -2297,6 +2297,9 @@ static void test_platform_discovery(void)
     uint32_t n_method = fdt_add_string(strs, &slen, "method");
     uint32_t n_cpu_on = fdt_add_string(strs, &slen, "cpu_on");
     uint32_t n_sys_off = fdt_add_string(strs, &slen, "system_off");
+    uint32_t n_phandle = fdt_add_string(strs, &slen, "phandle");
+    uint32_t n_ranges = fdt_add_string(strs, &slen, "ranges");
+    uint32_t n_iommu_map = fdt_add_string(strs, &slen, "iommu-map");
     size_t p = 56;
     fdt_node(fdt, &p, "");
     const char model[] = "test,board";
@@ -2339,6 +2342,35 @@ static void test_platform_discovery(void)
     fdt_prop(fdt, &p, n_reg, reg_smmu, 16);
     const char c_smmu[] = "arm,smmu-v3";
     fdt_prop(fdt, &p, n_compat, c_smmu, sizeof(c_smmu));
+    uint8_t phandle_buf[4];
+    size_t php = 0;
+    fdt_w32(phandle_buf, &php, 0x55u);
+    fdt_prop(fdt, &p, n_phandle, phandle_buf, 4);
+    fdt_end_node(fdt, &p);
+    fdt_node(fdt, &p, "pcie@10000000");
+    uint8_t reg_pcie[16];
+    fdt_be64(reg_pcie, 0x3f000000ull);
+    fdt_be64(reg_pcie + 8, 0x1000000ull);
+    fdt_prop(fdt, &p, n_reg, reg_pcie, 16);
+    uint8_t ranges_pcie[28];
+    size_t rp = 0;
+    fdt_w32(ranges_pcie, &rp, 0x02000000u);
+    fdt_w32(ranges_pcie, &rp, 0x00000000u);
+    fdt_w32(ranges_pcie, &rp, 0x10000000u);
+    fdt_w32(ranges_pcie, &rp, 0x00000000u);
+    fdt_w32(ranges_pcie, &rp, 0x10000000u);
+    fdt_w32(ranges_pcie, &rp, 0x00000000u);
+    fdt_w32(ranges_pcie, &rp, 0x2eff0000u);
+    fdt_prop(fdt, &p, n_ranges, ranges_pcie, 28);
+    uint8_t iommu_map[16];
+    size_t mp = 0;
+    fdt_w32(iommu_map, &mp, 0x00000000u);
+    fdt_w32(iommu_map, &mp, 0x00000055u);
+    fdt_w32(iommu_map, &mp, 0x00000000u);
+    fdt_w32(iommu_map, &mp, 0x00010000u);
+    fdt_prop(fdt, &p, n_iommu_map, iommu_map, 16);
+    const char c_pcie[] = "pci-host-ecam-generic";
+    fdt_prop(fdt, &p, n_compat, c_pcie, sizeof(c_pcie));
     fdt_end_node(fdt, &p);
     fdt_node(fdt, &p, "timer");
     uint8_t intr[48];
@@ -2422,6 +2454,14 @@ static void test_platform_discovery(void)
           pi.virtio_mmio[0].size == 0x200ull);
     CHECK(pi.has_smmu == 1 && pi.smmu_base == 0x08080000ull &&
           (pi.smmu_discovery & FPLATFORM_SMMU_DTB) != 0);
+    CHECK(pi.pcie_ecam_base == 0x3f000000ull &&
+          pi.pcie_ecam_size == 0x1000000ull);
+    CHECK(pi.pcie_mmio_base == 0x10000000ull &&
+          pi.pcie_mmio_size == 0x2eff0000ull);
+    CHECK(pi.pcie_iommu_map_present == 1 &&
+          pi.pcie_iommu_input_base == 0 &&
+          pi.pcie_iommu_output_base == 0 &&
+          pi.pcie_iommu_length == 0x10000u);
     CHECK(finte_strcmp(pi.model, "test,board") == 0);
     CHECK(finte_platform_parse_fdt(fdt, totalsize - 8u, &pi) < 0);
     /* Failed parses leave the committed snapshot untouched. */

@@ -5,9 +5,11 @@
 > Tree or ACPI (bounded parsers in `src/platform/`), supports GICv2 and GICv3,
 > generic timer IRQs, PSCI over HVC/SMC, per-CPU state, 4-CPU scheduling,
 > EL0 user processes with `svc #0`, and legacy/modern virtio-mmio block
-> devices enumerated from platform discovery. SMMUv3 discovery and ID-register
-> probing are implemented and tested; SMMU translation domains/DMA enforcement
-> and physical-hardware validation remain open.
+> devices enumerated from platform discovery. SMMUv3 discovery, ID-register
+> probing, two-level stream tables, stage-2 translation domains and
+> device-manager DMA-window enforcement are implemented and QEMU-tested
+> (`make arm64-driver-test` with PCIe `edu`); ACPI MCFG/DSDT PCIe discovery,
+> >4 GiB/multi-SMMU support and physical-hardware validation remain open.
 >
 > **Scope:** AArch64-specific boot, CPU, memory and interrupt mechanisms,
 > plus the arm64 platform discovery snapshot in `src/include/finte/platform.h`.
@@ -21,12 +23,15 @@ Platform discovery is separated from the CPU HAL and core:
   snapshot: source bits (`DEFAULT`/`FDT`/`ACPI`), GIC version and bases
   (GICD/GICC or GICD/GICR + redistributor stride), timer/IPI hwirqs, CPU
   count, UART base/size, RAM base/size, PSCI method/function IDs, up to 32
-  discovered `virtio,mmio` transports, SMMUv3 base/size/ID registers and model.
+  discovered `virtio,mmio` transports, SMMUv3 base/size/ID registers,
+  PCIe ECAM/MMIO ranges + `iommu-map` StreamID mapping and model.
 - `src/platform/fdt.c` is a bounded FDT walker (header/struct/strings
   bounds, bounded node stack, depth limit) parsing `memory`, `arm,pl011`,
-  `arm,gic-v3`, `arm,gic-400`/`arm,cortex-a15-gic`, `arm,smmu-v3`,
-  `virtio,mmio`, `arm,armv8-timer` interrupts, PSCI `method`/`cpu_on`/
-  `system_off`, CPU nodes and root `#address-cells`/`#size-cells`.
+  `arm,gic-v3`, `arm,gic-400`/`arm,cortex-a15-gic`, `arm,smmu-v3` (+phandle),
+  `pci-host-ecam-generic` (reg/ranges/iommu-map), `virtio,mmio`,
+  `arm,armv8-timer` interrupts, PSCI `method`/`cpu_on`/`system_off`, CPU nodes
+  and root `#address-cells`/`#size-cells`. A mismatched PCIe iommu-map phandle
+  disables the map (fail closed).
 - `src/platform/acpi.c` validates the RSDP checksums/revision and walks
   XSDT/RSDT tables with length/checksum bounds: MADT (GICD/GICC/GICR/CPU
   entries), SPCR (ARM PL011 GAS), and IORT (locating SMMUv3 base addresses at
@@ -43,8 +48,14 @@ Platform discovery is separated from the CPU HAL and core:
 - `src/platform/arm64/gic.c`, `src/arch/arm64/hal_arm64.c`,
   `src/arch/arm64/mmu.c` and `src/drivers/virtio_blk.c` consume the
   snapshot instead of hard-coding QEMU addresses. `src/platform/arm64/smmu.c`
-  probes SMMUv3 IDR0/IDR1/IDR5 and marks `smmu_probed`; translation domains
-  and device attachment are not implemented yet.
+  probes IDR0/IDR1/IDR5 and, on first DMA-window assignment, enables the SMMU
+  with command/event queues and a two-level stream table, attaches StreamIDs
+  to stage-2 translation domains, drains fault events, and revokes on release.
+- `src/platform/arm64/device_platform.c` enumerates the allowlisted PCIe
+  `edu` device through the discovered ECAM, assigns its BAR from the PCIe
+  memory window, and wires device-manager claim/release/reset/IOMMU hooks to
+  the SMMUv3 driver using the `iommu-map` StreamID. See
+  [arm64 SMMU](../drivers/arm64-smmu.md).
 
 Boot-time discovery is reported on the console:
 
@@ -78,7 +89,9 @@ qemu-system-aarch64 -M virt -cpu cortex-a57 -m 256M -smp 4 \
 - Platform discovery runs before the MMU is enabled and before `hal_init()`;
   the discovered UART/GIC/CPU/timer/PSCI data is then used for the rest of
   boot. The initial MMU identity map uses the discovered RAM/device ranges
-  (and maps discovered virtio-mmio/SMMU blocks as Device-nGnRnE).
+  (and maps discovered virtio-mmio/SMMU/PCIe ECAM+MMIO blocks as
+  Device-nGnRnE). User device-MMIO grants use `FPROC_PROT_DEVICE` (MAIR
+  Attr1 Device-nGnRnE, non-shareable) on arm64.
 - An arm64 initrd (`init.elf`, `ipc.elf`, plus the ramdisk files) is embedded
   in the kernel image with `tools/mkbinarray.py`, so both direct and UEFI boots
   have the user demo without a loader ramdisk module.
@@ -205,19 +218,19 @@ qemu-system-aarch64 -M virt -cpu cortex-a57 -m 512M -nographic \
 | User address space | Implemented (4–5 GiB, per-process TTBR0 + ASID) |
 | Process ABI | Partial (dynamic fd table with dup/dup2/fcntl and shared open-file descriptions, mmap, file-backed mmap, COW fork, waitpid, exec, signal masks/pending sets/defaults, SIGSTOP/SIGCONT job control, process groups via setpgid/getpgrp and group kill/waitpid, SIGALRM and CPU-time timers, cap transfer, service registry, ET_DYN load) |
 | Block devices | Implemented (virtio-mmio legacy + modern enumerated from platform discovery; QEMU virt ACPI fallback list) |
-| SMMUv3 | Partial (DTB/ACPI IORT discovery + IDR probe; no stream-table/stage-2 translation or device attachment) |
+| SMMUv3 | Implemented core for QEMU/DTB path (DTB/ACPI IORT discovery, IDR probe, 2-level stream table, stage-2 domains with 39-bit IPA/4 KiB granule, command/event queues, fault readback, revoke/re-attach; PCIe ECAM/MMIO/iommu-map + allowlisted QEMU edu driver host); bounded to one SMMU, <4 GiB windows and 16-bit SID; ACPI PCIe discovery/multi-SMMU/physical validation open |
 | Physical hardware | Not yet validated (checklist in `docs/hardware-validation.md`) |
 
 ## 6. Next priorities
 
-1. SMMUv3 translation domains/stream tables and DMA enforcement for devices
-   behind an SMMU (PCIe/virtio-pci test path); see
-   [arm64 SMMU plan](../drivers/arm64-smmu.md).
-2. Virtio IRQ/feature work, PCIe enumeration and a reusable DMA/block
+1. ACPI MCFG/DSDT PCIe discovery + IORT ID-mapping wiring so UEFI/ACPI
+   platforms use the same SMMU/PCIe device path as DTB; multi-SMMU and
+   >4 GiB/wider-SID support; wired/MSI fault delivery.
+2. Virtio IRQ/feature work, broader PCIe enumeration and a reusable DMA/block
    framework; replace the QEMU virt ACPI virtio fallback list with real
    firmware/DSDT or PCIe discovery.
-3. Cache-maintenance and GICR affinity-mapping validation for AP startup on
-   real silicon.
+3. Cache-maintenance/coherency and GICR affinity-mapping validation for AP
+   startup and SMMU tables on real silicon.
 4. Physical arm64 qualification per `docs/hardware-validation.md` (including
    Raspberry Pi 5 planning).
 
@@ -246,9 +259,13 @@ Do not claim cross-architecture parity until the corresponding tests exist.
 - QEMU `virt` defaults remain as a board description in `src/platform/` when
   firmware provides no usable table; real boards need their own defaults or
   complete firmware description (e.g., ACPI DSDT/PCIe enumeration for RPi5).
-- SMMUv3 translation/domain enforcement is not implemented; arm64 DMA still
-  assumes coherent pass-through devices. The QEMU virt machine SMMU applies to
-  the PCIe topology only, while the polled block driver uses virtio-mmio.
+- SMMUv3 enforcement covers the QEMU DTB PCIe `edu` driver path
+  (`arm64-driver-test`): one SMMU, 16-bit SID, 39-bit IPA, 4 KiB granule,
+  <4 GiB identity window, up to four domains, polled queues, no wired/MSI
+  event interrupts and simple non-cacheable `CR1` attributes. Virtio-mmio
+  block devices on QEMU virt are not behind the PCIe-only machine SMMU and
+  still use pass-through DMA; ACPI MCFG/DSDT PCIe discovery is not wired yet.
+  Other kernel-resident devices and physical boards remain pass-through.
 - No physical-hardware validation yet (Raspberry Pi 5 plan is documented but
   not executed).
 - Static-heap fallback remains for direct `-kernel` boot.
@@ -271,6 +288,14 @@ Do not claim cross-architecture parity until the corresponding tests exist.
 - `make arm64-smmu-test`: QEMU `virt,gic-version=3,iommu=smmuv3`, DTB
   discovery `smmu=probed` (SMMUv3 IDR0/IDR1/IDR5 validated), full GICv3/SMP/
   ABI/disk suite, PASS.
+- `make arm64-driver-test`: QEMU
+  `virt,highmem=off,gic-version=3,iommu=smmuv3 -device edu,dma_mask=0xFFFFFFFF`
+  with the dedicated driver-policy arm64 initrd: SMMU active with two-level
+  stream table, ring-3 `drvhost.elf` completes mapped DMA through the SMMU,
+  unmapped DMA at `0x3f000000` raises `arm64 smmu: fault type=0x10 sid=0x10
+  addr=0x3f000000` and `driver edu0 iommu=OK`, kill/release revokes the
+  window (`resources released OK`), restart re-attaches a fresh window
+  (`restart #1 OK`), and the full self-check/init/procs/ABI suite passes.
 - `make arm64-uefi-test`: AAVMF ISO, boot protocol v1, PMM, MMU, ACPI
   discovery (`source=acpi gic=v2 smmu=absent`), GICv2 timer ticks, 4 CPUs,
   `init.elf`, `procs` and full ABI suite, PASS.
@@ -282,9 +307,10 @@ Do not claim cross-architecture parity until the corresponding tests exist.
   `disk-test.img` legacy+modern transports, mounts `hd0p1` lfc1, `hd0p2` ext4
   and `hd0p3` NTFS and reads their files, PASS.
 - Host `make test`: `platform discovery` test builds synthetic FDT (PL011,
-  GICv3, SMMUv3, memory, timer, PSCI SMC, virtio-mmio, 4 CPUs) and ACPI
-  (RSDP/XSDT/MADT/SPCR/IORT) tables, checks malformed/truncated rejection
-  without snapshot mutation, and verifies DTB > ACPI > defaults selection.
+  GICv3, SMMUv3, PCIe ECAM/ranges/iommu-map, memory, timer, PSCI SMC,
+  virtio-mmio, 4 CPUs) and ACPI (RSDP/XSDT/MADT/SPCR/IORT) tables, checks
+  malformed/truncated rejection without snapshot mutation, and verifies
+  DTB > ACPI > defaults selection.
 - `make images`: arm64 IMG and ISO built; both boot under AAVMF.
 
 Ring-3 Linux ELF, Linux 1.0 a.out and 32-bit compatibility are explicitly

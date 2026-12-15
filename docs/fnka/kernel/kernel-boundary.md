@@ -67,7 +67,7 @@ and receiving resources through capabilities.
 | Shell | Level 0 | In-kernel shell |
 | `init.elf` and `ipc.elf` | Level 2 | x86 ring-3 and arm64 EL0 demo processes |
 | Linux persona | Level 0 (compat runtime module) | Capability translator (`src/compat/linux_persona.c`, arch-neutral) and x86_64-only ring-3 runtime (`src/compat/linux_x86_64.c` with compile/persona/ENOSYS guards); arm64 ring-3 Linux unsupported by explicit policy/test |
-| arm64 drivers/services | Level 0 | EL0 user mode and init/services exist; platform discovery/GICv3 and SMMUv3 discovery/probe exist, but no SMMU-backed user-space device DMA path yet |
+| arm64 drivers/services | Level 0 | EL0 user mode and init/services exist; platform discovery/GICv3 and SMMUv3 discovery/probe exist, and the ring-3 edu driver host has an SMMUv3-backed DMA path on the QEMU DTB PCIe test (`make arm64-driver-test`); other devices remain pass-through |
 
 The current x86_64 and arm64 UEFI loaders call `ExitBootServices` and clear
 the firmware pointers. The kernel no longer relies on UEFI Block I/O or ConIn.
@@ -164,7 +164,9 @@ services, not the interrupt controller, timer or boot console.
 - x86 UEFI has no native USB-HID keyboard driver; USB-only systems need one
   for a non-serial console.
 - arm64 has EL0 user mode, init/services, shared device registry selftests and
-  SMMUv3 discovery/ID probe, but no SMMU-backed user-space driver DMA path yet.
+  an SMMUv3-backed user-space driver DMA path for the allowlisted QEMU PCIe
+  edu test device (bounded single-SMMU/<4 GiB/polled-queue scope; ACPI PCIe
+  discovery and physical hardware validation remain open).
 - The device manager is kernel-resident and delegates only via the init-held
   device-manager capability; there is no user-space device-manager service or
   driver matching/hotplug layer.

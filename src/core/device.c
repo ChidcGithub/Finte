@@ -398,7 +398,8 @@ int finte_device_mmio_map(struct fproc *p, uint16_t dev_cap, uint64_t *out_va)
         for (uint32_t i = 0; i < pages; i++) {
             if (finte_as_map(p->space, va + (uint64_t)i * 4096u,
                              page_base + (uint64_t)i * 4096u,
-                             FPROC_PROT_READ | FPROC_PROT_WRITE) != 0) {
+                             FPROC_PROT_READ | FPROC_PROT_WRITE |
+                                 FPROC_PROT_DEVICE) != 0) {
                 for (uint32_t j = 0; j < i; j++) {
                     uint64_t pa = 0;
                     (void)finte_as_unmap(p->space,

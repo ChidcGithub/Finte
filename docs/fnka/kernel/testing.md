@@ -1,9 +1,10 @@
 # Testing contract
 
 > **Status:** Partial — the core suite runs on both architectures and x86/arm64
-> QEMU boot, platform-discovery, interrupt, SMP, MMU, user-mode and disk paths
-> are covered. Physical arm64 qualification and arm64 SMMU DMA-enforcement
-> tests are still missing.
+> QEMU boot, platform-discovery, interrupt, SMP, MMU, user-mode, disk and
+> SMMUv3/PCIe DMA-enforcement paths are covered. Physical arm64 qualification
+> and wider arm64 SMMU coverage (ACPI PCIe discovery, multi-SMMU/>4 GiB) are
+> still missing.
 >
 > **Normative for:** what a support claim means, which tests define it, and
 > which architecture/feature combinations are currently covered.
@@ -65,6 +66,7 @@ make driver-test          # Q35+Intel VT-d+QEMU edu ring-3 driver host, grant de
 make arm64-test           # arm64 4 CPUs: DTB discovery + GICv2 timer/SMP + Serial/Parallel Flow + init supervisor + EL0 user/procs/ABI + core checks + disks
 make arm64-gicv3-test     # arm64 DTB discovery + GICv3 timer/SMP + full ABI/procs/init/disk suite
 make arm64-smmu-test      # arm64 virt,gic-version=3,iommu=smmuv3 DTB SMMUv3 discovery/probe + full suite
+make arm64-driver-test    # arm64 virt,highmem=off,iommu=smmuv3 + PCIe edu ring-3 driver: SMMU DMA/fault/restart
 make arm64-uefi-test      # arm64 ACPI discovery + GICv2 under AAVMF + PMM/MMU/ABI suite
 make arm64-uefi-smmu-test # arm64 ACPI MADT GICv3 + IORT SMMUv3 probe under AAVMF
 make arm64-disk-test      # arm64 virtio-mmio legacy + modern lfc1/ext4/NTFS
@@ -110,7 +112,7 @@ matrix.
 | Init/service supervisor | Passing (`make init-test`, shell-less) | Passing (init role in arm64 boot) | policy-driven start, paired endpoint request/reply channels with server-only caps, tagged RPC/data+cap replies, namespace-scoped fail-closed service discovery/audit, echo/fs capability narrowing, auth-probe/grant/write/console denial, SIGKILL reap/restart with fresh endpoints, stop cleanup |
 | Filesystem service/path policy | Passing | Passing (shared self-check + arm64 init selftest) | isolated `pathsvc.c` compat adapter, user-space fs service namespace normalization + escape/write denial, file-capability stat/read-only/recovery/restart, race-safe rename/replace/unlink capability transitions |
 | IPC endpoints/tags/service lifecycle | Passing (`make init-test`, host, kernel, arm64 init) | Passing (init selftest on arm64; shared kernel self-check) | paired endpoints, independent close/peer-death, blocked receiver wake, queued-cap release, request/reply tags (data+cap), namespace-scoped fail-closed service lookup, replacement rules and audit counters, supervisor endpoint pair bundles |
-| User-space driver framework | Passing (`make driver-test`, VT-d + edu) | Shared registry/device-grant self-check builds/passes; SMMUv3 discovery/probe only (`arm64-smmu-test`, `arm64-uefi-smmu-test`); no SMMU DMA enforcement test yet (documented) | device registry/rights, restricted MMIO-only child denial, MMIO/DMA/queue/IRQ binds, edu DMA window, unmapped DMA VT-d fault, kill/restart grant release/reclaim, no shell |
+| User-space driver framework | Passing (`make driver-test`, VT-d + edu) | Passing (`make arm64-driver-test`, SMMUv3 + PCIe edu; `arm64-smmu-test`/`arm64-uefi-smmu-test` discovery/probe) | device registry/rights, restricted MMIO-only child denial, MMIO/DMA/queue/IRQ binds, edu DMA window, unmapped DMA translation fault via VT-d or SMMUv3 event queue (`driver edu0 iommu=OK`), kill/restart stream/window revoke and re-attach, no shell; bounded arm64 scope documented |
 | Block storage | Passing | Passing | x86 ATA/AHCI + polled NVMe (UEFI) + USB BOT; arm64 virtio-mmio legacy + modern enumerated from platform discovery |
 | ISO/IMG boot | Passing | Passing | Local checks and CI arm64 targets |
 | Hardware validation | Passing (bare metal + VMware UEFI) | Pending (discovery/GICv3 prerequisites implemented) | x86_64 `hwtest`; arm64 physical checklist in `docs/hardware-validation.md` |
@@ -145,10 +147,11 @@ matrix.
   arm64 explicitly asserts ring-3 Linux ELF/a.out unsupported (no `svc`
   Linux persona or 32-bit entry); signed a.out signals, `readdir`, `select`
   and a.out `execve` remain limits.
-- arm64 SMMUv3 discovery/probe is tested, but there is no arm64 DMA
-  translation/confinement test yet (plan in `docs/fnka/drivers/arm64-smmu.md`);
-  x86 IOMMU coverage is partial (QEMU VT-d device windows and selected kernel
-  devices; no AMD-Vi).
+- arm64 SMMUv3 discovery/probe and DTB PCIe DMA confinement/fault/restart are
+  tested; ACPI MCFG/DSDT PCIe discovery, multi-SMMU/>4 GiB windows, wired/MSI
+  event delivery and physical hardware validation remain open
+  (`docs/fnka/drivers/arm64-smmu.md`); x86 IOMMU coverage is partial (QEMU
+  VT-d device windows and selected kernel devices; no AMD-Vi).
 - No unified boot-protocol conformance test.
 - x86_64 physical and VMware UEFI validation pass; arm64 physical
   qualification remains.

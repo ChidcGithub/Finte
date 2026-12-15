@@ -49,6 +49,7 @@
 #define FPROC_PROT_READ        0x1u
 #define FPROC_PROT_WRITE       0x2u
 #define FPROC_PROT_EXEC        0x4u
+#define FPROC_PROT_DEVICE      0x8u
 
 #define FPROC_OPEN_READ        0x1u
 #define FPROC_OPEN_WRITE       0x2u
