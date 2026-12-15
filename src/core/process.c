@@ -1080,11 +1080,17 @@ static int proc_read_elf_image_for_flow(fflow_t *flow, const char *name,
                                         uint32_t *size, void **owned,
                                         size_t *owned_bytes)
 {
-    if (flow && finte_path_fs_bound(flow)) {
-        return finte_path_fs_read_image(flow, name, image, size, owned,
-                                        owned_bytes);
+    if (!flow) {
+        /* Kernel launch bootstrap only (initial process image and the
+         * kernel-managed FS service itself). Runtime exec/dynsvc must be
+         * bound to an explicit FS-service endpoint pair. */
+        return proc_read_elf_image(name, image, size, owned, owned_bytes);
     }
-    return proc_read_elf_image(name, image, size, owned, owned_bytes);
+    if (!finte_path_fs_bound(flow)) {
+        return FINTE_ERR_PERM;
+    }
+    return finte_path_fs_read_image(flow, name, image, size, owned,
+                                    owned_bytes);
 }
 
 static int proc_copy_out(fproc_t *p, uint64_t uva, const void *src,
@@ -1266,13 +1272,8 @@ int finte_proc_linux32_uselib(fproc_t *p, const char *path)
         !p->space->allow_rwx) {
         return FINTE_ERR_INVAL;
     }
-    char full[FDISK_PATH_MAX];
     if (!finte_path_fs_bound(p->flow)) {
-        if (finte_path_resolve_flow(p->flow, FINTE_R_READ, path, full,
-                                    sizeof(full)) != 0) {
-            return FINTE_ERR_PERM;
-        }
-        path = full;
+        return FINTE_ERR_PERM;
     }
     const uint8_t *image = NULL;
     uint32_t size = 0;
@@ -2176,128 +2177,46 @@ static int fd_open(fproc_t *p, const char *path, uint32_t flags)
     if (!p || !p->flow || !path || !*path) {
         return -1;
     }
-    if (finte_path_fs_bound(p->flow)) {
-        int slot = -1;
-        if (finte_path_fs_open(p->flow, path, flags, p->euid, p->egid,
-                               &slot) != 0) {
-            return -1;
-        }
-        fcap_t c;
-        if (finte_cap_check(p->flow, (uint16_t)slot, 0, &c) < 0) {
-            (void)finte_cap_drop_index(p->flow, (uint16_t)slot);
-            return -1;
-        }
-        fnode_t *n = finte_node_get(c.handle);
-        if (!n || n->type != FINTE_NODE_FILE) {
-            (void)finte_cap_drop_index(p->flow, (uint16_t)slot);
-            return -1;
-        }
-        int fd = fd_alloc(p, 0);
-        if (fd < 0) {
-            (void)finte_cap_drop_index(p->flow, (uint16_t)slot);
-            return -1;
-        }
-        ffile_desc_t *o = ofd_alloc(FPROC_FD_FILE);
-        if (!o) {
-            (void)finte_cap_drop_index(p->flow, (uint16_t)slot);
-            return -1;
-        }
-        o->flags = flags;
-        o->rights = c.rights & (FINTE_R_READ | FINTE_R_WRITE);
-        o->handle = c.handle;
-        finte_node_ref(c.handle);
-        int64_t sz = finte_file_handle_size(c.handle);
-        o->size = sz > 0 ? (uint64_t)sz : 0;
-        o->path[0] = 0;
+    if (!finte_path_fs_bound(p->flow)) {
+        return -1;
+    }
+    uint32_t svc_flags = flags;
+    if ((svc_flags & (FPROC_OPEN_READ | FPROC_OPEN_WRITE)) == 0) {
+        svc_flags |= FPROC_OPEN_READ;
+    }
+    int slot = -1;
+    if (finte_path_fs_open(p->flow, path, svc_flags, p->euid, p->egid,
+                           &slot) != 0) {
+        return -1;
+    }
+    fcap_t c;
+    if (finte_cap_check(p->flow, (uint16_t)slot, 0, &c) < 0) {
         (void)finte_cap_drop_index(p->flow, (uint16_t)slot);
-        if (fd_bind(p, fd, o, 0) != 0) {
-            ofd_unref(o);
-            return -1;
-        }
-        return fd;
+        return -1;
     }
-    uint32_t ns_need = FINTE_R_READ;
-    if (flags & (FPROC_OPEN_WRITE | FPROC_OPEN_CREATE | FPROC_OPEN_TRUNC)) {
-        ns_need |= FINTE_R_WRITE;
-    }
-    char full[FDISK_PATH_MAX];
-    if (finte_path_resolve_flow(p->flow, ns_need, path, full, sizeof(full)) !=
-        0) {
+    fnode_t *n = finte_node_get(c.handle);
+    if (!n || n->type != FINTE_NODE_FILE) {
+        (void)finte_cap_drop_index(p->flow, (uint16_t)slot);
         return -1;
     }
     int fd = fd_alloc(p, 0);
     if (fd < 0) {
+        (void)finte_cap_drop_index(p->flow, (uint16_t)slot);
         return -1;
-    }
-
-    const char *name = full;
-    while (*name == '/') {
-        name++;
-    }
-    int idx = finte_initrd_find(name);
-    if (idx >= 0 && !(flags & FPROC_OPEN_WRITE)) {
-        ffile_desc_t *o = ofd_alloc(FPROC_FD_INITRD);
-        if (!o) {
-            return -1;
-        }
-        o->flags = flags;
-        o->data = (const uint8_t *)finte_initrd_data((uint32_t)idx);
-        o->size = finte_initrd_size((uint32_t)idx);
-        finte_strlcpy(o->path, full, sizeof(o->path));
-        if (fd_bind(p, fd, o, 0) != 0) {
-            ofd_unref(o);
-            return -1;
-        }
-        return fd;
-    }
-
-    uint32_t oflags = FINTE_OPEN_READ;
-    if (flags & FPROC_OPEN_WRITE) {
-        oflags = FINTE_OPEN_WRITE;
-    }
-    if (flags & FPROC_OPEN_CREATE) {
-        oflags |= FINTE_OPEN_CREATE;
-    }
-    if (flags & FPROC_OPEN_TRUNC) {
-        oflags |= FINTE_OPEN_TRUNC;
-    }
-    fdfs_stat_t before;
-    int existed = finte_disk_stat(full, &before) == 0;
-    uint32_t access = (flags & FPROC_OPEN_WRITE) ? 2u : 4u;
-    int prc = existed
-                  ? finte_account_check_path_as(p->euid, p->egid, full,
-                                                access)
-                  : ((flags & FPROC_OPEN_CREATE)
-                         ? finte_account_check_create_as(p->euid, p->egid,
-                                                         full, 0)
-                         : FINTE_ERR_NOENT);
-    if (prc != 0) {
-        return -1;
-    }
-    fhandle_t h = FINTE_HANDLE_NONE;
-    int rc = finte_disk_file_open(full, oflags, &h);
-    if (rc != 0) {
-        return -1;
-    }
-    if ((flags & FPROC_OPEN_CREATE) && !existed) {
-        (void)finte_disk_chown(full, p->euid, p->egid);
-        (void)finte_disk_chmod(full, 0644);
-    }
-    uint32_t rights = (flags & FPROC_OPEN_WRITE) ? FINTE_R_WRITE : FINTE_R_READ;
-    if (flags & FPROC_OPEN_WRITE) {
-        rights |= FINTE_R_READ;
     }
     ffile_desc_t *o = ofd_alloc(FPROC_FD_FILE);
     if (!o) {
-        (void)finte_file_handle_close(h);
+        (void)finte_cap_drop_index(p->flow, (uint16_t)slot);
         return -1;
     }
     o->flags = flags;
-    o->rights = rights;
-    o->handle = h;
-    int64_t sz = finte_file_handle_size(h);
+    o->rights = c.rights & (FINTE_R_READ | FINTE_R_WRITE);
+    o->handle = c.handle;
+    finte_node_ref(c.handle);
+    int64_t sz = finte_file_handle_size(c.handle);
     o->size = sz > 0 ? (uint64_t)sz : 0;
-    finte_strlcpy(o->path, full, sizeof(o->path));
+    o->path[0] = 0;
+    (void)finte_cap_drop_index(p->flow, (uint16_t)slot);
     if (fd_bind(p, fd, o, 0) != 0) {
         ofd_unref(o);
         return -1;
@@ -2531,15 +2450,17 @@ int finte_proc_fd_stat(fproc_t *p, int fd, fdfs_stat_t *out)
         out->perm = 0600;
         return 0;
     }
-    if (e->ofd->kind == FPROC_FD_FILE && e->ofd->path[0] == 0) {
-        int64_t size = finte_file_handle_size(e->ofd->handle);
-        if (size < 0) {
-            return -1;
-        }
-        out->size = (uint64_t)size;
+    if (e->ofd->kind == FPROC_FD_INITRD) {
+        finte_memset(out, 0, sizeof(*out));
+        out->size = e->ofd->size;
+        out->mode = FDISK_MODE_FILE;
+        out->perm = 0644;
         return 0;
     }
-    return finte_path_stat_resolved(e->ofd->path, out);
+    if (e->ofd->kind == FPROC_FD_FILE) {
+        return finte_file_handle_stat(e->ofd->handle, out) == 0 ? 0 : -1;
+    }
+    return -1;
 }
 
 static int fd_read_at(fproc_t *p, ffd_t *e, uint64_t offset, void *dst,
@@ -5590,13 +5511,8 @@ uint64_t finte_proc_syscall(fproc_t *p, uint64_t nr, uint64_t a0,
             return (uint64_t)-1;
         }
         name[a1] = 0;
-        char full[FDISK_PATH_MAX];
         if (!finte_path_fs_bound(p->flow)) {
-            if (finte_path_resolve_flow(p->flow, FINTE_R_READ, name, full,
-                                        sizeof(full)) != 0) {
-                return (uint64_t)-1;
-            }
-            finte_strlcpy(name, full, sizeof(name));
+            return (uint64_t)-1;
         }
         uint64_t entry = 0;
         if (proc_load_shared(p->space, p->flow, name, &entry) != 0) {
@@ -5905,14 +5821,57 @@ uint64_t finte_proc_syscall(fproc_t *p, uint64_t nr, uint64_t a0,
         }
         fmsg_t msg;
         fret_t r = finte_chan_recv(f, (uint16_t)a0, &msg, 0);
-        if (finte_failed(r) || msg.cap_count == 0) {
+        if (finte_failed(r)) {
             return (uint64_t)-1;
         }
-        if (a1 && proc_copy_out(p, a1, &msg.tag, sizeof(msg.tag)) != 0) {
-            (void)finte_cap_drop_index(f, msg.caps[0]);
+        if (a2 == 0) {
+            /* Legacy form: cap-only receive contract. */
+            if (msg.cap_count == 0) {
+                return (uint64_t)-1;
+            }
+            if (a1 && proc_copy_out(p, a1, &msg.tag, sizeof(msg.tag)) != 0) {
+                for (uint8_t i = 0; i < msg.cap_count; i++) {
+                    (void)finte_cap_drop_index(f, msg.caps[i]);
+                }
+                return (uint64_t)-1;
+            }
+            int first = msg.caps[0];
+            for (uint8_t i = 1; i < msg.cap_count; i++) {
+                (void)finte_cap_drop_index(f, msg.caps[i]);
+            }
+            return (uint64_t)first;
+        }
+        /* Extended form (a2 != 0): copy bounded message data to a2, optional
+         * tag to a1, and write the first attached cap (or -1) to a4. */
+        uint64_t n = msg.len;
+        if (n > a3) {
+            n = a3;
+        }
+        if ((n && proc_copy_out(p, a2, msg.data, (size_t)n) != 0) ||
+            (a1 && proc_copy_out(p, a1, &msg.tag, sizeof(msg.tag)) != 0)) {
+            for (uint8_t i = 0; i < msg.cap_count; i++) {
+                (void)finte_cap_drop_index(f, msg.caps[i]);
+            }
             return (uint64_t)-1;
         }
-        return msg.caps[0];
+        int cap = -1;
+        if (msg.cap_count > 0) {
+            cap = msg.caps[0];
+            for (uint8_t i = 1; i < msg.cap_count; i++) {
+                (void)finte_cap_drop_index(f, msg.caps[i]);
+            }
+        }
+        if (a4) {
+            if (proc_copy_out(p, a4, &cap, sizeof(cap)) != 0) {
+                if (cap >= 0) {
+                    (void)finte_cap_drop_index(f, (uint16_t)cap);
+                }
+                return (uint64_t)-1;
+            }
+        } else if (cap >= 0) {
+            (void)finte_cap_drop_index(f, (uint16_t)cap);
+        }
+        return n;
     }
     if (nr == FPROC_SYS_CHAN_CREATE) {
         if (!p || !f || !proc_has_readable_namespace(f)) {
@@ -7021,13 +6980,8 @@ uint64_t finte_proc_linux_exec(fproc_t *p, uint64_t path_uva,
         path[0] == 0) {
         return (uint64_t)-(int64_t)FINTE_ENOENT;
     }
-    char full[FDISK_PATH_MAX];
     if (!finte_path_fs_bound(p->flow)) {
-        if (finte_path_resolve_flow(p->flow, FINTE_R_READ, path, full,
-                                    sizeof(full)) != 0) {
-            return (uint64_t)-(int64_t)FINTE_EACCES;
-        }
-        finte_strlcpy(path, full, sizeof(path));
+        return (uint64_t)-(int64_t)FINTE_EACCES;
     }
 
     char argbuf[16][128];
@@ -7138,9 +7092,7 @@ uint64_t finte_proc_linux_exec(fproc_t *p, uint64_t path_uva,
     hal_user_set_fs(0);
 
     fdfs_stat_t st;
-    int have_st = finte_path_fs_bound(p->flow)
-                      ? (finte_proc_path_stat(p, path, &st) == 0)
-                      : (path[0] == '/' && finte_disk_stat(path, &st) == 0);
+    int have_st = finte_proc_path_stat(p, path, &st) == 0;
     if (have_st && st.mode == FDISK_MODE_FILE) {
         if (st.perm & 04000u) {
             p->euid = st.uid;
@@ -7191,13 +7143,8 @@ uint64_t finte_proc_exec(fproc_t *p, uint64_t path_uva, uint64_t path_len,
         return (uint64_t)-1;
     }
     path[path_len] = 0;
-    char full[FDISK_PATH_MAX];
     if (!finte_path_fs_bound(p->flow)) {
-        if (finte_path_resolve_flow(p->flow, FINTE_R_READ, path, full,
-                                    sizeof(full)) != 0) {
-            return (uint64_t)-1;
-        }
-        finte_strlcpy(path, full, sizeof(path));
+        return (uint64_t)-1;
     }
     faddr_space_t *new = finte_as_create();
     if (!new) {
@@ -7255,13 +7202,8 @@ static uint64_t sys_exec_args(fproc_t *p, uint64_t path_uva,
         return (uint64_t)-1;
     }
     path[path_len] = 0;
-    char full[FDISK_PATH_MAX];
     if (!finte_path_fs_bound(p->flow)) {
-        if (finte_path_resolve_flow(p->flow, FINTE_R_READ, path, full,
-                                    sizeof(full)) != 0) {
-            return (uint64_t)-1;
-        }
-        finte_strlcpy(path, full, sizeof(path));
+        return (uint64_t)-1;
     }
     char argbuf[16][128];
     char *argv[16];
@@ -7480,6 +7422,173 @@ static uint32_t proc_role_console_rights(int role)
     return FINTE_R_READ | FINTE_R_WRITE;
 }
 
+typedef struct proc_fs_service {
+    fproc_t *proc;
+} proc_fs_service_t;
+
+static int proc_fs_cap_at(fflow_t *f, uint16_t slot, fhandle_t h,
+                          uint32_t rights)
+{
+    fcap_t cap;
+    finte_memset(&cap, 0, sizeof(cap));
+    cap.handle = h;
+    cap.rights = rights;
+    return finte_cap_install_cap_at(f, slot, &cap);
+}
+
+static int proc_fs_make_view(const char *root, uint32_t rights,
+                             int split_tmp, fhandle_t *out)
+{
+    if (!root || !out) {
+        return -1;
+    }
+    if (!split_tmp) {
+        *out = finte_namespace_create_at("fs-boot-view", root);
+        return finte_handle_valid(*out) ? 0 : -1;
+    }
+    fnamespace_mount_t mounts[2];
+    finte_memset(mounts, 0, sizeof(mounts));
+    finte_strlcpy(mounts[0].vpath, "/", sizeof(mounts[0].vpath));
+    finte_strlcpy(mounts[0].root, root, sizeof(mounts[0].root));
+    mounts[0].rights = FINTE_R_READ;
+    finte_strlcpy(mounts[1].vpath, "/tmp", sizeof(mounts[1].vpath));
+    finte_strlcpy(mounts[1].root, "/tmp", sizeof(mounts[1].root));
+    mounts[1].rights = FINTE_R_READ | FINTE_R_WRITE;
+    (void)rights;
+    *out = finte_namespace_compose("fs-boot-view", mounts, 2);
+    return finte_handle_valid(*out) ? 0 : -1;
+}
+
+/* Spawn an ordinary ring-3 filesystem service for one launcher-owned Flow
+ * view and bind the client endpoints at the reserved bridge slots. The
+ * service image itself is loaded from the kernel bootstrap initrd; every
+ * subsequent path/exec operation uses these explicit endpoint caps. */
+static int proc_fs_service_start(proc_fs_service_t *out, fproc_t *client,
+                                 const char *root, uint32_t rights,
+                                 int split_tmp)
+{
+    if (!out || !client || !client->flow || !root) {
+        return -1;
+    }
+    finte_memset(out, 0, sizeof(*out));
+    fhandle_t creq = FINTE_HANDLE_NONE;
+    fhandle_t sreq = FINTE_HANDLE_NONE;
+    fhandle_t crep = FINTE_HANDLE_NONE;
+    fhandle_t srep = FINTE_HANDLE_NONE;
+    fhandle_t view = FINTE_HANDLE_NONE;
+    if (finte_endpoint_create_pair("fs-boot-req", 4, &creq, &sreq) != 0) {
+        return -1;
+    }
+    if (finte_endpoint_create_pair("fs-boot-rep", 4, &crep, &srep) != 0) {
+        finte_node_unref(creq);
+        finte_node_unref(sreq);
+        return -1;
+    }
+    if (proc_fs_make_view(root, rights, split_tmp, &view) != 0) {
+        finte_node_unref(creq);
+        finte_node_unref(sreq);
+        finte_node_unref(crep);
+        finte_node_unref(srep);
+        return -1;
+    }
+    fproc_t *svc = finte_proc_create("fs-boot", "fs_svc.elf", 0, 0, 0, 0, 0,
+                                     0, 0);
+    if (!svc) {
+        finte_node_unref(creq);
+        finte_node_unref(sreq);
+        finte_node_unref(crep);
+        finte_node_unref(srep);
+        finte_node_unref(view);
+        return -1;
+    }
+    int sreq_slot = finte_cap_install(svc->flow, sreq, FINTE_R_RECV);
+    int srep_slot = sreq_slot >= 0
+                        ? finte_cap_install(svc->flow, srep, FINTE_R_SEND)
+                        : -1;
+    uint32_t view_rights =
+        split_tmp ? (FINTE_R_READ | FINTE_R_WRITE) : rights;
+    int view_slot = srep_slot >= 0
+                        ? finte_cap_install(svc->flow, view, view_rights)
+                        : -1;
+    int creq_slot =
+        view_slot >= 0
+            ? proc_fs_cap_at(client->flow, FINTE_ABI_FS_BRIDGE_REQ_CAP,
+                             creq, FINTE_R_SEND)
+            : -1;
+    int crep_slot =
+        creq_slot >= 0
+            ? proc_fs_cap_at(client->flow, FINTE_ABI_FS_BRIDGE_REP_CAP,
+                             crep, FINTE_R_RECV)
+            : -1;
+    int ok = sreq_slot >= 0 && srep_slot >= 0 && view_slot >= 0 &&
+             creq_slot >= 0 && crep_slot >= 0;
+    char reqbuf[8];
+    char repbuf[8];
+    char viewbuf[8];
+    char *argv[5] = { (char *)"fs_svc.elf", reqbuf, repbuf, viewbuf, NULL };
+    if (ok) {
+        finte_format(reqbuf, sizeof(reqbuf), "%d", sreq_slot);
+        finte_format(repbuf, sizeof(repbuf), "%d", srep_slot);
+        finte_format(viewbuf, sizeof(viewbuf), "%d", view_slot);
+        if (proc_setup_native_args(svc, 4, argv) != 0) {
+            ok = 0;
+        }
+    }
+    if (ok && svc->flow && svc->flow->thread) {
+        svc->flow->thread->cpu = 0;
+        svc->cpu = 0;
+    }
+    if (ok && finte_proc_start(svc) != 0) {
+        ok = 0;
+    }
+    if (!ok) {
+        if (crep_slot >= 0) {
+            (void)finte_cap_drop_index(client->flow, (uint16_t)crep_slot);
+        } else {
+            finte_node_unref(crep);
+        }
+        if (creq_slot >= 0) {
+            (void)finte_cap_drop_index(client->flow, (uint16_t)creq_slot);
+        } else {
+            finte_node_unref(creq);
+        }
+        finte_proc_destroy(svc);
+        if (srep_slot < 0) {
+            finte_node_unref(srep);
+        }
+        if (sreq_slot < 0) {
+            finte_node_unref(sreq);
+        }
+        if (view_slot < 0) {
+            finte_node_unref(view);
+        }
+        return -1;
+    }
+    client->flow->fs_req_cap = (int16_t)creq_slot;
+    client->flow->fs_rep_cap = (int16_t)crep_slot;
+    client->flow->fs_bound = 1;
+    out->proc = svc;
+    return 0;
+}
+
+static void proc_fs_service_stop(proc_fs_service_t *svc)
+{
+    if (!svc || !svc->proc) {
+        return;
+    }
+    fproc_t *p = svc->proc;
+    for (int i = 0; i < 4; i++) {
+        if (!p->flow || !proc_flow_live(p->flow)) {
+            break;
+        }
+        finte_proc_abort(p);
+        finte_run();
+        finte_as_switch_kernel();
+    }
+    finte_proc_destroy(p);
+    svc->proc = NULL;
+}
+
 static int usermode_run_common(const char *name, int linux, uint32_t uid,
                                uint32_t gid, int role, int argc,
                                char *const argv[])
@@ -7532,9 +7641,24 @@ static int usermode_run_common(const char *name, int linux, uint32_t uid,
         finte_proc_destroy(p);
         return FINTE_ERR_STATE;
     }
+    uint32_t fs_rights =
+        proc_role_ns_rights(role) & (FINTE_R_READ | FINTE_R_WRITE);
+    if ((fs_rights & FINTE_R_READ) == 0) {
+        fs_rights = FINTE_R_READ;
+    }
+    int split_tmp = role == FPROC_ROLE_INIT;
+    if (split_tmp) {
+        fs_rights = FINTE_R_READ;
+    }
+    proc_fs_service_t fsvc;
+    if (proc_fs_service_start(&fsvc, p, "/", fs_rights, split_tmp) != 0) {
+        finte_proc_destroy(p);
+        return FINTE_ERR_NOMEM;
+    }
     int rc = finte_proc_start(p);
     if (rc != 0) {
         finte_proc_destroy(p);
+        proc_fs_service_stop(&fsvc);
         return rc;
     }
     finte_run();
@@ -7554,6 +7678,7 @@ static int usermode_run_common(const char *name, int linux, uint32_t uid,
         }
     }
     finte_proc_destroy(p);
+    proc_fs_service_stop(&fsvc);
     /* A process may legitimately grow a mounted filesystem (for example a
      * shell redirecting output to a new lfc1 file), so PMM free-page deltas
      * here are not a leak signal. Explicit churn checks cover process pages. */
@@ -7746,16 +7871,34 @@ static int proc_cap_test(void)
             caps_ready = 0;
         }
     }
-    if (p3 && p3->flow) {
+    const char *view_root;
 #if defined(__aarch64__)
-        const char *view_root = "/mnt1";
+    view_root = "/mnt1";
 #else
-        const char *view_root = "/mnt";
+    view_root = "/mnt";
 #endif
+    if (p3 && p3->flow) {
         if (proc_grant_namespace_view(p3, "mnt-view", view_root,
                                       FINTE_R_READ) != 0) {
             caps_ready = 0;
         }
+    }
+    int services_ok = caps_ready;
+    proc_fs_service_t svc1;
+    proc_fs_service_t svc3;
+    finte_memset(&svc1, 0, sizeof(svc1));
+    finte_memset(&svc3, 0, sizeof(svc3));
+    if (services_ok &&
+        (!p1 || !p1->flow ||
+         proc_fs_service_start(&svc1, p1, "/",
+                               FINTE_R_READ | FINTE_R_WRITE, 0) != 0)) {
+        services_ok = 0;
+    }
+    if (services_ok &&
+        (!p3 || !p3->flow ||
+         proc_fs_service_start(&svc3, p3, view_root, FINTE_R_READ, 0) !=
+             0)) {
+        services_ok = 0;
     }
     if (p1 && p1->flow && p1->flow->thread) {
         p1->flow->thread->cpu = 0;
@@ -7770,7 +7913,7 @@ static int proc_cap_test(void)
         p3->cpu = 0;
     }
     int ok = 0;
-    if (caps_ready && p1 && p2 && p3 &&
+    if (services_ok && p1 && p2 && p3 &&
         finte_proc_start(p1) == 0 && finte_proc_start(p2) == 0 &&
         finte_proc_start(p3) == 0) {
         finte_run();
@@ -7782,6 +7925,8 @@ static int proc_cap_test(void)
     finte_proc_destroy(p1);
     finte_proc_destroy(p2);
     finte_proc_destroy(p3);
+    proc_fs_service_stop(&svc1);
+    proc_fs_service_stop(&svc3);
     finte_node_unref(chan);
     finte_node_unref(reply);
     return ok ? 0 : FINTE_ERR_STATE;

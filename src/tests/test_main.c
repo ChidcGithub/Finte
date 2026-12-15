@@ -127,12 +127,12 @@ static void test_handles(void)
         fhandle_t ns1 = finte_namespace_create_at("alias-a", "/alpha");
         int c1 = finte_cap_install(vf, ns1, FINTE_R_READ);
         CHECK(c1 == 0);
-        CHECK(finte_path_resolve_flow(vf, FINTE_R_READ, "item", norm,
-                                      sizeof(norm)) == 0);
+        CHECK(finte_path_resolve_cap(vf, (uint16_t)c1, FINTE_R_READ,
+                                     "item", norm, sizeof(norm)) == 0);
         CHECK(finte_strcmp(norm, "/alpha/item") == 0);
         CHECK(finte_cap_drop_index(vf, (uint16_t)c1) == 0);
-        CHECK(finte_path_resolve_flow(vf, FINTE_R_READ, "item", norm,
-                                      sizeof(norm)) != 0);
+        CHECK(finte_path_resolve_cap(vf, (uint16_t)c1, FINTE_R_READ,
+                                     "item", norm, sizeof(norm)) != 0);
     }
 
     /* Composite mount namespace views: longest virtual prefix wins, mount
@@ -175,11 +175,12 @@ static void test_handles(void)
         if (vf) {
             int cc = finte_cap_install(vf, comp, FINTE_R_READ | FINTE_R_WRITE);
             CHECK(cc >= 0);
-            CHECK(finte_path_resolve_flow(vf, FINTE_R_READ | FINTE_R_WRITE,
-                                          "/data/x", out, sizeof(out)) == 0 &&
+            CHECK(finte_path_resolve_cap(vf, (uint16_t)cc,
+                                         FINTE_R_READ | FINTE_R_WRITE,
+                                         "/data/x", out, sizeof(out)) == 0 &&
                   finte_strcmp(out, "/beta/x") == 0);
-            CHECK(finte_path_resolve_flow(vf, FINTE_R_READ, "/item", out,
-                                          sizeof(out)) == 0 &&
+            CHECK(finte_path_resolve_cap(vf, (uint16_t)cc, FINTE_R_READ,
+                                         "/item", out, sizeof(out)) == 0 &&
                   finte_strcmp(out, "/alpha/item") == 0);
             if (cc >= 0) {
                 CHECK(finte_cap_drop_index(vf, (uint16_t)cc) == 0);
@@ -3094,7 +3095,7 @@ static void test_abi_contract(void)
     CHECK(FINTE_ABI_POINTER_BITS == 64u);
     CHECK(FINTE_ABI_PAGE_SIZE == 4096u);
     CHECK(FINTE_ABI_MAX_SYSCALL == 270u);
-    CHECK(FINTE_ABI_SUPPORTED_FEATURES == 0x3FFFFu);
+    CHECK(FINTE_ABI_SUPPORTED_FEATURES == 0x7FFFFu);
     CHECK((FINTE_ABI_SUPPORTED_FEATURES & FINTE_ABI_FEATURE_THREADS) != 0);
     CHECK((FINTE_ABI_SUPPORTED_FEATURES &
            FINTE_ABI_FEATURE_FLOW_GROUPS) != 0);
@@ -3104,6 +3105,10 @@ static void test_abi_contract(void)
            FINTE_ABI_FEATURE_NS_MOUNTS) != 0);
     CHECK((FINTE_ABI_SUPPORTED_FEATURES &
            FINTE_ABI_FEATURE_FS_BRIDGE) != 0);
+    CHECK((FINTE_ABI_SUPPORTED_FEATURES &
+           FINTE_ABI_FEATURE_IPC_CAP_MSG) != 0);
+    CHECK(FINTE_ABI_FS_BRIDGE_REQ_CAP == 30u);
+    CHECK(FINTE_ABI_FS_BRIDGE_REP_CAP == 31u);
     CHECK(FINTE_ABI_NS_MAX_MOUNTS == FINTE_NS_MAX_MOUNTS);
     CHECK(sizeof(finte_ns_mount_spec_t) == 104u);
     CHECK(FINTE_THREAD_CREATE_RESTRICT == 1u);

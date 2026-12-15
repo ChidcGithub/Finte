@@ -23,7 +23,7 @@ The public headers live in `src/user/lib/include/`:
 | `stdlib.h` | `malloc`, `calloc`, `realloc`, `free`, `atoi`, `strtoul` |
 | `unistd.h` | `open`, `read`, `write`, `close`, `lseek`, `mmap`, `munmap`, `getpid`, `fork`, `exec_args`, `waitpid`, `pipe`, `dup`, `dup2`, `sync`, `kill`, `_exit`, `O_*` flags, `SIG*` constants |
 | `finte_abi.h` | Native ABI v1.0 constants, frozen `FINTE_SYS_*` numbers, `FINTE_ABI_FEATURE_*`, `finte_abi_info_t`, `finte_abi_query`, `finte_abi_query_ex`, `finte_abi_require` |
-| `service.h` | `service_register`, `service_register_rights`, `service_lookup`, `service_unregister`, `service_audit`, `channel_create`, `channel_create_pair`, `channel_close`, `chan_info`, tagged/untagged `ipc_*`/`cap_*`, `cap_drop`, `cap_mask_type`, FS helpers (`fs_ns_root`, `fs_open_cap`, `fs_open_cap_as`, `fs_stat_cap`, `fs_rename_cap`, `fs_unlink_cap`, `fs_resolve_cap`, `fd_from_cap`), namespace composition (`ns_compose`), FS-service bind (`fs_bind`), FS/device/Flow/Flow-group cap types and rights constants |
+| `service.h` | `service_register`, `service_register_rights`, `service_lookup`, `service_unregister`, `service_audit`, `channel_create`, `channel_create_pair`, `channel_close`, `chan_info`, tagged/untagged `ipc_*`/`cap_*`, combined message+cap receive (`ipc_recv_tag_cap`), `cap_drop`, `cap_mask_type`, FS helpers (`fs_ns_root`, `fs_open_cap`, `fs_open_cap_as`, `fs_stat_cap`, `fs_rename_cap`, `fs_unlink_cap`, `fs_resolve_cap`, `fd_from_cap`), namespace composition (`ns_compose`), FS-service bind (`fs_bind`), FS/device/Flow/Flow-group cap types and rights constants |
 | `device.h` | device manager/resource wrappers (`device_count`, `device_info`, `device_claim`, `device_mmio_map`, `device_dma_alloc`, `device_queue_alloc`, `device_irq_bind`, `device_irq_ack`, `device_fault_info`, `device_release`, `device_reset`) |
 | `thread.h` | native Thread/Flow/Flow-group wrappers (`thread_create`, `thread_join`, `thread_exit`, `thread_set_tls`, `thread_get_tls`, `flow_self_cap`, `flow_info_cap`, `flow_suspend_cap`, `flow_resume_cap`, `flow_terminate_cap`, `flow_group_create/add/remove/count/suspend/resume/terminate`) |
 
@@ -135,10 +135,12 @@ without pulling any library members.
   `O_RDWR=3`, `O_CREAT=4`, `O_TRUNC=8`.
 - `service.h` wraps the T4.4 endpoint/tag surface: `channel_create_pair`
   (218), `channel_close` (219), `chan_info` (217) with endpoint/peer-close/
-  peer-death flags, `ipc_send_tag`/`ipc_recv_tag` (215/216), tagged cap
-  send/recv (`212/213` tag fields), and `service_audit` (221); it also exposes
-  FS-service client helpers `fs_resolve_cap` (257), `ns_compose` (258),
-  `fs_bind` (259) and credential-aware `fs_open_cap_as` (247); `service.h`
+  peer-death flags, `ipc_send_tag`/`ipc_recv_tag` (215/216),
+  `ipc_recv_tag_cap` (extended `IPC_RECV_CAP` 213 carrying both message data
+  and an optional attached cap), tagged cap send/recv (`212/213` tag fields),
+  and `service_audit` (221); it also exposes FS-service client helpers
+  `fs_resolve_cap` (257), `ns_compose` (258), `fs_bind` (259) and
+  credential-aware `fs_open_cap_as` (247); `service.h`
   rights constants (`CAP_RIGHT_READ/WRITE/SEND/RECV/EXEC/GRANT/CONTROL/SIGNAL`,
   `CAP_TYPE_FLOW`/`FLOW_GROUP`) and `device.h` device rights mirror the frozen
   capability ABI.

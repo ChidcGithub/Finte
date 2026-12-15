@@ -93,6 +93,11 @@ long ipc_send(int cap, const void *buf, size_t len);
 long ipc_send_tag(int cap, const void *buf, size_t len, unsigned tag);
 long ipc_recv(int cap, void *buf, size_t len);
 long ipc_recv_tag(int cap, void *buf, size_t len, unsigned *tag);
+/* Extended receive: copies message data, writes the correlation tag if
+ * non-NULL, and installs an attached capability into *cap_out (or -1 when
+ * the message carried none). Returns the copied data length or -1. */
+long ipc_recv_tag_cap(int cap, void *buf, size_t len, unsigned *tag,
+                      int *cap_out);
 int cap_send(int channel_cap, int cap);
 int cap_send_tag(int channel_cap, int cap, unsigned tag);
 int cap_recv(int channel_cap);

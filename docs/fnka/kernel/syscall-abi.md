@@ -133,9 +133,9 @@ compatibility Thread. `THREAD_CREATE` with `FINTE_THREAD_CREATE_RESTRICT`
 and rights ceiling in a5; both are intersected with the creator's restrictions
 and inherited by child Threads. `finte_cap_check` returns effective narrowed
 rights, installs narrow to the ceiling in visible slots, and hidden slots
-cannot be dropped/masked/revoked. Supported feature mask is `0x3ffff`
-including `THREAD_CAPS` (bit 15), `NS_MOUNTS` (bit 16) and `FS_BRIDGE`
-(bit 17).
+cannot be dropped/masked/revoked. Supported feature mask is `0x7ffff`
+including `THREAD_CAPS` (bit 15), `NS_MOUNTS` (bit 16), `FS_BRIDGE`
+(bit 17) and `IPC_CAP_MSG` (bit 18, extended `IPC_RECV_CAP` data+cap form).
 
 The v1.0 convention returns a single result register: non-negative success
 values, negative failures (`-1` commonly; capability/service calls may return
@@ -145,14 +145,16 @@ into `errno`-style behavior. The native user library wraps the common calls;
 in `docs/sdk.md`.
 
 Native startup roles (`fproc_role_t`) grant explicit namespace/console
-capabilities: apps get read-only root namespace + read/write console, shell
-gets writable root + console, admin adds namespace control, Linux uses its
-explicit policy, and `init` gets read-only root namespace + write-only console
-plus cap 2 device-manager capability (CONTROL|GRANT) for delegating device
-resource grants to a user-space driver host and cap 3 scoped writable
-namespace rooted at `/tmp` for delegating write/rename/unlink to the
-policy-marked `writable` filesystem service. The root namespace remains
-read-only; fs-service write paths are restricted to the delegated view.
+capabilities and a kernel-managed per-launch FS service binding: apps get
+read-only root view + read/write console, shell gets writable root + console,
+admin adds namespace control, Linux uses its explicit policy, and `init` gets
+read-only root namespace + write-only console plus cap 2 device-manager
+capability (CONTROL|GRANT) for delegating device resource grants to a
+user-space driver host and cap 3 scoped writable namespace rooted at `/tmp`
+for delegating write/rename/unlink to the policy-marked `writable` filesystem
+service (its per-launch service view is read-only root plus writable `/tmp`).
+The root namespace remains read-only; fs-service write paths are restricted to
+the delegated view. Runtime path calls on unbound flows fail closed.
 Native user process Flows are created in Parallel mode so native Threads may
 run concurrently; Linux compatibility threads remain separate compatibility
 Flows for now.
@@ -173,7 +175,7 @@ current, `1` = native ABI v1), `a1` = user pointer to `finte_abi_info_t`,
 rejects unknown majors, unsupported feature bits and too-small/oversized
 buffers (`-1`); on success it writes the 48-byte structure (magic
 `0x46494E5445414249`, kernel release packed in `kernel_version`, ABI 1.0,
-pointer_bits 64, page_size 4096, max_syscall 270, feature bits 0x3ffff) and
+pointer_bits 64, page_size 4096, max_syscall 270, feature bits 0x7ffff) and
 zero-fills trailing bytes up to `a2`. Userlib wrappers are `finte_abi_query`,
 `finte_abi_query_ex` and `finte_abi_require` in `<finte_abi.h>`.
 
@@ -196,6 +198,18 @@ Syscall 218 (`CHAN_ENDPOINT_CREATE`) arguments: `rights_a`, `rights_b`
 `pair[1]` in the caller Flow. Endpoint 215/216 data messages are capped at
 `FINTE_MSG_DATA` (32) bytes; `IPC_RECV_CAP` (213) takes an optional tag-out
 pointer in `a1`, and `IPC_SEND_CAP` (212) takes an optional tag in `a2`.
+When `a2 != 0`, `IPC_RECV_CAP` uses its additive extended form: `a2` is a data
+buffer pointer, `a3` its length, and `a4` an `int *` receiving the first
+attached capability slot or `-1`; it returns the copied data length and writes
+the optional tag to `a1` (`IPC_CAP_MSG` feature bit 18). Existing cap-only
+callers pass `a2 == 0` and keep the original behavior.
+
+The kernel launcher binds a per-launch filesystem service's client request and
+reply endpoint caps at reserved Flow slots `FINTE_ABI_FS_BRIDGE_REQ_CAP` (30)
+and `FINTE_ABI_FS_BRIDGE_REP_CAP` (31); `FS_BIND` (259) accepts explicit
+request/reply endpoint caps and validates `SEND`/`RECV` rights. Kernel-bridge
+requests carry a private reply endpoint capability using the extended
+`IPC_RECV_CAP` form, so concurrent bound flows receive isolated replies.
 
 ## 3. ABI v1.0 properties
 

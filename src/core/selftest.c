@@ -204,18 +204,18 @@ static void st_objects(void)
         fhandle_t ns2 = finte_namespace_create_at("st-alias-b", "/beta");
         int c1 = finte_cap_install(vf, ns1, FINTE_R_READ);
         ST(c1 == 0);
-        ST(finte_path_resolve_flow(vf, FINTE_R_READ, "item", norm,
-                                   sizeof(norm)) == 0 &&
+        ST(finte_path_resolve_cap(vf, (uint16_t)c1, FINTE_R_READ, "item",
+                                  norm, sizeof(norm)) == 0 &&
            finte_strcmp(norm, "/alpha/item") == 0);
         ST(finte_cap_drop_index(vf, (uint16_t)c1) == 0);
         int c2 = finte_cap_install(vf, ns2, FINTE_R_READ);
         ST(c2 == 0);
-        ST(finte_path_resolve_flow(vf, FINTE_R_READ, "item", norm,
-                                   sizeof(norm)) == 0 &&
+        ST(finte_path_resolve_cap(vf, (uint16_t)c2, FINTE_R_READ, "item",
+                                  norm, sizeof(norm)) == 0 &&
            finte_strcmp(norm, "/beta/item") == 0);
         ST(finte_cap_drop_index(vf, (uint16_t)c2) == 0);
-        ST(finte_path_resolve_flow(vf, FINTE_R_READ, "item", norm,
-                                   sizeof(norm)) != 0);
+        ST(finte_path_resolve_cap(vf, (uint16_t)c2, FINTE_R_READ, "item",
+                                  norm, sizeof(norm)) != 0);
     }
 
     /* Writable namespace views and mutation primitives on the bounded

@@ -13,9 +13,13 @@ int main(int argc, char **argv)
         return 2;
     }
 
-    /* The supervisor keeps cap 0 (read-only namespace) only for exec. After
-     * exec the echo service drops it and narrows both channel endpoints. */
-    (void)cap_drop(0);
+    /* The supervisor keeps bootstrap/namespace capabilities only through
+     * exec; the echo service keeps just its request/reply endpoints. */
+    for (int i = 0; i < CAP_MAX_SLOTS; i++) {
+        if (i != req && i != rep) {
+            (void)cap_drop(i);
+        }
+    }
     (void)cap_mask_type(CAP_TYPE_CHANNEL, CAP_RIGHT_SEND | CAP_RIGHT_RECV);
     (void)cap_mask_type(CAP_TYPE_ENDPOINT, CAP_RIGHT_SEND | CAP_RIGHT_RECV);
 

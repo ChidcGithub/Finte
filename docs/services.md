@@ -13,44 +13,41 @@ model.
 | Core object table | Assigns generation-checked `fhandle_t` capabilities and refcounts nodes. It has no path lookup. |
 | Flow capability table | Holds capabilities granted to a process: channels, arenas, flows, namespace roots and service endpoints. `finte_cap_check()` enforces node type and rights. |
 | Descriptor table | Holds open-file descriptions. Duplicate/forked descriptors share an open-file description, and `exec` drops descriptors marked `FD_CLOEXEC`. |
-| Path helper (`fd_open` / path stat / exec loader) | Resolves a path only after the process holds a namespace capability with the required rights. For `open`/create on disk it checks owner/group/mode permissions and returns a capability-backed file handle; for program loading it reads the image into a new address space. |
+| FS-service bridge (`fd_open` / path stat / exec loader) | Routes runtime path open/stat/exec through the Flow's bound user-space FS-service endpoints (or fails closed if unbound/stale). The service performs normalization/rights/credential checks and returns object-bound file capabilities or ELF image data; only kernel launch bootstrap reads the initial image/service directly from initrd. |
 | User-space shell and apps | Ordinary ring-3 programs (`sh.elf`, `wc.elf`, `ucat.elf`, ...) that use descriptors and inherited capabilities. They are not kernel shell commands. |
 
 ## Path resolution and capability flow
 
 `open("/some/file", O_RDONLY)` on the native ABI follows this path:
 
-1. **Capability gate.** The process must hold a `FINTE_NODE_NAMESPACE` capability
-   with `FINTE_R_READ` (and `FINTE_R_WRITE` for create/truncate/write). A process
-   with no namespace capability cannot use path helpers. The launcher grants
-   one root namespace capability to the initial Flow; it is an ordinary Flow
-   capability: inherited by fork/exec and transferable over a channel, not an
-   ambient privilege.
-2. **Name resolution.** The capability references a `fnamespace_t` with a
-   real root view (`finte_namespace_create_at`); path normalization combines
-   the request with that root, collapses slashes/dot components, and rejects
-   `..` escapes. Resolution then looks in the initrd and mounted disk
-   namespace. Different namespace objects can expose disjoint roots. The core
-   itself does not interpret paths.
-3. **Access check.** For `open`/create on a mounted disk, the helper calls
-   `finte_account_check_path_as()`/`finte_account_check_create_as()` to check
-   owner/group/other mode bits against the process `euid`/`egid` before opening
-   the file. Initrd entries and path stat have no POSIX ownership metadata, so
-   the namespace capability is the gate there. Container filesystems carry no
-   POSIX ownership.
-4. **Capability acquisition.** `finte_disk_file_open()` returns a
-   `FINTE_NODE_FILE` handle. The file handle is stored in the process's
-   open-file description and bound to the path object; the disk manager
-   rewrites open file/descriptor paths on rename so handles follow the same
-   file, and marks handles deleted on unlink so they fail rather than
-   retargeting a new file at the old name. The descriptor also keeps a
-   path-backed stat helper for compatibility.
+1. **Capability gate.** The launcher installs a per-launch FS-service binding
+   (request/reply endpoint caps at reserved slots 30/31) and grants the role's
+   namespace capability; callers can also bind explicitly with `FS_BIND`. A
+   process with no bound FS endpoints (or whose bound caps were dropped/stale)
+   cannot use runtime path helpers. Both are ordinary Flow capabilities:
+   inherited by fork/exec and explicitly droppable, not ambient privileges.
+2. **Service name resolution.** The bound FS service normalizes the virtual
+   path in ring 3, rejects `..` escapes, resolves through its namespace
+   mount table (`FS_RESOLVE`) and checks capability plus per-mount
+   `READ`/`WRITE` ceilings. Different namespace objects/mount tables can
+   expose disjoint roots. The core itself does not interpret paths.
+3. **Access check.** For `open`/create on a mounted disk or ramfs, the service
+   calls `FS_OPEN_CRED` (247) with the client's `euid`/`egid` so
+   owner/group/other mode bits are checked on the resolved real path; initrd
+   entries are immutable capability-gated objects.
+4. **Capability acquisition.** The service obtains a `FINTE_NODE_FILE` handle
+   and sends it over the request's private reply endpoint capability. The
+   kernel binds it to the process's open-file description; file handles follow
+   renames and fail on unlink rather than retargeting a new file at the old
+   name. `fd_stat` reads object metadata from the file handle.
 
-**Program loading** follows the same gate: `exec_args()`, `SYS_EXEC`, Linux
-`execve` and Linux `uselib` require a namespace capability with read rights
-before resolving the image path. The image is loaded into a fresh address space
-(W^X for native ELF; the restricted compatibility space for a.out), and the
-process keeps its existing Flow and capabilities across exec.
+**Program loading** follows the same gate: runtime `exec_args()`, `SYS_EXEC`,
+Linux `execve`, `uselib` and `dynsvc` require a bound FS-service endpoint pair
+and read the image through the service. (Only initial process creation and
+spawning the per-launch FS service itself use the kernel initrd bootstrap
+loader.) The image is loaded into a fresh address space (W^X for native ELF;
+the restricted compatibility space for a.out), and the process keeps its
+existing Flow and capabilities across exec.
 
 Path-based calls remain a convenience interface. They are not the default
 authority mechanism for new kernel operations: a new resource operation should
@@ -59,15 +56,20 @@ creation and the user-space shell hand out capabilities explicitly; no new
 capability is synthesized by a path lookup.
 
 **Startup policies and current boundary:** `finte_usermode_run_role()` assigns
-an explicit role: ordinary native apps receive a read-only root namespace,
-the native shell receives read/write, administrative/test launchers can add
-`FINTE_R_CONTROL`, and the Linux compatibility runtime has its own explicit
-policy. Launcher-created processes also receive a console capability (read/write)
-and can narrow/drop capabilities through native syscalls 34/35. The shell masks
-namespace write rights in pipeline children before exec. Kernel-created demo
-processes (`finte_proc_create`) remain a trusted bootstrap exception: they get
-no namespace unless explicitly granted and retain the kernel demo console
-allowance. Capability attachments over channels require `FINTE_R_GRANT` on the
+an explicit role: ordinary native apps receive a read-only root namespace/view,
+the native shell receives read/write root, administrative/test launchers can
+add `FINTE_R_CONTROL`, and the Linux compatibility runtime has its own explicit
+policy. The launcher starts a per-launch ring-3 `fs_svc` with the role's view
+and installs its client endpoints at reserved slots 30/31; the kernel-created
+`init` role view is read-only root plus writable `/tmp`. Launcher-created
+processes also receive a console capability (read/write) and can
+narrow/drop capabilities through native syscalls 34/35. Bound FS-service
+endpoint caps are explicit authority: forked children inherit them, and
+masking a namespace capability does not narrow the service's own view. Kernel
+launcher services drop inherited bridge caps after exec when they need no path
+authority. Kernel-created demo/test flows (`finte_proc_create`) receive no
+namespace/service binding unless explicitly granted and fail closed on path
+calls. Capability attachments over channels require `FINTE_R_GRANT` on the
 attached capability.
 
 Namespace views can be composed from bounded mount tables (up to 12 mounts):
@@ -82,20 +84,26 @@ matching mount prefix and checks the requested mount rights; mount-aware
 `FS_OPEN`/`FS_STAT`/`FS_RENAME`/`FS_UNLINK` containment uses the longest
 matching real target root and refuses mount-root targets.
 
-The legacy native/Linux path-resolution policy remains isolated in
-`src/core/pathsvc.c` (not spread across `src/core/process.c`). Callers can
-explicitly bind a user-space FS service with `FS_BIND` (259): the Flow stores
-the validated request/reply endpoint cap indices, inherited across fork/exec.
-While bound, legacy native `open`/path `stat`/`exec`/`exec_args`/`dynsvc` and
-Linux `openat`/`stat`/`execve`/`uselib` route path open/stat and ELF image
-reads through the bound user-space service using chunked 32-byte channel
-packets (bounded 96-byte paths), reply tags and object-bound file capabilities;
-`FS_OPEN_CRED` (247) preserves client uid/gid permission checks on resolved
-real paths. Unbound bootstrap/recovery/kernel-created flows (including the
-kernel shell and Linux fixture launcher without an FS service) retain the
-explicit `pathsvc.c` compatibility adapter. Open file capabilities (new
-`FINTE_NODE_FILE` capabilities from `FS_OPEN`) are passable over IPC; legacy
-open-file descriptions remain process-local. The core stays path-free.
+`src/core/pathsvc.c` is narrowed to low-level FS-service primitives
+(`FS_OPEN`/`FS_OPEN_CRED`/`FS_STAT`/`FS_RESOLVE`/rename/unlink/namespace
+helpers) and the kernel bridge; runtime legacy path resolution is no longer
+performed in the kernel. Callers can explicitly bind a user-space FS service
+with `FS_BIND` (259): the Flow stores the validated request/reply endpoint cap
+indices, inherited across fork/exec. The kernel launcher installs equivalent
+capacities at slots 30/31 for each launched Flow's role view; every runtime
+native `open`/path `stat`/`exec`/`exec_args`/`dynsvc` and Linux
+`openat`/`stat`/`execve`/`uselib` routes path open/stat and ELF image reads
+through the bound service using chunked 32-byte channel packets (bounded
+96-byte paths), reply tags and object-bound file capabilities. Each request
+attaches a private reply endpoint capability, so concurrent bound flows do not
+consume one shared reply queue; `IPC_RECV_CAP` (213) has an additive extended
+form (`IPC_CAP_MSG`) to receive message data and the attached endpoint cap
+together. `FS_OPEN_CRED` (247) preserves client uid/gid permission checks on
+resolved real paths. Unbound or stale-bound runtime path calls fail closed.
+Direct initrd image loading is limited to the kernel launch bootstrap (initial
+process image and the FS service itself). Open file capabilities are passable
+over IPC; legacy open-file descriptions remain process-local. The core stays
+path-free.
 
 ## User-space driver host and device manager
 
@@ -317,20 +325,23 @@ audit counters are covered by host tests and the init/driver QEMU selftests.
 
 ## User-space filesystem service and path policy
 
-General namespace/path policy is removed from `src/core/process.c`. The legacy
-native/Linux compatibility path (`open`, `stat`, `exec_args`, Linux `execve`,
-`uselib`, `dynsvc`, `swapon` namespace gate) goes through an explicitly
-isolated compatibility adapter in `src/core/pathsvc.c`; `process.c` holds no
-namespace-root scan or path-normalization logic. Flows explicitly bound with
-`FS_BIND` route legacy native/Linux open/stat/exec callers through the
-user-space FS service; unbound bootstrap/recovery flows keep the adapter.
+General namespace/path policy is removed from `src/core/process.c` and no
+longer has a kernel compatibility path fallback. Runtime path callers use the
+Flow's bound FS-service endpoints (or fail closed); `src/core/pathsvc.c`
+contains only the low-level FS-service primitives and the bridge. The kernel
+launcher spawns a per-launch ring-3 FS service with an explicit view (read-only
+root for apps, read-only root + `/tmp` write for init, writable root for
+shell/admin/Linux) and binds client endpoints into the target Flow at reserved
+slots 30/31; `FS_BIND` supports explicit rebinding and init's supervisor
+service remains a policy-view FS service.
 
 The isolated user-space filesystem service is `src/user/fs_svc.c` (`fs.elf` in
 the supervisor policy). In policy-view mode it receives a composed namespace
 view capability (argv[3]) whose mount table supplies read-only root plus
 writable `/tmp` and arbitrary mounts (the shipped policy mounts `/data` as a
-second virtual point onto the writable `/tmp` source). In legacy mode it holds
-the read-only root namespace cap 0 and, when policy marks the service
+second virtual point onto the writable `/tmp` source); per-launch kernel
+services use the same view mode with role-specific views. In legacy mode it
+holds the read-only root namespace cap 0 and, when policy marks the service
 `writable`, scoped writable cap 3 rooted at `/tmp`. It performs path
 normalization and escape rejection in ring 3 and resolves virtual paths with
 `FS_RESOLVE` before calling the low-level FS service primitives:
@@ -360,12 +371,16 @@ the kernel's bounded in-memory `ramfs` backend (used for `/tmp`), so a client
 receives the same capability object regardless of backing filesystem.
 `FS_RENAME` and `FS_UNLINK` require `READ|WRITE` on the supplied namespace
 capability and canonical paths inside its root view; they refuse to remove or
-rename the namespace root itself. The service exports file capabilities to the
-client over its reply channel (`cap_send`/`cap_recv`); the client binds them to
-a descriptor with `FD_FROM_CAP` and uses normal `read`/`write`/`lseek`/`mmap`
-paths. File capabilities retain the rename/unlink behavior from the file
-layer: open objects follow renames, a replacement at the old name does not
-retarget them, and unlink invalidates stale paths rather than retargeting.
+rename the namespace root itself. For bridge requests the service receives a
+per-request reply endpoint capability on its request channel (using the
+extended `IPC_RECV_CAP` form, `IPC_CAP_MSG`), stores it in a bounded pending
+table keyed by request tag, and exports file capabilities or stat/error replies
+on that private endpoint; legacy supervisor RPCs keep using the shared reply
+channel. The client binds file capabilities to a descriptor with
+`FD_FROM_CAP` and uses normal `read`/`write`/`lseek`/`mmap`/`fstat` paths.
+File capabilities retain the rename/unlink behavior from the file layer: open
+objects follow renames, a replacement at the old name does not retarget them,
+and unlink invalidates stale paths rather than retargeting.
 
 The kernel bootstrap bundle for `FPROC_ROLE_INIT` installs cap 3 as a scoped
 writable namespace view rooted at `/tmp`; init's root namespace cap 0 stays
@@ -424,15 +439,18 @@ architectures by the shared core self-check, host `handles/generation` and
 `filesystem service primitives` tests (composite prefix resolution, per-mount
 rights/containment, duplicate-vpath rejection, read-only denial and escaped
 rename), and the init QEMU tests (`namespace views=1 OK`, `view mount
-/data=OK`, `[init] fs bridge legacy open/exec=OK`). In the bridge test a forked
-child drops all namespace caps, keeps only the bound FS endpoints plus console,
-performs legacy open/read (plus create/write to `/tmp/bridge-write` when the
-FS service has a writable mount) and `exec_args("ucat.elf")` (image load and
-file read both traverse the FS service); the parent verifies the resulting
-file through the service when writable, and read-only role invocations still
-verify legacy open/read/exec via the bridge. Unbound bootstrap/recovery flows
-keep the explicit `pathsvc.c` compatibility adapter; bound native/Linux callers
-use the service.
+/data=OK`, `[init] fs bridge legacy open/exec=OK`, `[init] fs bridge
+concurrent=OK`). In the bridge test a forked child drops all namespace caps,
+keeps only the bound FS endpoints plus console, performs legacy open/read (plus
+create/write to `/tmp/bridge-write` when the FS service has a writable mount)
+and `exec_args("ucat.elf")` (image load and file read both traverse the FS
+service); the parent verifies the resulting file through the service when
+writable, and read-only role invocations still verify legacy open/read/exec
+via the bridge. The concurrent bridge test runs two bound children issuing
+pipelined legacy opens through one shared request endpoint and verifies each
+reply arrives through its private endpoint cap. Unbound or stale-bound runtime
+path calls fail closed; native/Linux callers use the explicit service
+endpoints.
 
 ## User-space init / service supervisor
 

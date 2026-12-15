@@ -64,6 +64,7 @@ int64_t finte_file_handle_write_at(fhandle_t h, uint64_t offset,
                                    const void *buf, size_t len);
 int finte_file_handle_seek(fhandle_t h, uint64_t off);
 int64_t finte_file_handle_size(fhandle_t h);
+int finte_file_handle_stat(fhandle_t h, fdfs_stat_t *out);
 int finte_file_handle_close(fhandle_t h);
 /* Keep open file handles attached to the same logical object across namespace
  * mutations (and make unlinked handles fail rather than retarget a new file). */

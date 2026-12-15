@@ -4,7 +4,8 @@
 > (Serial/Parallel, shared Fuel, lifecycle, Flow Groups) is implemented in the
 > core and exposed through capability-checked native ring-3 verbs. Several
 > ownership/policy refinements (transitive revocation, dedicated Thread
-> objects, unbound-bootstrap removal of the pathsvc adapter) remain targets.
+> objects, private per-Thread capability tables) remain targets; runtime
+> path callers use explicit FS-service endpoints and unbound calls fail closed.
 >
 > **Scope:** Shared vocabulary and relationships. Individual contracts are in
 > the linked documents.

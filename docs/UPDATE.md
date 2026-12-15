@@ -2,6 +2,44 @@
 
 Short notes only. GitHub releases carry the per-commit changes.
 
+## 2026-12-16 — kernel-managed FS bootstrap bridges and pathsvc narrowing
+
+- Removed the unbound kernel path adapter fallback: `usermode_run_common`
+  starts an ordinary ring-3 `fs_svc` per launched Flow with an explicit role
+  view (read-only root for app roles, read-only root + writable `/tmp` for
+  init, writable root for shell/admin/Linux), installs client request/reply
+  endpoint caps at reserved slots 30/31, binds the Flow, and stops the service
+  when the top-level launch completes. Kernel-created path test Flows get
+  dedicated per-view services; unbound or stale-bound runtime calls fail closed.
+- Runtime native/Linux open/stat/exec/exec_args/dynsvc/uselib and Linux
+  `openat`/`stat`/`execve`/`uselib` now exclusively use bound FS-service
+  endpoints. `src/core/pathsvc.c` is narrowed to low-level FS-service
+  primitives, namespace helpers and the bridge; direct initrd/disk loading is
+  limited to the kernel launch bootstrap (initial process image and service).
+  Per-launch services drop inherited bridge caps after exec; init preserves
+  them only through service exec.
+- Kernel bridge requests attach a private reply endpoint capability; `fs_svc`
+  uses the additive extended `IPC_RECV_CAP` form (`a2` buffer, `a3` len, `a4`
+  cap-out) via new `ipc_recv_tag_cap()` and a bounded 16-entry pending-reply
+  table keyed by tag, so concurrent bound flows cannot steal or drop each
+  other's replies. Extended receive is advertised as
+  `FINTE_ABI_FEATURE_IPC_CAP_MSG` (bit 18, supported mask `0x7ffff`) and
+  required by the SDK probe. Added init selftest `fs bridge concurrent=OK`
+  with two bound children on one shared request endpoint.
+- Fixed `fd_stat` for object-bound files (`finte_file_handle_stat`) and
+  normalized Linux zero read flags in the bound open path.
+- Fixed the arm64 non-PMM heap allocator: multi-page allocations (process
+  records, address spaces, fd tables, stacks) now use a page-granular
+  first-fit free-block list with splitting and address-ordered coalescing,
+  eliminating per-process bump-only leaks that exhausted arm64 heap after
+  adding per-launch FS services. `initrd-usersh`, `initrd-sdk` and
+  `initrd-linux` now include `fs_svc.elf` for the launcher service.
+- Verified: host 32 tests, init/abi/arm64/arm64-UEFI/linux/usersh/sdk/qemu/
+  qemu-uefi/aout/arm64 driver/arm64 UEFI driver/multi-SMMU/SMMU/GICv3 tests
+  pass; x86 BIOS kernel is 392,960 bytes (< 0x60000). Docs updated for the
+  narrowed pathsvc boundary, `IPC_CAP_MSG`, reserved bridge slots, private
+  reply endpoints and the arm64 allocator fix.
+
 ## 2026-12-16 — policy mount composition and FS-service legacy bridge
 
 - Extended namespace objects with a bounded page-backed mount table

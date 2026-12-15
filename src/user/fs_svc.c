@@ -17,6 +17,7 @@
 #define FS_PATH_MAX 96
 
 #define FS_ASM_MAX 8
+#define FS_PENDING_MAX 16
 
 static int g_view_mode;
 static int g_view_cap = -1;
@@ -24,6 +25,14 @@ static int g_ns_cap = FS_PRIMARY_NS_CAP;
 static int g_write_cap = FS_LEGACY_WRITE_NS_CAP;
 static int g_have_write;
 static char g_root[FS_PATH_MAX];
+
+struct fs_pending {
+    int used;
+    unsigned tag;
+    int cap;
+};
+
+static struct fs_pending g_pending[FS_PENDING_MAX];
 
 struct fs_asm {
     int used;
@@ -187,6 +196,66 @@ static struct fs_asm *asm_alloc(unsigned tag)
     return NULL;
 }
 
+static struct fs_pending *pending_find(unsigned tag)
+{
+    for (int i = 0; i < FS_PENDING_MAX; i++) {
+        if (g_pending[i].used && g_pending[i].tag == tag) {
+            return &g_pending[i];
+        }
+    }
+    return NULL;
+}
+
+static struct fs_pending *pending_add(unsigned tag, int cap)
+{
+    if (pending_find(tag)) {
+        return NULL;
+    }
+    for (int i = 0; i < FS_PENDING_MAX; i++) {
+        if (!g_pending[i].used) {
+            g_pending[i].used = 1;
+            g_pending[i].tag = tag;
+            g_pending[i].cap = cap;
+            return &g_pending[i];
+        }
+    }
+    return NULL;
+}
+
+static void pending_reject(unsigned tag)
+{
+    struct fs_pending *p = pending_find(tag);
+    if (!p) {
+        return;
+    }
+    int cap = p->cap;
+    p->used = 0;
+    p->tag = 0;
+    p->cap = -1;
+    (void)ipc_send_tag(cap, "ERR", 3, tag);
+    (void)cap_drop(cap);
+}
+
+/* Reply to a bridge request on the private endpoint cap attached to that
+ * request; legacy service RPC clients continue to use the shared rep cap. */
+static int reply_bridge(unsigned tag, const void *data, size_t len,
+                        int cap_to_send)
+{
+    struct fs_pending *p = pending_find(tag);
+    if (!p) {
+        return -1;
+    }
+    int target = p->cap;
+    p->used = 0;
+    p->tag = 0;
+    p->cap = -1;
+    long r = cap_to_send >= 0
+                 ? cap_send_tag(target, cap_to_send, tag)
+                 : ipc_send_tag(target, data, len, tag);
+    (void)cap_drop(target);
+    return r < 0 ? -1 : 0;
+}
+
 static int stat_path(const char *path, fs_stat_t *out)
 {
     char full[FS_PATH_MAX];
@@ -284,6 +353,20 @@ int main(int argc, char **argv)
             write_root[0] == '/';
     }
 
+    /* Drop inherited launcher/bootstrap capabilities that the service does
+     * not need (including the one-shot bridge caps kept for exec). */
+    for (int i = 0; i < CAP_MAX_SLOTS; i++) {
+        int keep = (i == req || i == rep);
+        if (g_view_mode) {
+            keep = keep || i == g_view_cap;
+        } else {
+            keep = keep || i == FS_PRIMARY_NS_CAP ||
+                   i == FS_LEGACY_WRITE_NS_CAP;
+        }
+        if (!keep) {
+            (void)cap_drop(i);
+        }
+    }
     (void)cap_mask_type(CAP_TYPE_NAMESPACE,
                         CAP_RIGHT_READ | CAP_RIGHT_WRITE);
     (void)cap_mask_type(CAP_TYPE_CHANNEL, CAP_RIGHT_SEND | CAP_RIGHT_RECV);
@@ -292,9 +375,21 @@ int main(int argc, char **argv)
     for (;;) {
         char reqbuf[32];
         unsigned tag = 0;
-        long n = ipc_recv_tag(req, reqbuf, sizeof(reqbuf), &tag);
+        int rcap = -1;
+        long n = ipc_recv_tag_cap(req, reqbuf, sizeof(reqbuf), &tag, &rcap);
         if (n < 0) {
             return 0;
+        }
+        if (rcap >= 0) {
+            if (n == 0) {
+                if (!pending_add(tag, rcap)) {
+                    (void)ipc_send_tag(rcap, "ERR", 3, tag);
+                    (void)cap_drop(rcap);
+                }
+            } else {
+                (void)cap_drop(rcap);
+            }
+            continue;
         }
         /* Kernel bridge chunked path requests: first packet starts with
          * marker 0x01 and op/flags/len/uid/gid header; continuations reuse
@@ -311,6 +406,7 @@ int main(int argc, char **argv)
                    (unsigned char)reqbuf[3] < FS_PATH_MAX) {
             as = asm_alloc(tag);
             if (!as) {
+                pending_reject(tag);
                 continue;
             }
             as->op = (unsigned char)reqbuf[1];
@@ -338,17 +434,17 @@ int main(int argc, char **argv)
                 int cap = open_cred_path(as->path, as->flags, as->uid,
                                          as->gid);
                 if (cap >= 0) {
-                    (void)cap_send_tag(rep, cap, tag);
+                    (void)reply_bridge(tag, NULL, 0, cap);
                     (void)cap_drop(cap);
                 } else {
-                    (void)ipc_send_tag(rep, "ERR", 3, tag);
+                    (void)reply_bridge(tag, "ERR", 3, -1);
                 }
             } else {
                 fs_stat_t st;
                 if (stat_path(as->path, &st) == 0) {
-                    (void)ipc_send_tag(rep, &st, sizeof(st), tag);
+                    (void)reply_bridge(tag, &st, sizeof(st), -1);
                 } else {
-                    (void)ipc_send_tag(rep, "ERR", 3, tag);
+                    (void)reply_bridge(tag, "ERR", 3, -1);
                 }
             }
             as->used = 0;

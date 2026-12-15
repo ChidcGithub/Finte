@@ -252,6 +252,30 @@ int64_t finte_file_handle_size(fhandle_t h)
     return (int64_t)f->size;
 }
 
+int finte_file_handle_stat(fhandle_t h, fdfs_stat_t *out)
+{
+    ffile_t *f = file_get(h);
+    if (!f || !out) {
+        return FINTE_ERR_INVAL;
+    }
+    if (f->deleted) {
+        return FINTE_ERR_NOENT;
+    }
+    finte_memset(out, 0, sizeof(*out));
+    if (f->backend == 1) {
+        int rc = finte_disk_stat(f->path, out);
+        if (rc != 0) {
+            return rc;
+        }
+        f->size = (size_t)out->size;
+        return 0;
+    }
+    out->size = f->size;
+    out->mode = FDISK_MODE_FILE;
+    out->perm = 0644;
+    return 0;
+}
+
 int finte_file_handle_close(fhandle_t h)
 {
     if (!file_get(h)) {

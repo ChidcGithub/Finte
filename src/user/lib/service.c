@@ -265,6 +265,22 @@ long ipc_recv_tag(int cap, void *buf, size_t len, unsigned *tag)
                           (long)tag, 0, 0);
 }
 
+long ipc_recv_tag_cap(int cap, void *buf, size_t len, unsigned *tag,
+                      int *cap_out)
+{
+    if ((!buf && len) || !cap_out) {
+        return -1;
+    }
+    int received_cap = -1;
+    long r = fuser_syscall6(SYS_IPC_RECV_CAP, cap, (long)tag, (long)buf,
+                            (long)len, (long)&received_cap, 0);
+    if (r < 0) {
+        return -1;
+    }
+    *cap_out = received_cap;
+    return r;
+}
+
 int cap_send(int channel_cap, int cap)
 {
     return cap_send_tag(channel_cap, cap, 0);

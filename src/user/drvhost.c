@@ -203,8 +203,12 @@ int main(int argc, char **argv)
         _exit(2);
     }
     /* Driver host keeps the device manager capability and its endpoints;
-     * filesystem namespace authority is not needed after exec. */
-    (void)cap_drop(0);
+     * all bootstrap/filesystem capabilities are dropped after exec. */
+    for (int i = 0; i < CAP_MAX_SLOTS; i++) {
+        if (i != req && i != rep && i != devmgr) {
+            (void)cap_drop(i);
+        }
+    }
     char result[24];
     memset(result, 0, sizeof(result));
     strncpy(result, "ERR:INIT", sizeof(result) - 1);

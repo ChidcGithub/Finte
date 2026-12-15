@@ -33,6 +33,7 @@
 #define FINTE_ABI_FEATURE_THREAD_CAPS     (1u << 15)
 #define FINTE_ABI_FEATURE_NS_MOUNTS       (1u << 16)
 #define FINTE_ABI_FEATURE_FS_BRIDGE       (1u << 17)
+#define FINTE_ABI_FEATURE_IPC_CAP_MSG     (1u << 18)
 #define FINTE_ABI_SUPPORTED_FEATURES                                      \
     (FINTE_ABI_FEATURE_CAPABILITIES | FINTE_ABI_FEATURE_CHANNELS |        \
      FINTE_ABI_FEATURE_ENDPOINTS | FINTE_ABI_FEATURE_TAGS |               \
@@ -43,7 +44,7 @@
      FINTE_ABI_FEATURE_NETWORK | FINTE_ABI_FEATURE_SWAP |                 \
      FINTE_ABI_FEATURE_THREADS | FINTE_ABI_FEATURE_FLOW_GROUPS |          \
      FINTE_ABI_FEATURE_THREAD_CAPS | FINTE_ABI_FEATURE_NS_MOUNTS |        \
-     FINTE_ABI_FEATURE_FS_BRIDGE)
+     FINTE_ABI_FEATURE_FS_BRIDGE | FINTE_ABI_FEATURE_IPC_CAP_MSG)
 
 /* THREAD_CREATE (231) a3 flag: when set, a4/a5 are per-Thread capability
  * restriction masks (allowed Flow capability slots and allowed rights). */
@@ -192,6 +193,10 @@ typedef struct finte_abi_info {
  * The 96-byte path limit matches the kernel disk path window. */
 #define FINTE_ABI_NS_MAX_MOUNTS 12u
 #define FINTE_ABI_NS_PATH_MAX   96u
+/* Launcher-installed FS-service bridge endpoint slots. Services that inherit
+ * these one-shot execution capabilities drop them once initialized. */
+#define FINTE_ABI_FS_BRIDGE_REQ_CAP 30u
+#define FINTE_ABI_FS_BRIDGE_REP_CAP 31u
 typedef struct finte_ns_mount_spec {
     unsigned source_cap;
     unsigned flags;

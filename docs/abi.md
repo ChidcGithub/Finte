@@ -62,7 +62,9 @@ success it writes the 48-byte structure and zero-fills trailing bytes up to
 `SERVICE_DISCOVERY` (4), `SERVICE_AUDIT` (5), `FS_SERVICE` (6), `DEVICES` (7),
 `SIGNALS` (8), `MMAP` (9), `PIPES` (10), `NETWORK` (11), `SWAP` (12),
 `THREADS` (13), `FLOW_GROUPS` (14), `THREAD_CAPS` (15), `NS_MOUNTS` (16),
-`FS_BRIDGE` (17) (supported mask `0x3ffff`).
+`FS_BRIDGE` (17), `IPC_CAP_MSG` (18) (supported mask `0x7ffff`).
+`IPC_CAP_MSG` reports the extended `IPC_RECV_CAP` form that receives message
+data and an optional attached capability together.
 Userlib exposes `finte_abi_query`, `finte_abi_query_ex` and
 `finte_abi_require` (`make sdk-test` and init selftests exercise positive and
 negative negotiation on x86_64 and arm64).
@@ -434,7 +436,11 @@ Native ring-3 additions for Thread/Flow/Flow-group control:
   `SEND|RECV|GRANT|CONTROL`, bounded capacity);
 - syscalls `215`/`216` (`IPC_SEND_TAG`/`IPC_RECV_TAG`) send/receive a tagged
   message (32-bit tag; `IPC_SEND_CAP`/`IPC_RECV_CAP` also carry/read an
-  optional tag) for request/reply correlation;
+  optional tag) for request/reply correlation; `IPC_RECV_CAP` (213) retains
+  its cap-only behavior when `a2==0`, and an additive extended form (`a2` =
+  data buffer, `a3` = length, `a4` = `int *cap_out`) copies bounded message
+  data, writes the optional tag to `a1`, and reports the first attached cap
+  slot (or `-1`) for ring-3 services that receive capability-grant requests;
 - syscall `218` (`CHAN_ENDPOINT_CREATE`) creates a paired endpoint channel
   (two `FINTE_NODE_ENDPOINT` capabilities with explicit rights and an output
   `int pair[2]`); syscall `217` (`CHAN_INFO`) reports queue counts and
@@ -467,10 +473,18 @@ Native ring-3 additions for Thread/Flow/Flow-group control:
   `open`/path `stat`/`exec`/`exec_args`/`dynsvc`/`uselib` and Linux
   `openat`/`stat`/`execve`/`uselib` then route through the user-space FS
   service over chunked 32-byte channel packets (96-byte path bound),
-  object-bound file caps and client credentials; unbound bootstrap/recovery
-  flows retain the explicit `pathsvc.c` adapter. Initrd entries, mounted disk
-  files and the bounded in-memory `/tmp` ramfs use `FINTE_NODE_FILE` capability
-  objects; file caps keep rename/unlink identity rules;
+  object-bound file caps and client credentials. Each kernel-bridge request
+  attaches a private reply endpoint capability (using the extended
+  `IPC_RECV_CAP` form in the service) so concurrent bound flows cannot consume
+  each other's replies. The kernel launcher installs a per-launch FS service's
+  client endpoints at slots `FINTE_ABI_FS_BRIDGE_REQ_CAP`/`REP_CAP` (30/31)
+  and drops all direct path fallbacks: unbound or stale-bound Flows fail
+  closed for runtime path calls. `pathsvc.c` is narrowed to low-level FS
+  service primitives and namespace helpers; direct initrd loading is only the
+  kernel bootstrap for the initial process image and FS service. Initrd
+  entries, mounted disk files and the bounded in-memory `/tmp` ramfs use
+  `FINTE_NODE_FILE` capability objects; file caps keep rename/unlink identity
+  rules;
 - device manager/resource syscalls `260`-`270` (`DEV_COUNT`, `DEV_INFO`,
   `DEV_CLAIM`, `DEV_MMIO_MAP`, `DEV_DMA_ALLOC`, `DEV_QUEUE_ALLOC`,
   `DEV_IRQ_BIND`, `DEV_IRQ_ACK`, `DEV_FAULT_INFO`, `DEV_RELEASE`,

@@ -20,9 +20,6 @@ int finte_path_ns_lookup_flow(fflow_t *f, uint32_t need, const char **root_out);
 int finte_path_normalize(const char *root, const char *path, char *out,
                          size_t cap);
 
-/* Compatibility adapter used by native/Linux path calls in process.c. */
-int finte_path_resolve_flow(fflow_t *f, uint32_t need, const char *path,
-                            char *full, size_t cap);
 /* Resolve a normalized virtual path through an explicit namespace capability
  * (used by FS_RESOLVE and the user-space filesystem service). */
 int finte_path_resolve_cap(fflow_t *f, uint16_t ns_cap, uint32_t need,

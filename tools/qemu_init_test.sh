@@ -41,6 +41,7 @@ for pat in \
     '\[init\] fs escape-denial=OK' \
     '\[init\] fs cap-write-denial=OK' \
     '\[init\] fs bridge legacy open/exec=OK' \
+    '\[init\] fs bridge concurrent=OK' \
     '\[init\] fs write RPC OK' \
     '\[init\] fs rename RPC OK' \
     '\[init\] fs unlink RPC OK' \

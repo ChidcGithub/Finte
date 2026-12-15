@@ -113,25 +113,32 @@ map arbitrary physical memory or program arbitrary device registers.
   duplicate virtual paths cannot be bypassed or overwritten. Init policy
   composes named views (`view`/`mount`/`view=`) and `FS_BIND` routes legacy
   native/Linux open/stat/exec callers over explicit FS-service endpoint caps
-  with client uid/gid checks (`FS_OPEN_CRED`); unbound bootstrap/recovery flows
-  use the isolated `pathsvc.c` compatibility adapter. Startup roles grant
-  read-only namespace to ordinary native apps, write to the shell, and
-  explicit control to admin/test launchers. Init gets a read-only root
+  with client uid/gid checks (`FS_OPEN_CRED`). The kernel launcher also starts
+  a per-launch ring-3 FS service with the role view and installs request/reply
+  endpoints at reserved slots 30/31; each bridge request attaches a private
+  reply endpoint cap (extended `IPC_RECV_CAP`) so concurrent flows have
+  isolated replies. Unbound or stale-bound runtime path calls fail closed;
+  direct initrd loading is limited to the kernel launch bootstrap. Startup
+  roles grant read-only namespace to ordinary native apps, write to the shell,
+  and explicit control to admin/test launchers. Init gets a read-only root
   namespace plus scoped writable/mounted views for explicit delegation to a
   policy-marked filesystem service; root/subtree write/rename/unlink requires
   `READ|WRITE` on the matching mount and capability views, and mount roots
-  cannot be mutated.
+  cannot be mutated. Bound FS endpoint caps are explicit authority inherited
+  by forked children; masking a namespace cap does not narrow the service's
+  view.
 - **Resource-bound file operations.** Open file handles follow renames and are
   invalidated on unlink instead of retargeting a new pathname.
 - **Watchdog.** Three abnormal events lead to panic and power-off.
-- **No ambient path namespace in the core.** Paths are resolved by a helper
-  layer through a resource-bound namespace capability, not by the core object
-  table. Composite mount views, the compatibility adapter `pathsvc.c` and the
-  ring-3 `fs_svc` all check canonical paths, mount/root containment and rights;
-  `fs_svc` write/rename/unlink RPCs only succeed inside writable mounts
-  (`/tmp` and policy-mounted `/data` backed by bounded ramfs in the bootstrap
-  policy). Bound legacy callers traverse the service via `FS_BIND`; unbound
-  bootstrap/recovery flows retain the isolated adapter.
+- **No ambient path namespace in the core.** Paths are resolved by the ring-3
+  filesystem service through resource-bound namespace views/mount tables, not
+  by the core object table. Composite mount views and the low-level
+  `pathsvc.c` service primitives check canonical paths, mount/root containment
+  and rights; `fs_svc` write/rename/unlink RPCs only succeed inside writable
+  mounts (`/tmp` and policy-mounted `/data` backed by bounded ramfs in the
+  bootstrap policy). Launcher-installed per-role services and `FS_BIND`
+  endpoints route legacy callers through the service; unbound runtime callers
+  fail closed.
 - **Endpoint-scoped IPC and fail-closed discovery.** Paired
   `FINTE_NODE_ENDPOINT` capabilities carry independent `SEND`/`RECV`/`CONTROL`
   authority and are released with node refs: explicit close marks the peer

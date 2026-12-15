@@ -19,16 +19,15 @@ static int g_uart_ready;
 #define FLOW_STACK_BYTES (32u * 1024u)
 #define CTX_FRAME_BYTES 112u
 
-typedef struct page_link {
-    struct page_link *next;
-} page_link_t;
+typedef struct heap_block {
+    struct heap_block *next;
+    size_t pages;
+} heap_block_t;
 
 static uint8_t g_heap[ARM64_HEAP_BYTES] __attribute__((aligned(4096)));
 static size_t g_heap_used;
-static page_link_t *g_free_pages;
+static heap_block_t *g_free_blocks;
 static size_t g_free_page_count;
-static page_link_t *g_free_stacks;
-static size_t g_free_stack_count;
 
 static fcpu_t g_cpus[FINTE_MAX_CPUS];
 static fhal_ctx_t g_sched_ctx[FINTE_MAX_CPUS];
@@ -285,8 +284,7 @@ void hal_heap_info(uint64_t *used, uint64_t *total)
         return;
     }
     if (used) {
-        *used = g_heap_used - (uint64_t)g_free_page_count * 4096ull -
-                (uint64_t)g_free_stack_count * FLOW_STACK_BYTES;
+        *used = g_heap_used - (uint64_t)g_free_page_count * 4096ull;
     }
     if (total) {
         *total = ARM64_HEAP_BYTES;
@@ -298,41 +296,46 @@ void *hal_pages_alloc(size_t bytes)
     if (bytes == 0) {
         bytes = 4096;
     }
+    size_t pages = (bytes + FINTE_PAGE_SIZE - 1u) / FINTE_PAGE_SIZE;
+    size_t need = pages * FINTE_PAGE_SIZE;
     if (pmm_active()) {
-        size_t pages = (bytes + FINTE_PAGE_SIZE - 1u) / FINTE_PAGE_SIZE;
         uint64_t phys = pmm_alloc_pages(pages);
         if (!phys) {
             return NULL;
         }
         void *p = (void *)(uintptr_t)phys;
-        finte_memset(p, 0, pages * FINTE_PAGE_SIZE);
+        finte_memset(p, 0, need);
         return p;
     }
-    if (bytes == 4096 && g_free_pages) {
-        uint64_t flags = irq_save();
-        page_link_t *page = g_free_pages;
-        g_free_pages = page->next;
-        g_free_page_count--;
-        irq_restore(flags);
-        finte_memset(page, 0, 4096);
-        return page;
+    uint64_t flags = irq_save();
+    heap_block_t **pp = &g_free_blocks;
+    while (*pp) {
+        heap_block_t *block = *pp;
+        if (block->pages >= pages) {
+            *pp = block->next;
+            if (block->pages > pages) {
+                heap_block_t *rest =
+                    (heap_block_t *)((uintptr_t)block + need);
+                rest->pages = block->pages - pages;
+                rest->next = *pp;
+                *pp = rest;
+            }
+            g_free_page_count -= pages;
+            irq_restore(flags);
+            finte_memset(block, 0, need);
+            return block;
+        }
+        pp = &block->next;
     }
-    if (bytes == FLOW_STACK_BYTES && g_free_stacks) {
-        uint64_t flags = irq_save();
-        page_link_t *block = g_free_stacks;
-        g_free_stacks = block->next;
-        g_free_stack_count--;
+    size_t aligned = (g_heap_used + 4095u) & ~(size_t)4095u;
+    if (aligned + need > ARM64_HEAP_BYTES) {
         irq_restore(flags);
-        finte_memset(block, 0, bytes);
-        return block;
-    }
-    g_heap_used = (g_heap_used + 4095u) & ~(size_t)4095u;
-    if (g_heap_used + bytes > ARM64_HEAP_BYTES) {
         return NULL;
     }
-    void *p = &g_heap[g_heap_used];
-    g_heap_used += bytes;
-    finte_memset(p, 0, bytes);
+    void *p = &g_heap[aligned];
+    g_heap_used = aligned + need;
+    irq_restore(flags);
+    finte_memset(p, 0, need);
     return p;
 }
 
@@ -341,35 +344,40 @@ void hal_pages_free(void *ptr, size_t bytes)
     if (!ptr || bytes == 0) {
         return;
     }
-    if (pmm_active() && ((uintptr_t)ptr & 0xFFFu) == 0 &&
-        pmm_owns((uint64_t)(uintptr_t)ptr, bytes)) {
-        pmm_free_pages((uint64_t)(uintptr_t)ptr,
-                       (bytes + FINTE_PAGE_SIZE - 1u) / FINTE_PAGE_SIZE);
-        return;
-    }
-    if ((bytes & 0xFFFu) != 0) {
-        return;
-    }
+    size_t pages = (bytes + FINTE_PAGE_SIZE - 1u) / FINTE_PAGE_SIZE;
+    size_t span = pages * FINTE_PAGE_SIZE;
     uintptr_t page = (uintptr_t)ptr;
     uintptr_t base = (uintptr_t)g_heap;
+    if (pmm_active() && (page & 0xFFFu) == 0 &&
+        pmm_owns((uint64_t)page, span)) {
+        pmm_free_pages((uint64_t)page, pages);
+        return;
+    }
     if ((page & 0xFFFu) != 0 || page < base ||
-        page + bytes > base + ARM64_HEAP_BYTES) {
+        page + span > base + ARM64_HEAP_BYTES) {
         return;
     }
     uint64_t flags = irq_save();
-    if (bytes == FLOW_STACK_BYTES) {
-        page_link_t *link = (page_link_t *)ptr;
-        link->next = g_free_stacks;
-        g_free_stacks = link;
-        g_free_stack_count++;
-    } else {
-        for (size_t off = 0; off < bytes; off += 4096u) {
-            page_link_t *link = (page_link_t *)(page + off);
-            link->next = g_free_pages;
-            g_free_pages = link;
-            g_free_page_count++;
+    heap_block_t *blk = (heap_block_t *)ptr;
+    blk->pages = pages;
+    heap_block_t **pp = &g_free_blocks;
+    while (*pp && (uintptr_t)*pp < page) {
+        pp = &(*pp)->next;
+    }
+    blk->next = *pp;
+    *pp = blk;
+    /* Coalesce adjacent free blocks in address order. */
+    heap_block_t *cur = g_free_blocks;
+    while (cur && cur->next) {
+        uintptr_t end = (uintptr_t)cur + cur->pages * FINTE_PAGE_SIZE;
+        if (end == (uintptr_t)cur->next) {
+            cur->pages += cur->next->pages;
+            cur->next = cur->next->next;
+        } else {
+            cur = cur->next;
         }
     }
+    g_free_page_count += pages;
     irq_restore(flags);
 }
 

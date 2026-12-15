@@ -60,33 +60,6 @@ int finte_path_resolve_cap(fflow_t *f, uint16_t ns_cap, uint32_t need,
     return finte_namespace_resolve_cap(c.handle, path, need, full, cap);
 }
 
-int finte_path_resolve_flow(fflow_t *f, uint32_t need, const char *path,
-                            char *full, size_t cap)
-{
-    if (!f || !path || !full || cap == 0) {
-        return -1;
-    }
-    for (uint32_t i = 0; i < FINTE_MAX_CAPS; i++) {
-        if (!finte_cap_thread_slot_ok(f, (uint16_t)i)) {
-            continue;
-        }
-        fcap_t *c = &f->caps[i];
-        if (!finte_handle_valid(c->handle) ||
-            (finte_cap_thread_rights(f, c->rights) & need) != need) {
-            continue;
-        }
-        fnode_t *n = finte_node_get(c->handle);
-        if (!n || n->type != FINTE_NODE_NAMESPACE) {
-            continue;
-        }
-        if (finte_namespace_resolve_cap(c->handle, path, need, full, cap) ==
-            0) {
-            return 0;
-        }
-    }
-    return -1;
-}
-
 int finte_path_is_canonical(const char *full)
 {
     if (!full || full[0] != '/') {
@@ -141,18 +114,10 @@ int finte_path_stat_resolved(const char *full, fdfs_stat_t *out)
 
 int finte_path_stat_flow(fflow_t *f, const char *path, fdfs_stat_t *out)
 {
-    if (!f || !path || !*path || !out) {
+    if (!f || !path || !*path || !out || !finte_path_fs_bound(f)) {
         return -1;
     }
-    if (finte_path_fs_bound(f)) {
-        return finte_path_fs_stat(f, path, out);
-    }
-    char full[FDISK_PATH_MAX];
-    if (finte_path_resolve_flow(f, FINTE_R_READ, path, full, sizeof(full)) !=
-        0) {
-        return -1;
-    }
-    return finte_path_stat_resolved(full, out);
+    return finte_path_fs_stat(f, path, out);
 }
 
 int finte_path_ns_root_copy(fflow_t *f, uint16_t ns_cap, char *out,
@@ -460,6 +425,8 @@ static int fs_bridge_send(fflow_t *f, uint8_t op, uint8_t flags, uint32_t uid,
     return 0;
 }
 
+/* Each bridge request carries a private reply endpoint capability so
+ * concurrent bound flows never contend on one shared reply channel. */
 static int fs_bridge_rpc(fflow_t *f, uint8_t op, uint8_t flags, uint32_t uid,
                          uint32_t gid, const char *path, fmsg_t *out)
 {
@@ -470,23 +437,57 @@ static int fs_bridge_rpc(fflow_t *f, uint8_t op, uint8_t flags, uint32_t uid,
         f->fs_rep_cap < 0 || f->fs_rep_cap >= FINTE_MAX_CAPS) {
         return -1;
     }
+    if (finte_cap_check(f, (uint16_t)f->fs_req_cap, FINTE_R_SEND, NULL) < 0 ||
+        finte_cap_check(f, (uint16_t)f->fs_rep_cap, FINTE_R_RECV, NULL) < 0) {
+        return -1;
+    }
     uint32_t tag = fs_bridge_next_tag();
-    if (fs_bridge_send(f, op, flags, uid, gid, path, tag) != 0) {
+    fhandle_t recv_ep = FINTE_HANDLE_NONE;
+    fhandle_t send_ep = FINTE_HANDLE_NONE;
+    if (finte_endpoint_create_pair("fs-bridge-reply", 1, &recv_ep,
+                                   &send_ep) != 0) {
+        return -1;
+    }
+    int recv_slot = finte_cap_install(f, recv_ep, FINTE_R_RECV);
+    if (recv_slot < 0) {
+        finte_node_unref(recv_ep);
+        finte_node_unref(send_ep);
+        return -1;
+    }
+    int send_slot =
+        finte_cap_install(f, send_ep, FINTE_R_SEND | FINTE_R_GRANT);
+    if (send_slot < 0) {
+        (void)finte_cap_drop_index(f, (uint16_t)recv_slot);
+        finte_node_unref(send_ep);
+        return -1;
+    }
+    fmsg_t grant;
+    finte_memset(&grant, 0, sizeof(grant));
+    grant.tag = tag;
+    grant.cap_count = 1;
+    grant.caps[0] = (uint16_t)send_slot;
+    fret_t gr = finte_chan_send(f, (uint16_t)f->fs_req_cap, &grant, 0);
+    (void)finte_cap_drop_index(f, (uint16_t)send_slot);
+    if (finte_failed(gr) || fs_bridge_send(f, op, flags, uid, gid, path, tag) != 0) {
+        (void)finte_cap_drop_index(f, (uint16_t)recv_slot);
         return -1;
     }
     for (int tries = 0; tries < 8; tries++) {
         finte_memset(out, 0, sizeof(*out));
-        fret_t r = finte_chan_recv(f, (uint16_t)f->fs_rep_cap, out, 0);
+        fret_t r = finte_chan_recv(f, (uint16_t)recv_slot, out, 0);
         if (finte_failed(r)) {
+            (void)finte_cap_drop_index(f, (uint16_t)recv_slot);
             return -1;
         }
         if (out->tag == tag) {
+            (void)finte_cap_drop_index(f, (uint16_t)recv_slot);
             return 0;
         }
         for (uint8_t i = 0; i < out->cap_count; i++) {
             (void)finte_cap_drop_index(f, out->caps[i]);
         }
     }
+    (void)finte_cap_drop_index(f, (uint16_t)recv_slot);
     return -1;
 }
 

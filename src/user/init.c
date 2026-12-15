@@ -340,6 +340,13 @@ static int spawn_service(struct service *s)
             if (i == srv_req || i == srv_rep) {
                 continue;
             }
+            /* Keep the one-shot launcher FS bridge endpoints through exec so
+             * the child can load its program image through the service. Each
+             * service drops all unused capabilities after exec. */
+            if (i == (int)FINTE_ABI_FS_BRIDGE_REQ_CAP ||
+                i == (int)FINTE_ABI_FS_BRIDGE_REP_CAP) {
+                continue;
+            }
             if (s->is_driver && i == INIT_DEVMGR_CAP) {
                 continue;
             }
@@ -765,6 +772,64 @@ static int run_fs_bridge_test(struct service *fs)
                : -1;
 }
 
+static int bridge_reader_child(int req, int rep)
+{
+    if (fs_bind(req, rep) != 0) {
+        _exit(30);
+    }
+    for (int i = 0; i < CAP_MAX_SLOTS; i++) {
+        if (i == req || i == rep || i == INIT_CONSOLE_CAP) {
+            continue;
+        }
+        (void)cap_drop(i);
+    }
+    for (int round = 0; round < 4; round++) {
+        int fd = open("/hello.txt", O_RDONLY);
+        char buf[2];
+        if (fd < 0 || read(fd, buf, sizeof(buf)) != 2 ||
+            buf[0] != 'H' || buf[1] != 'e') {
+            _exit(31);
+        }
+        close(fd);
+    }
+    _exit(0);
+}
+
+/* Two bound children issue legacy opens concurrently through one shared FS
+ * request endpoint; each reply must arrive on its private endpoint cap. */
+static int run_fs_bridge_concurrent_test(struct service *fs)
+{
+    if (!fs || fs->req_cap < 0 || fs->rep_cap < 0) {
+        return -1;
+    }
+    int req = fs->req_cap;
+    int rep = fs->rep_cap;
+    int pids[2] = { -1, -1 };
+    for (int i = 0; i < 2; i++) {
+        int pid = fork();
+        if (pid < 0) {
+            for (int j = 0; j < i; j++) {
+                int status = -1;
+                (void)waitpid(pids[j], &status, 0);
+            }
+            return -1;
+        }
+        if (pid == 0) {
+            bridge_reader_child(req, rep);
+        }
+        pids[i] = pid;
+    }
+    int ok = 1;
+    for (int i = 0; i < 2; i++) {
+        int status = -1;
+        int r = waitpid(pids[i], &status, 0);
+        if (r != pids[i] || status != 0) {
+            ok = 0;
+        }
+    }
+    return ok ? 0 : -1;
+}
+
 static int run_auth_probe(void)
 {
     int pid = fork();
@@ -1106,6 +1171,12 @@ static int selftest_run(void)
         printf("[init] fs bridge legacy open/exec=OK\n");
     } else {
         printf("[init] FAIL fs bridge legacy open/exec\n");
+        failed = 1;
+    }
+    if (run_fs_bridge_concurrent_test(fs) == 0) {
+        printf("[init] fs bridge concurrent=OK\n");
+    } else {
+        printf("[init] FAIL fs bridge concurrent\n");
         failed = 1;
     }
 

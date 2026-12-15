@@ -481,11 +481,13 @@ $(BUILD)/usersh.marker:
 
 $(BUILD)/initrd-usersh.bin: $(wildcard src/ramdisk/*) $(BUILD)/sh.elf \
                              $(BUILD)/ucat.elf $(BUILD)/wc.elf \
+                             $(BUILD)/fs_svc.elf \
                              $(BUILD)/usersh.marker tools/mkinitrd.py
 	$(PYTHON) tools/mkinitrd.py --dir src/ramdisk --out $@ \
 	  --extra sh.elf=$(BUILD)/sh.elf \
 	  --extra ucat.elf=$(BUILD)/ucat.elf \
 	  --extra wc.elf=$(BUILD)/wc.elf \
+	  --extra fs_svc.elf=$(BUILD)/fs_svc.elf \
 	  --extra usersh=$(BUILD)/usersh.marker
 
 $(BUILD)/finte-usersh.img: $(BUILD)/boot.bin $(BUILD)/stage2.bin \
@@ -584,9 +586,11 @@ $(BUILD)/sdk_probe_arm64.elf: $(BUILD)/sdk_probe.elf
 	@test -f $@
 
 $(BUILD)/initrd-sdk.bin: $(wildcard src/ramdisk/*) $(BUILD)/sdk_probe.elf \
+                          $(BUILD)/fs_svc.elf \
                           $(BUILD)/boot-init.marker tools/mkinitrd.py
 	$(PYTHON) tools/mkinitrd.py --dir src/ramdisk --out $@ \
 	  --extra init.elf=$(BUILD)/sdk_probe.elf \
+	  --extra fs_svc.elf=$(BUILD)/fs_svc.elf \
 	  --extra boot-init=$(BUILD)/boot-init.marker
 
 $(BUILD)/finte-sdk.img: $(BUILD)/boot.bin $(BUILD)/stage2.bin \
@@ -834,7 +838,8 @@ $(BUILD)/initrd-linux.bin: $(wildcard src/ramdisk/*) $(BUILD)/musl_hello.elf \
                            $(BUILD)/musl_stack.elf \
                            $(BUILD)/musl_suid_driver.elf \
                            $(BUILD)/linux-negative.elf \
-                           $(BUILD)/linux-sigthread.elf tools/mkinitrd.py
+                           $(BUILD)/linux-sigthread.elf $(BUILD)/fs_svc.elf \
+                           tools/mkinitrd.py
 	$(PYTHON) tools/mkinitrd.py --dir src/ramdisk --out $@ \
 	  --extra musl_hello.elf=$(BUILD)/musl_hello.elf \
 	  --extra musl_pthread.elf=$(BUILD)/musl_pthread.elf \
@@ -842,7 +847,8 @@ $(BUILD)/initrd-linux.bin: $(wildcard src/ramdisk/*) $(BUILD)/musl_hello.elf \
 	  --extra musl_suid_driver.elf=$(BUILD)/musl_suid_driver.elf \
 	  --extra musl_stack.elf=$(BUILD)/musl_stack.elf \
 	  --extra linux_negative.elf=$(BUILD)/linux-negative.elf \
-	  --extra linux-sigthread.elf=$(BUILD)/linux-sigthread.elf
+	  --extra linux-sigthread.elf=$(BUILD)/linux-sigthread.elf \
+	  --extra fs_svc.elf=$(BUILD)/fs_svc.elf
 
 $(BUILD)/finte-linux.img: $(BUILD)/boot.bin $(BUILD)/stage2.bin \
                           $(BUILD)/kernel64.bin $(BUILD)/initrd-linux.bin \
