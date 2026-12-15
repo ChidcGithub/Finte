@@ -61,7 +61,8 @@ success it writes the 48-byte structure and zero-fills trailing bytes up to
 `CAPABILITIES` (0), `CHANNELS` (1), `ENDPOINTS` (2), `TAGS` (3),
 `SERVICE_DISCOVERY` (4), `SERVICE_AUDIT` (5), `FS_SERVICE` (6), `DEVICES` (7),
 `SIGNALS` (8), `MMAP` (9), `PIPES` (10), `NETWORK` (11), `SWAP` (12),
-`THREADS` (13), `FLOW_GROUPS` (14).
+`THREADS` (13), `FLOW_GROUPS` (14), `THREAD_CAPS` (15) (supported mask
+`0xffff`).
 Userlib exposes `finte_abi_query`, `finte_abi_query_ex` and
 `finte_abi_require` (`make sdk-test` and init selftests exercise positive and
 negative negotiation on x86_64 and arm64).
@@ -355,7 +356,7 @@ syscall verbs and `<thread.h>` wrappers:
 
 | Syscall | Arguments | Result |
 | ---: | --- | --- |
-| 231 `THREAD_CREATE` | `entry`, `arg`, `stack_top`, `flags=0` | new Thread ID (>0) or -1 |
+| 231 `THREAD_CREATE` | `entry`, `arg`, `stack_top`, `flags`, `cap_slots`, `cap_rights` | new Thread ID (>0) or -1 |
 | 232 `THREAD_JOIN` | `tid`, `out_code*` | 0 after exit or -1; writes per-Thread exit code |
 | 233 `THREAD_EXIT` | `code` | does not return; exits calling Thread only |
 | 234 `FLOW_SELF_CAP` | `rights` | cap slot for caller's Flow (`READ\|CONTROL\|SIGNAL\|GRANT` subset) |
@@ -381,7 +382,19 @@ not return (call `THREAD_EXIT`) while the `<thread.h>` wrapper supplies a
 trampoline that calls `fn(arg)` and exits the Thread with code 0. Thread IDs
 are 1-based; new Threads receive the next free ID + 1. Threads share their
 Flow's address space, file table and capability table; creating a Thread grants
-no authority. Each Thread has an independent user TLS base (`THREAD_SET_TLS`
+no authority. `flags` bit 0 (`FINTE_THREAD_CREATE_RESTRICT`) enables per-Thread
+capability restrictions: `cap_slots` (a4) is a 32-bit mask of Flow capability
+slots the Thread may see, and `cap_rights` (a5) is a rights ceiling
+(`FINTE_R_*` subset of `0x3fff`; invalid high bits are rejected). Restrictions
+are intersected with the creator's own restrictions, inherited by child Threads
+and cannot be widened; when bit 0 is clear, a4/a5 are ignored and the Thread
+inherits the creator's restrictions. Every capability check applies the slot
+mask and intersects the stored rights with the ceiling; `finte_cap_check`
+returns the effective narrowed rights, grants/derived copies preserve only
+those rights, capability installs choose visible free slots and narrow stored
+rights to the ceiling, and hidden slots cannot be dropped/masked/revoked.
+`THREAD_CREATE` always inherits the creator's blocked signal mask as well.
+Each Thread has an independent user TLS base (`THREAD_SET_TLS`
 239 / `THREAD_GET_TLS` 256; x86_64 IA32_FS_BASE / arm64 TPIDR_EL0) restored by
 the scheduler on every Thread switch; a new Thread starts with TLS base 0 and
 `thread_set_tls()` rejects non-user/out-of-range bases. Signal state is also
@@ -403,12 +416,14 @@ Native ring-3 additions for Thread/Flow/Flow-group control:
 - syscalls `223`-`229` (`FLOW_GROUP_*`), `231`-`238` (`THREAD_*`,
   `FLOW_SELF_CAP`, `FLOW_INFO_CAP`, `FLOW_SUSPEND_CAP`, `FLOW_RESUME_CAP`,
   `FLOW_TERMINATE_CAP`) and `239`/`256` (`THREAD_SET_TLS`/`THREAD_GET_TLS`)
-  expose the core Thread and Flow lifecycle plus per-Thread TLS base and
-  signal state with capability/user-range checks; userlib wrappers live in
-  `<thread.h>` and the ABI probe checks Flow self-cap/info. The `thread.elf`
+  expose the core Thread and Flow lifecycle plus per-Thread TLS base, signal
+  state and capability restriction masks with capability/user-range checks;
+  userlib wrappers live in `<thread.h>` (`thread_create_restricted`), and the
+  ABI probe checks Flow self-cap/info. The `thread.elf`
   test in the x86/arm64 process ABI suite covers Thread create/join/exit
   codes, per-Thread TLS base isolation, blocked signal-mask inheritance and
-  delivery isolation across switches, process exit and fatal fault sibling
+  delivery isolation, slot/rights restriction isolation and nested-Thread
+  inheritance across switches, process exit and fatal fault sibling
   cancellation, Flow suspend/resume/terminate and Flow Groups over a
   transferred child Flow capability;
 - syscall `15` (`SERVICE_REG`) accepts an optional `a3` client-rights mask so a

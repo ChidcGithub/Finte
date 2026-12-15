@@ -22,6 +22,8 @@ static fthread_t *thread_alloc(fflow_t *f)
         t->flow = f;
         t->priority = 0;
         t->quantum = FINTE_FUEL_QUANTUM;
+        t->cap_slots = FINTE_CAP_SLOTS_ALL;
+        t->cap_rights = FINTE_R_ALL;
         uint32_t ncpu = hal_cpu_count();
         if (ncpu == 0) {
             ncpu = 1;
@@ -508,7 +510,8 @@ static fret_t flow_thread_create_impl(fhandle_t flow, const char *name,
                                       uint32_t priority, uint32_t cpu,
                                       int user_thread, uint64_t user_entry,
                                       uint64_t user_arg, uint64_t user_stack,
-                                      uint32_t sig_mask, uint32_t *out_id)
+                                      uint32_t sig_mask, uint32_t cap_slots,
+                                      uint32_t cap_rights, uint32_t *out_id)
 {
     (void)name;
     if (!entry) {
@@ -564,6 +567,8 @@ static fret_t flow_thread_create_impl(fhandle_t flow, const char *name,
     t->id = (uint32_t)id;
     t->entry = entry;
     t->arg = arg;
+    t->cap_slots = cap_slots;
+    t->cap_rights = cap_rights & FINTE_R_ALL;
     if (user_thread) {
         t->user_entry = user_entry;
         t->user_arg = user_arg;
@@ -612,18 +617,34 @@ fret_t finte_flow_thread_create(fhandle_t flow, const char *name,
                                 uint32_t *out_id)
 {
     return flow_thread_create_impl(flow, name, entry, arg, priority, cpu, 0,
-                                   0, 0, 0, 0, out_id);
+                                   0, 0, 0, 0, FINTE_CAP_SLOTS_ALL,
+                                   FINTE_R_ALL, out_id);
+}
+
+fret_t finte_flow_thread_create_restricted(fhandle_t flow, const char *name,
+                                           fthread_entry_t entry, void *arg,
+                                           uint32_t priority, uint32_t cpu,
+                                           uint32_t cap_slots,
+                                           uint32_t cap_rights,
+                                           uint32_t *out_id)
+{
+    if ((cap_rights & ~FINTE_R_ALL) != 0) {
+        return finte_ret(FINTE_ERR_INVAL, 0);
+    }
+    return flow_thread_create_impl(flow, name, entry, arg, priority, cpu, 0,
+                                   0, 0, 0, 0, cap_slots, cap_rights, out_id);
 }
 
 fret_t finte_flow_thread_create_user(fhandle_t flow, fthread_entry_t entry,
                                      uint64_t user_entry, uint64_t user_arg,
                                      uint64_t user_stack, uint32_t priority,
                                      uint32_t cpu, uint32_t sig_mask,
+                                     uint32_t cap_slots, uint32_t cap_rights,
                                      uint32_t *out_id)
 {
     return flow_thread_create_impl(flow, "user-thread", entry, NULL, priority,
                                    cpu, 1, user_entry, user_arg, user_stack,
-                                   sig_mask, out_id);
+                                   sig_mask, cap_slots, cap_rights, out_id);
 }
 
 fret_t finte_flow_thread_join(fhandle_t flow, uint32_t thread_id,

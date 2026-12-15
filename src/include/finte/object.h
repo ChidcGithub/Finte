@@ -127,6 +127,11 @@ struct fthread {
     uint64_t initial_fs_base;
     uint64_t linux_frame[20];
     uint8_t linux_frame_valid;
+    /* Immutable per-Thread capability view over the Flow capability table:
+     * bit i of cap_slots permits Flow slot i and cap_rights is the rights
+     * ceiling applied to every check and derived install. */
+    uint32_t cap_slots;
+    uint32_t cap_rights;
     /* Per-Thread signal state: blocked/saved masks, alternate stack and the
      * saved trap frame restored by SIGRETURN. Handlers/dispositions and
      * pending signals remain Flow/process-wide in fproc_t. */
@@ -406,14 +411,22 @@ fret_t finte_flow_thread_create(fhandle_t flow, const char *name,
                                 fthread_entry_t entry, void *arg,
                                 uint32_t priority, uint32_t cpu,
                                 uint32_t *out_id);
+fret_t finte_flow_thread_create_restricted(fhandle_t flow, const char *name,
+                                           fthread_entry_t entry, void *arg,
+                                           uint32_t priority, uint32_t cpu,
+                                           uint32_t cap_slots,
+                                           uint32_t cap_rights,
+                                           uint32_t *out_id);
 /* Create a user-mode Thread in an existing Flow. The kernel entry trampoline
  * switches to the Flow's shared address space and enters EL0/ring 3 at
  * user_entry with user_arg in the first argument register and user_stack as
- * the initial stack pointer. */
+ * the initial stack pointer. cap_slots/cap_rights are the inherited and
+ * intersected per-Thread capability restrictions. */
 fret_t finte_flow_thread_create_user(fhandle_t flow, fthread_entry_t entry,
                                      uint64_t user_entry, uint64_t user_arg,
                                      uint64_t user_stack, uint32_t priority,
                                      uint32_t cpu, uint32_t sig_mask,
+                                     uint32_t cap_slots, uint32_t cap_rights,
                                      uint32_t *out_id);
 fret_t finte_flow_thread_join(fhandle_t flow, uint32_t thread_id,
                               int *exit_code);
@@ -465,6 +478,7 @@ int finte_cap_install(fflow_t *f, fhandle_t h, uint32_t rights);
 int finte_cap_install_scoped(fflow_t *f, fhandle_t h, uint32_t rights,
                              uint64_t offset, uint64_t length);
 int finte_cap_install_cap(fflow_t *f, const fcap_t *cap);
+int finte_cap_install_cap_at(fflow_t *f, uint16_t slot, const fcap_t *cap);
 int finte_cap_install_arena_pages(fflow_t *f, fhandle_t arena,
                                   uint32_t first_page, uint32_t pages,
                                   uint32_t rights);
@@ -472,6 +486,8 @@ int finte_cap_drop_index(fflow_t *f, uint16_t cap);
 int finte_cap_mask_type(fflow_t *f, uint32_t node_type, uint32_t keep_rights);
 int finte_cap_revoke(fflow_t *f, uint16_t cap);
 int finte_cap_check(fflow_t *f, uint16_t cap, uint32_t need, fcap_t *out);
+int finte_cap_thread_slot_ok(fflow_t *f, uint16_t cap);
+uint32_t finte_cap_thread_rights(fflow_t *f, uint32_t rights);
 void finte_cap_drop_all(fflow_t *f);
 int finte_cap_free_slots(fflow_t *f);
 

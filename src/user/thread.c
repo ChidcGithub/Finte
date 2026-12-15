@@ -18,6 +18,69 @@ static volatile unsigned long long g_tls_worker = 0x2222ull;
 static volatile int g_tls_worker_ok;
 static volatile int g_sig_usr1_count;
 static int g_sig_worker_ok;
+static int g_cap_ro_slot;
+static int g_cap_self_slot;
+static volatile int g_cap_nested_ok;
+
+struct cap_worker_arg {
+    int ok;
+    int nested_ok;
+    int ro_slot;
+    int self_slot;
+    void *nested_stack;
+};
+
+static void worker_cap_nested(void *arg)
+{
+    (void)arg;
+    finte_flow_info_t info;
+    g_cap_nested_ok =
+        flow_info_cap(g_cap_ro_slot, &info) == 0 &&
+        flow_info_cap(g_cap_self_slot, &info) < 0;
+}
+
+static void worker_cap_slots(void *arg)
+{
+    struct cap_worker_arg *st = (struct cap_worker_arg *)arg;
+    finte_flow_info_t info;
+    int good = flow_info_cap(st->ro_slot, &info) == 0 &&
+               flow_info_cap(st->self_slot, &info) < 0 &&
+               cap_drop(st->self_slot) < 0 &&
+               flow_self_cap(CAP_RIGHT_READ) < 0;
+    g_cap_nested_ok = 0;
+    int tid = thread_create(worker_cap_nested, NULL, st->nested_stack);
+    if (tid <= 0) {
+        good = 0;
+    } else {
+        int code = -1;
+        if (thread_join(tid, &code) != 0 || code != 0 ||
+            !g_cap_nested_ok) {
+            good = 0;
+        }
+    }
+    st->ok = good;
+    st->nested_ok = g_cap_nested_ok;
+}
+
+static void worker_cap_rights(void *arg)
+{
+    struct cap_worker_arg *st = (struct cap_worker_arg *)arg;
+    finte_flow_info_t info;
+    int good = flow_info_cap(st->ro_slot, &info) == 0 &&
+               flow_info_cap(st->self_slot, &info) == 0;
+    char marker = 'X';
+    if (fuser_syscall(FINTE_SYS_WRITE, (long)&marker, 1, 0) >= 0) {
+        good = 0; /* console WRITE is outside the READ-only ceiling */
+    }
+    int installed = flow_self_cap(CAP_RIGHT_READ | CAP_RIGHT_CONTROL);
+    if (installed < 0 || flow_info_cap(installed, &info) != 0) {
+        good = 0;
+    }
+    if (installed >= 0) {
+        (void)cap_drop(installed);
+    }
+    st->ok = good;
+}
 
 #define THREAD_SIGUSR1 10
 #define THREAD_SIG_BLOCK 0
@@ -277,6 +340,72 @@ int main(void)
         check(flow_suspend_cap(ro) < 0, "suspend needs CONTROL right");
     }
     check(flow_self_cap(CAP_RIGHT_WRITE) < 0, "flow cap rejects WRITE");
+
+    /* Per-Thread capability restrictions: slot visibility and rights ceiling
+     * are enforced on checks/installs, inherited by nested Threads, and do not
+     * widen the main Thread. */
+    g_cap_ro_slot = ro;
+    g_cap_self_slot = self;
+    if (ro >= 0 && self >= 0) {
+        void *stack_slots = alloc_stack();
+        void *stack_nested = alloc_stack();
+        void *stack_rights = alloc_stack();
+        check(stack_slots && stack_nested && stack_rights,
+              "map capability-test stacks");
+        if (stack_slots && stack_nested && stack_rights) {
+            check(thread_create_restricted(worker_arg, NULL, stack_rights,
+                                           FINTE_THREAD_CAP_ALL_SLOTS,
+                                           0x4000u) < 0,
+                  "reject invalid capability rights");
+            check(fuser_syscall6(
+                      FINTE_SYS_THREAD_CREATE, (long)worker_arg, 0,
+                      (long)stack_rights,
+                      FINTE_THREAD_CREATE_RESTRICT,
+                      (long)FINTE_THREAD_CAP_ALL_SLOTS, 0x4000) < 0,
+                  "kernel rejects invalid restriction rights");
+            struct cap_worker_arg slots = {
+                .ok = 0,
+                .nested_ok = 0,
+                .ro_slot = ro,
+                .self_slot = self,
+                .nested_stack = stack_nested,
+            };
+            int tid = thread_create_restricted(
+                worker_cap_slots, &slots, stack_slots,
+                (unsigned)(1u << ro), CAP_RIGHT_READ);
+            check(tid > 0, "create slot-restricted worker");
+            int code = -1;
+            check(thread_join(tid, &code) == 0 && code == 0,
+                  "join slot-restricted worker");
+            check(slots.ok == 1,
+                  "slot restriction enforced and inherited");
+            check(slots.nested_ok == 1,
+                  "nested thread inherits slot restriction");
+            struct cap_worker_arg rights = {
+                .ok = 0,
+                .nested_ok = 0,
+                .ro_slot = ro,
+                .self_slot = self,
+                .nested_stack = NULL,
+            };
+            tid = thread_create_restricted(
+                worker_cap_rights, &rights, stack_rights,
+                FINTE_THREAD_CAP_ALL_SLOTS, CAP_RIGHT_READ);
+            check(tid > 0, "create rights-restricted worker");
+            code = -1;
+            check(thread_join(tid, &code) == 0 && code == 0,
+                  "join rights-restricted worker");
+            check(rights.ok == 1,
+                  "rights ceiling enforced on checks and installs");
+            check(flow_info_cap(self, &info) == 0 &&
+                      flow_info_cap(ro, &info) == 0,
+                  "main capabilities remain unrestricted");
+        }
+        free_stack(stack_slots);
+        free_stack(stack_nested);
+        free_stack(stack_rights);
+    }
+
     int ch = channel_create();
     check(ch >= 0, "channel create for flow cap transfer");
 

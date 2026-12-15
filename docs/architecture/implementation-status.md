@@ -14,9 +14,9 @@
   event/PRI/SYNC/GERROR interrupt discovery, shared-line/GERROR handling and
   dual live dynamic-SMMU probe, writable user-space filesystem-service
   delegation (scoped `/tmp` ramfs namespace, write/rename/unlink RPCs),
-  per-Thread TLS base and signal state (masks, Linux-compat altstacks and
-  saved signal frames), and **T5.4** governance ADRs/documentation consistency
-  gate/CI test-layer
+  per-Thread TLS base/signal state (masks, Linux-compat altstacks, saved signal
+  frames) and capability restriction masks, and **T5.4** governance
+  ADRs/documentation consistency gate/CI test-layer
   mapping. Unsupported architecture-specific behavior, live concurrent
   multi-SMMU/>4 GiB/wider-SID/MSI validation, physical arm64 qualification
   and partial user-ABI exposure remain documented as limits.
@@ -78,7 +78,7 @@
 | --- | --- | --- | --- |
 | ABI versioning, feature negotiation and frozen header | Added canonical `src/include/finte/abi.h` (packaged as SDK `<finte_abi.h>`) defining ABI major/minor 1.0 independent of kernel release, magic, frozen `FINTE_SYS_*` numbers (max 270), `FINTE_ABI_FEATURE_*` bits, `finte_abi_info_t` (48 bytes, fields magic/kernel_version/abi_major/abi_minor/struct_size/pointer_bits/page_size/max_syscall/features/flags). Added syscall 222 `ABI_INFO` handler: checks requested major, required feature mask, buffer size 48..4096; writes info and zero-fills forward-compatible tail. Added userlib `finte_abi_query`/`finte_abi_query_ex`/`finte_abi_require`. | `src/include/finte/{abi.h,process.h}`, `src/core/process.c`, `src/user/lib/include/finte_abi.h`, `src/user/lib/abi.c` | Host `ABI contract` test (30 host tests total); `make sdk-test` rejects wrong major/unsupported feature/short buffer and checks forward tail zero-fill; `make init-test`/`make driver-test` and arm64 init report `[init] abi=OK`. |
 | Register/syscall/capability ABI documentation and contract tests | Documented frozen x86_64 (`int 0x80`, rax + rdi/rsi/rdx/r10/r8/r9, return rax) and AArch64 (`svc #0`, x8 + x0..x5, return x0) conventions, single-register negative error semantics, 16-bit Flow cap indices, per-object allowed-rights masks, inheritance/service/device/endpoint rules, structure-freezing rules, versioning/migration policy and remaining limits. Host `ABI contract` verifies structure size, feature mask, magic/max constants and every published `FINTE_SYS_*` number against the kernel `FPROC_SYS_*` definitions. | `docs/abi.md`, `docs/fnka/kernel/syscall-abi.md`, `docs/sdk.md`, `src/user/syscall.h`, `src/tests/test_main.c` | `make test`: 30 passed, 0 failed; `./build/finte selfcheck`: 9 sections/435 checks; SDK probe QEMU run. |
-| Self-contained SDK assembly and sample app | Added `tools/mksdk.py` (`make sdk`) assembling headers (canonical `finte_abi.h` + libc/service/device/thread/raw-syscall headers), x86_64/aarch64 `libfinte` archives, linker scripts, example source, docs, `manifest.json` and `ABI_VERSION`. Added `sdk/examples/abi_probe.c`, `sdk/README.md`, `docs/sdk.md`, `tools/build_sdk_app.sh` (builds both arches using only SDK include/lib/linker with `-Werror`) and `tools/qemu_sdk_test.sh` (dedicated shell-less BIOS/initrd boots SDK-built app as init.elf). | `tools/mksdk.py`, `tools/build_sdk_app.sh`, `tools/qemu_sdk_test.sh`, `sdk/examples/abi_probe.c`, `sdk/README.md`, `docs/sdk.md`, `Makefile` | `make sdk-test`: `native SDK ABI test: OK` with `[sdk] abi query=OK abi=1.0 max=270 features=0x7fff`, `require=OK`, `reject=OK`, `tail=OK`, `endpoints/tags=OK`, `namespace=OK`, `service audit=OK`, `flow=OK`, `[sdk] PASS`, `[boot] init SUCCESS`, no shell; arm64 sample link verified (ELF build). |
+| Self-contained SDK assembly and sample app | Added `tools/mksdk.py` (`make sdk`) assembling headers (canonical `finte_abi.h` + libc/service/device/thread/raw-syscall headers), x86_64/aarch64 `libfinte` archives, linker scripts, example source, docs, `manifest.json` and `ABI_VERSION`. Added `sdk/examples/abi_probe.c`, `sdk/README.md`, `docs/sdk.md`, `tools/build_sdk_app.sh` (builds both arches using only SDK include/lib/linker with `-Werror`) and `tools/qemu_sdk_test.sh` (dedicated shell-less BIOS/initrd boots SDK-built app as init.elf). | `tools/mksdk.py`, `tools/build_sdk_app.sh`, `tools/qemu_sdk_test.sh`, `sdk/examples/abi_probe.c`, `sdk/README.md`, `docs/sdk.md`, `Makefile` | `make sdk-test`: `native SDK ABI test: OK` with `[sdk] abi query=OK abi=1.0 max=270 features=0xffff`, `require=OK`, `reject=OK`, `tail=OK`, `endpoints/tags=OK`, `namespace=OK`, `service audit=OK`, `flow=OK`, `[sdk] PASS`, `[boot] init SUCCESS`, no shell; arm64 sample link verified (ELF build). |
 | Docs/CI and counts | Updated ABI/syscall/userlib/SDK/testing/architecture/status docs, README/UPDATE; added `make sdk`, `make sdk-test` and CI step; updated host test count to 30 while kernel self-check stays 9 sections/435 checks. | `.github/workflows/build.yml`, `Makefile`, `docs/**`, `README.md` | All commands in verification block below executed. |
 
 ## Implemented in this pass — Phase 5 T5.2 Linux compatibility runtime boundary
@@ -137,11 +137,19 @@
 | Scoped writable namespace delegation and `fs_svc` RPCs | Kernel `FPROC_ROLE_INIT` bundle now installs cap 3 as a scoped writable namespace rooted at `/tmp` in addition to read-only root cap 0, write-only console cap 1 and devmgr cap 2; root namespace remains read-only and bootstrap self-check verifies root write denial and `/tmp` scope. Init policy supports `service <name> <program> <limit> [writable]` and preserves cap 3 only for the marked service (`fs_svc.elf`); other services keep read-only root only. `fs_svc` serves read paths via cap 0 and write/create/rename/unlink via cap 3: `O:W`, `D:<path>|<data>` bounded write, `R:<from>|<to>` rename, `U:<path>` unlink, `W:` scoped write probe, plus existing `O:R`/`S`/legacy read; mutations outside the delegated view fail closed. Exec-ABI probe running `init.elf` without cap 3 skips writable expectations and still passes its read-only selftest. | `src/core/process.c`, `src/user/init.c`, `src/user/fs_svc.c`, `src/ramdisk/init.policy`, `src/ramdisk/init.driver.policy` | `make init-test` (`fs write RPC OK`, `fs rename RPC OK`, `fs unlink RPC OK`, `fs write-escape-denial=OK`, restart write/unlink OK, `[init] PASS`); arm64 direct/driver/UEFI paths PASS; `drvhost` x86 driver test continues PASS. |
 | Host/kernel tests, docs and build | Added host test `filesystem service primitives` (32 host tests total) and kernel self-check writable path/mutation checks (435 checks/9 sections); updated `tools/qemu_init_test.sh` markers; fixed arm64 initrd Makefile dependencies on `src/ramdisk/*`; added `-Os` object rules for `ramfs.c`/`disk.c` to preserve the x86 BIOS kernel window; updated services/ABI/syscall/architecture/status/README/UPDATE/testing/security/threat/ADR-004 docs; updated the SDK ABI probe to verify read-only root cap 0 denial and scoped cap 3 `/tmp` escape denial. | `src/tests/test_main.c`, `src/core/selftest.c`, `tools/qemu_init_test.sh`, `Makefile`, `sdk/examples/abi_probe.c`, `docs/**`, `README.md`, `docs/UPDATE.md` | `make test`: 32 passed; `make selfcheck`/arm64 self-check: 9 sections/435 checks; `make init-test`/`driver-test`/`arm64-*`/`abi-test`/`sdk-test` verification below. |
 
+## Implemented in this pass — per-Thread capability restrictions
+
+| Area | Change | Key files | Verification |
+| --- | --- | --- | --- |
+| Per-Thread restriction metadata and central enforcement | Added immutable `fthread_t.cap_slots` (32-bit visible Flow capability-slot mask) and `cap_rights` (rights ceiling, default `FINTE_CAP_SLOTS_ALL`/`FINTE_R_ALL`). `finte_cap_check` applies the slot mask and intersects stored rights with the ceiling, returning effective narrowed rights; grants/derived copies preserve only effective rights; `finte_cap_install` selects visible free slots and narrows stored rights; `finte_cap_revoke` requires visible slot + effective `CONTROL`; `CAP_DROP`/cap-mask/direct namespace/console/signal/service scans honor restrictions. Added exact-slot fork copying (`finte_cap_install_cap_at`) so fork preserves capability indices and restriction masks; child Threads inherit/intersect creator masks. | `src/include/finte/{abi.h,base.h,object.h}`, `src/core/{cap.c,flow.c,process.c,verb.c,pathsvc.c,service.c}` | Host `flow threads/fuel` restriction assertions (effective rights, hidden slot denial, narrowed install, visible-only masking) and `ABI contract` pass; `make test` 32 passed. |
+| Native ABI, userlib and SDK | `THREAD_CREATE` (231) accepts flag bit 0 `FINTE_THREAD_CREATE_RESTRICT` with a4 `cap_slots` and a5 `cap_rights`; invalid flag/rights bits are rejected, creators cannot widen their own restrictions, and `thread_create_restricted()` wraps the masked creation. Added `FINTE_ABI_FEATURE_THREAD_CAPS` (bit 15), supported feature mask `0xffff`; SDK probe requires it. Extended `thread.elf` on x86_64/arm64 with slot-restricted worker (hidden slot `flow_info`/`cap_drop` denial, no free visible slot install denial, nested-Thread inheritance) and rights-restricted worker (console WRITE denial, narrowed self-cap install), plus raw invalid-rights rejection. | `src/include/finte/abi.h`, `src/core/{flow.c,process.c}`, `src/user/lib/{include/thread.h,thread.c}`, `src/user/thread.c`, `src/tests/test_main.c`, `sdk/examples/abi_probe.c` | `make abi-test` `abi: PASS`/`thread=OK`; `make arm64-test` `arm64 abi: PASS`; `make sdk-test` `native SDK ABI test: OK`; host tests 32 passed; `make kernel` x86 BIOS kernel 388,544 bytes (<0x60000). |
+| Documentation | Updated ABI/syscall/SDK/userlib/capability/Flow/Thread/ADR/testing/README/UPDATE/status docs for restriction masks, inheritance, install narrowing and feature bit `THREAD_CAPS`; per-Thread capability restrictions removed from deferred lists (private per-Thread capability tables remain future work). | `docs/**`, `README.md`, `docs/UPDATE.md` | `make docs-check` OK. |
+
 ## Implemented in this pass — per-Thread signal state
 
 | Area | Change | Key files | Verification |
 | --- | --- | --- | --- |
-| Per-Thread masks, altstack and saved handler frames | Moved blocked/saved signal masks, alternate-stack state, handler-return state and the saved trap frame from `fproc_t` to `fthread_t`; each Thread lazily allocates a 4 KiB signal-frame page released with the Thread. Native `SIGPROCMASK` (41) and `SIGRETURN` (13) now operate on the calling Thread, `THREAD_CREATE` inherits the creator's blocked mask, signal delivery checks the current Thread's mask, and fork/clone copy the creating Thread's mask/altstack state; exec clears the Thread's altstack/frame state while preserving its blocked mask. Process/Flow-wide actions and pending signals remain shared; per-Thread capability restrictions remain deferred. | `src/include/finte/{object.h,process.h}`, `src/core/{flow.c,process.c}`, `src/arch/x86_64/process.c`, `src/compat/linux_x86_64.c` | Host `ABI contract` and process tests pass; `make abi-test` `thread=OK`; `make arm64-test` `arm64 abi: PASS`; `make linux-test` `Linux musl test: OK`; `make kernel` x86 BIOS kernel 386,752 bytes (<0x60000). |
+| Per-Thread masks, altstack and saved handler frames | Moved blocked/saved signal masks, alternate-stack state, handler-return state and the saved trap frame from `fproc_t` to `fthread_t`; each Thread lazily allocates a 4 KiB signal-frame page released with the Thread. Native `SIGPROCMASK` (41) and `SIGRETURN` (13) now operate on the calling Thread, `THREAD_CREATE` inherits the creator's blocked mask, signal delivery checks the current Thread's mask, and fork/clone copy the creating Thread's mask/altstack state; exec clears the Thread's altstack/frame state while preserving its blocked mask. Process/Flow-wide actions and pending signals remain shared (per-Thread capability restrictions were added in the following pass). | `src/include/finte/{object.h,process.h}`, `src/core/{flow.c,process.c}`, `src/arch/x86_64/process.c`, `src/compat/linux_x86_64.c` | Host `ABI contract` and process tests pass; `make abi-test` `thread=OK`; `make arm64-test` `arm64 abi: PASS`; `make linux-test` `Linux musl test: OK`; `make kernel` x86 BIOS kernel 386,752 bytes (<0x60000). |
 | Native and Linux compatibility tests | Extended `thread.elf` on x86_64/arm64 to inherit a blocked SIGUSR1 mask into a worker, unblock/send/receive SIGUSR1 on the worker only, and verify the main Thread's mask is preserved and restored across scheduling. Migrated Linux `rt_sigprocmask`, `rt_sigreturn`, `sigaltstack` and x86 Linux signal setup to the current compatibility Thread; added raw static fixture `tools/linux_sigthread.c` (`clone(CLONE_VM)` child verifies inherited mask/altstack, changes both independently and proves the parent state is unchanged) to `make linux-test`/initrd. Updated thread/syscall/userlib/SDK/testing/status/README/UPDATE docs. | `src/user/thread.c`, `tools/linux_sigthread.c`, `src/compat/linux_x86_64.c`, `Makefile`, `tools/qemu_linux_test.sh`, `docs/**`, `README.md`, `docs/UPDATE.md` | `thread.elf` passes on x86_64 and arm64; `make linux-test` requires `[linux-sigthread] perthread=1 OK`; `make test` 32 passed; `make docs-check` OK. |
 
 ## Implemented in this pass — per-Thread TLS base ABI
@@ -149,7 +157,7 @@
 | Area | Change | Key files | Verification |
 | --- | --- | --- | --- |
 | Per-Thread TLS syscalls and wrappers | Added native syscalls 239 `THREAD_SET_TLS(base)` and 256 `THREAD_GET_TLS()` for the calling Thread's user TLS base (x86_64 IA32_FS_BASE / arm64 TPIDR_EL0). Non-zero bases must lie in the native user window; setting updates the Thread's saved `ctx->fs_base`/`initial_fs_base` and the current CPU register (`hal_user_set_fs`) so scheduler switches restore per-Thread values independently. New Threads start at TLS base 0. Added `thread_set_tls`/`thread_get_tls` wrappers in `thread.h`/`thread.c`. | `src/include/finte/{abi.h,process.h}`, `src/core/process.c`, `src/user/lib/{include/thread.h,thread.c}`, `src/tests/test_main.c` | Host `ABI contract` checks 239/256; `make abi-test` and `make arm64-test` pass with `thread.elf` (`[thread] OK`, `thread=OK`). |
-| TLS ABI test and docs | Extended `thread.elf` to set distinct main/worker TLS bases, read actual FS/TPIDR-addressed memory on both architectures, verify isolation and main-base restoration after joining the worker, and reject non-user bases. Updated ABI/syscall/userlib/SDK/thread/testing/README/UPDATE docs; per-Thread capability restrictions remain documented future work (per-Thread signal masks were added in the next pass). | `src/user/thread.c`, `docs/**`, `README.md`, `docs/UPDATE.md` | `make test` 32 passed; `make abi-test` `[thread] OK`/`abi: PASS`; `make arm64-test` `arm64 boot test: OK`; `make kernel` x86 BIOS kernel 386,368 bytes (<0x60000); `make docs-check` OK. |
+| TLS ABI test and docs | Extended `thread.elf` to set distinct main/worker TLS bases, read actual FS/TPIDR-addressed memory on both architectures, verify isolation and main-base restoration after joining the worker, and reject non-user bases. Updated ABI/syscall/userlib/SDK/thread/testing/README/UPDATE docs; subsequent passes added per-Thread signal masks and capability restriction masks. | `src/user/thread.c`, `docs/**`, `README.md`, `docs/UPDATE.md` | `make test` 32 passed; `make abi-test` `[thread] OK`/`abi: PASS`; `make arm64-test` `arm64 boot test: OK`; `make kernel` x86 BIOS kernel 386,368 bytes (<0x60000); `make docs-check` OK. |
 
 ## Implemented in this pass — arm64 SMMU interrupt/error hardening and dual-instance validation
 
@@ -230,7 +238,7 @@ make driver-test
 make sdk-test
   native SDK ABI test: OK
   SDK app: built build/sdk_probe.elf and build/sdk_probe_arm64.elf
-  [sdk] abi query=OK abi=1.0 max=270 features=0x7fff
+  [sdk] abi query=OK abi=1.0 max=270 features=0xffff
   [sdk] abi require=OK / reject=OK / tail=OK
   [sdk] endpoints/tags=OK / namespace=OK / service audit=OK / flow=OK
   [sdk] PASS / [boot] init SUCCESS
@@ -360,11 +368,13 @@ re-delegation.
   (`223-229`, `231-238`) and `<thread.h>` wrappers are implemented with
   capability checks, per-Thread exit/join codes, per-Thread TLS base
   (`THREAD_SET_TLS`/`GET_TLS`), per-Thread signal masks/altstack and saved
-  signal frames, process-exit/fault sibling cancellation and Flow Group
-  lifecycle over Flow capabilities; `thread.elf` and `linux-sigthread.elf`
-  cover them. Per-Thread capability restrictions remain deferred (Threads
-  share the Flow capability table and address space by design); group Fuel
-  accounting/nesting and dedicated Thread capabilities remain future work.
+  signal frames, per-Thread capability restriction masks (visible slot mask +
+  rights ceiling, inherited/intersected and enforced centrally), process-exit/
+  fault sibling cancellation and Flow Group lifecycle over Flow capabilities;
+  `thread.elf` and `linux-sigthread.elf` cover them. Threads still share the
+  Flow capability table and address space; private per-Thread capability
+  tables, group Fuel accounting/nesting and dedicated Thread objects remain
+  future work.
 - **Linux compatibility mapping:** `clone(CLONE_VM)` still creates a separate
   compatibility Flow per Linux thread sharing `fproc_t`; this documented
   mapping preserves x86_64-only Linux/pthread compatibility and is not yet
@@ -412,8 +422,8 @@ re-delegation.
   capability contract in `finte_abi.h`, adds `ABI_INFO` negotiation and ships a
   self-contained SDK with a QEMU-run sample app; remaining limits are separate
   unidirectional endpoint objects, move semantics, preemptive endpoint
-  revocation, ring-3 status/value wrapper, wider driver/platform/SMMU
-  enforcement coverage and later roadmap
+  revocation, ring-3 status/value wrapper, private per-Thread capability
+  tables, wider driver/platform/SMMU enforcement coverage and later roadmap
   phase T5.4 governance noted in the driver/threat/platform docs. The
   compatibility runtime boundary (`T5.2`) is
   isolated under `src/compat/`: the capability persona translates through

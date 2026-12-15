@@ -2,6 +2,32 @@
 
 Short notes only. GitHub releases carry the per-commit changes.
 
+## 2026-12-16 — per-Thread capability restrictions
+
+- Added immutable per-Thread capability restrictions: `fthread_t.cap_slots`
+  (visible Flow capability-slot bitmask) and `cap_rights` (rights ceiling).
+  `finte_cap_check()` applies the slot mask and intersects stored rights with
+  the ceiling, returning effective rights; derived grants/copies preserve only
+  effective rights; capability installs choose visible free slots and narrow
+  stored rights; hidden slots cannot be dropped, masked or revoked. Direct
+  namespace/console/signal/service scans and `CAP_DROP`/`CAP_MASK_TYPE` honor
+  the restrictions.
+- Native `THREAD_CREATE` (231) flag bit 0 `FINTE_THREAD_CREATE_RESTRICT`
+  accepts a4 `cap_slots` and a5 `cap_rights`; restrictions intersect with the
+  creator's masks, are inherited by nested Threads, cannot be widened, and
+  invalid flag/rights bits fail closed. Added `<thread.h>`
+  `thread_create_restricted()` wrapper and `FINTE_ABI_FEATURE_THREAD_CAPS`
+  (bit 15, supported feature mask `0xffff`); SDK probe requires the feature.
+- Native fork preserves exact capability slot indices and restriction masks
+  via `finte_cap_install_cap_at`; host `flow threads/fuel` tests effective
+  rights, hidden-slot denial, narrowed installs and visible-only masking.
+- Extended `thread.elf` on x86_64/arm64 with slot-restricted and
+  rights-restricted workers, nested Thread restriction inheritance, hidden-slot
+  drop/`flow_info` denial and narrowed self-cap install checks.
+- Updated capability/Flow/Thread/ABI/syscall/SDK/userlib/ADR/testing/README/
+  UPDATE/status docs; x86 BIOS kernel remains 388,544 bytes (< 0x60000).
+  Private per-Thread capability tables remain future work.
+
 ## 2026-12-16 — per-Thread signal masks and altstack
 
 - Moved blocked/saved signal masks, altstack state, handler-return state and
@@ -23,8 +49,8 @@ Short notes only. GitHub releases carry the per-commit changes.
   altstack, changes both independently, and proves the parent state is
   unchanged (`[linux-sigthread] perthread=1 OK`).
 - Updated thread/syscall/userlib/SDK/testing/status/README/UPDATE docs; x86 BIOS
-  kernel remains 386,752 bytes (< 0x60000). Per-Thread capability restrictions
-  remain documented future work.
+  kernel remained 386,752 bytes (< 0x60000). Per-Thread capability
+  restrictions were implemented in the following pass.
 
 ## 2026-12-16 — per-Thread TLS base ABI
 - Added native syscalls 239 `THREAD_SET_TLS(base)` and 256 `THREAD_GET_TLS()`
@@ -39,8 +65,8 @@ Short notes only. GitHub releases carry the per-commit changes.
   restore main's base after thread switch, and reject non-user bases.
 - Updated host `ABI contract` syscall checks, ABI/syscall/userlib/SDK/thread/
   testing/status/README/UPDATE docs; x86 BIOS kernel remained 386,368 bytes
-  (< 0x60000) at that pass. Per-Thread capability restrictions remain documented
-  future work (per-Thread signal masks were implemented in the following pass).
+  (< 0x60000) at that pass. Subsequent passes added per-Thread signal masks
+  and capability restriction masks.
 
 ## 2026-12-16 — arm64 SMMU interrupt/error hardening and dual-instance test
 - Extended SMMUv3 platform discovery with all four wired interrupt lines

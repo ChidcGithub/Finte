@@ -112,13 +112,14 @@ if (finte_abi_require(FINTE_ABI_MAJOR, FINTE_ABI_MINOR,
 }
 ```
 
-Feature bits in v1.0 (mask `0x7fff`): `CAPABILITIES`, `CHANNELS`,
+Feature bits in v1.0 (mask `0xffff`): `CAPABILITIES`, `CHANNELS`,
 `ENDPOINTS`, `TAGS`, `SERVICE_DISCOVERY`, `SERVICE_AUDIT`, `FS_SERVICE`,
 `DEVICES`, `SIGNALS`, `MMAP`, `PIPES`, `NETWORK`, `SWAP`, `THREADS` (13),
-`FLOW_GROUPS` (14). `finte_abi_require` checks major/minor, magic, structure
-size, pointer width, page size, and requested features.
-`make init-test`/`make driver-test` also run this negotiation from init on
-x86_64 and arm64; the SDK probe requires `THREADS`/`FLOW_GROUPS` and checks
+`FLOW_GROUPS` (14), `THREAD_CAPS` (15). `finte_abi_require` checks
+major/minor, magic, structure size, pointer width, page size, and requested
+features. `make init-test`/`make driver-test` also run this negotiation from
+init on x86_64 and arm64; the SDK probe requires
+`THREADS`/`FLOW_GROUPS`/`THREAD_CAPS` and checks
 `flow_self_cap`/`flow_info_cap` (`[sdk] flow=OK`).
 
 ## Calling convention and frozen syscall ABI
@@ -180,20 +181,24 @@ validate obvious null pointers and cast sizes on the caller side.
    capability and an explicit subset of `MMIO|IRQ|DMA|QUEUE|RESET`; only
    granted windows are mapped/allocated and owner exit revokes them.
 6. **Threads and Flows.** `<thread.h>` exposes `thread_create(fn, arg,
-   stack_top)`, `thread_join(tid, &code)`, `thread_exit(code)`,
+   stack_top)`, `thread_create_restricted(fn, arg, stack_top, cap_slots,
+   cap_rights)`, `thread_join(tid, &code)`, `thread_exit(code)`,
    `thread_set_tls(base)`/`thread_get_tls()` and capability-checked Flow
    control (`flow_self_cap`, `flow_info_cap`,
    `flow_suspend_cap`/`resume_cap`/`terminate_cap`, `flow_group_*`). Threads
    share the Flow address space, file table and capability table but have
-   independent per-Thread TLS bases (x86_64 FS base / arm64 TPIDR_EL0)
-   restored by the scheduler on Thread switches; native process Flows run in
-   Parallel mode. The caller owns the Thread stack; the wrapper stores a
-   16-byte trampoline record at `stack_top` (which must be 16-byte aligned).
+   irreducible per-Thread capability restrictions (slot mask + rights ceiling
+   intersected with the creator's restrictions), independent per-Thread TLS
+   bases (x86_64 FS base / arm64 TPIDR_EL0) restored by the scheduler on
+   Thread switches, and per-Thread blocked signal masks; native process Flows
+   run in Parallel mode. The caller owns the Thread stack; the wrapper stores
+   a 16-byte trampoline record at `stack_top` (which must be 16-byte aligned).
    Process exit (`_exit`) and fatal Thread faults terminate sibling Threads.
-   Per-Thread TLS bases and blocked signal masks are kernel-supported
-   (`THREAD_SET_TLS`/`GET_TLS`, raw `SIGPROCMASK` 41 inherited by
-   `THREAD_CREATE`; handlers and pending sets remain Flow-wide), while POSIX
-   `pthread`-style synchronization remains outside the native libc.
+   Per-Thread TLS bases, blocked signal masks and capability restrictions are
+   kernel-supported (`THREAD_SET_TLS`/`GET_TLS`, raw `SIGPROCMASK` 41 inherited
+   by `THREAD_CREATE`, `thread_create_restricted` with slot/rights ceilings;
+   handlers and pending sets remain Flow-wide), while POSIX `pthread`-style
+   synchronization remains outside the native libc.
 7. **Resource limits.** The native libc is freestanding and bounded (not
    thread-safe): fixed capability table (32 slots per Flow), 256 descriptors
    per process, 64-page mmap cap, 8 `FILE` streams, no floating-point `printf`.

@@ -1133,6 +1133,45 @@ static void th_cap_entry(fflow_t *f, void *arg)
 
 static const fprogram_t p_th_cap = { "th-cap", th_cap_prog, 4096 };
 
+struct th_restrict_arg {
+    fhandle_t file;
+    int ok;
+};
+
+static void th_restrict_entry(fflow_t *f, void *arg)
+{
+    struct th_restrict_arg *a = (struct th_restrict_arg *)arg;
+    fcap_t c;
+    int ok = 1;
+    if (finte_cap_check(f, 0, FINTE_R_READ, &c) != 0 ||
+        c.rights != FINTE_R_READ) {
+        ok = 0;
+    }
+    if (finte_cap_check(f, 0, FINTE_R_WRITE, &c) != FINTE_ERR_PERM ||
+        finte_cap_check(f, 1, 0, &c) != FINTE_ERR_PERM ||
+        finte_cap_thread_slot_ok(f, 1) ||
+        finte_cap_thread_rights(f, FINTE_R_ALL) != FINTE_R_READ) {
+        ok = 0;
+    }
+    if (finte_cap_install(f, a->file, FINTE_R_WRITE) != FINTE_ERR_PERM) {
+        ok = 0;
+    }
+    int slot = finte_cap_install(f, a->file,
+                                 FINTE_R_READ | FINTE_R_WRITE);
+    if (slot != 2 || f->caps[2].rights != FINTE_R_READ ||
+        finte_cap_check(f, 2, FINTE_R_READ, &c) != 0 ||
+        c.rights != FINTE_R_READ ||
+        finte_cap_check(f, 2, FINTE_R_WRITE, &c) != FINTE_ERR_PERM) {
+        ok = 0;
+    }
+    int changed = finte_cap_mask_type(f, FINTE_NODE_FILE, 0);
+    if (changed != 2 || f->caps[0].rights != 0 ||
+        f->caps[1].rights != FINTE_R_READ || f->caps[2].rights != 0) {
+        ok = 0;
+    }
+    a->ok = ok;
+}
+
 static volatile int g_fuel_threads_done;
 
 static void fuel_worker_prog(fflow_t *f)
@@ -1257,6 +1296,39 @@ static void test_flow_threads(void)
         CHECK_OK(finte_flow_start(caph));
         finte_run();
         CHECK(g_th_cap_ok == 2);
+    }
+
+    /* Per-Thread capability restrictions narrow slot visibility and rights
+     * ceilings, apply to derived installs/masking, and deny hidden slots. */
+    finte_reset();
+    g_th_cap_ok = 0;
+    fhandle_t rfile = finte_file_create("restricted.txt", "RESTRICT", 8);
+    fhandle_t rh = finte_flow_create_mode("cap-restrict", &p_th_cap, 4096,
+                                          FINTE_PERSONA_NATIVE,
+                                          FINTE_FLOW_MODE_PARALLEL);
+    fflow_t *rf = finte_flow_lookup(rh);
+    CHECK(rfile != FINTE_HANDLE_NONE && rh != FINTE_HANDLE_NONE &&
+          rf != NULL);
+    if (rf) {
+        CHECK(finte_cap_install(rf, rfile, FINTE_R_READ | FINTE_R_WRITE) ==
+              0);
+        CHECK(finte_cap_install(rf, rfile, FINTE_R_READ) == 1);
+        static struct th_restrict_arg rarg;
+        rarg.file = rfile;
+        rarg.ok = 0;
+        CHECK_ERR(finte_flow_thread_create_restricted(
+                      rh, "bad-res", th_restrict_entry, &rarg, 0, 0,
+                      FINTE_CAP_SLOTS_ALL, 0x4000u, NULL),
+                  FINTE_ERR_INVAL);
+        uint32_t rid = 0;
+        CHECK_OK(finte_flow_thread_create_restricted(
+            rh, "res-w", th_restrict_entry, &rarg, 0, 0,
+            (1u << 0) | (1u << 2), FINTE_R_READ, &rid));
+        CHECK(rid == 2 && rf->thread_count == 2);
+        CHECK_OK(finte_flow_start(rh));
+        finte_run();
+        CHECK(rarg.ok == 1);
+        CHECK(rf->state == FINTE_FLOW_DEAD);
     }
 
     /* Shared Fuel: two parallel Threads share one budget. With a 24-unit
@@ -2964,10 +3036,15 @@ static void test_abi_contract(void)
     CHECK(FINTE_ABI_POINTER_BITS == 64u);
     CHECK(FINTE_ABI_PAGE_SIZE == 4096u);
     CHECK(FINTE_ABI_MAX_SYSCALL == 270u);
-    CHECK(FINTE_ABI_SUPPORTED_FEATURES == 0x7FFFu);
+    CHECK(FINTE_ABI_SUPPORTED_FEATURES == 0xFFFFu);
     CHECK((FINTE_ABI_SUPPORTED_FEATURES & FINTE_ABI_FEATURE_THREADS) != 0);
     CHECK((FINTE_ABI_SUPPORTED_FEATURES &
            FINTE_ABI_FEATURE_FLOW_GROUPS) != 0);
+    CHECK((FINTE_ABI_SUPPORTED_FEATURES &
+           FINTE_ABI_FEATURE_THREAD_CAPS) != 0);
+    CHECK(FINTE_THREAD_CREATE_RESTRICT == 1u);
+    CHECK(FINTE_THREAD_CAP_ALL_SLOTS == 0xFFFFFFFFu);
+    CHECK(FINTE_THREAD_CAP_ALL_RIGHTS == 0x3FFFu);
     CHECK(sizeof(finte_flow_info_t) == FINTE_ABI_FLOW_INFO_SIZE);
     CHECK(sizeof(finte_flow_info_t) == sizeof(fflow_info_t));
     CHECK(FINTE_SYS_ABI_INFO == 222 && FPROC_SYS_ABI_INFO == 222);

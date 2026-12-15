@@ -30,6 +30,7 @@
 #define FINTE_ABI_FEATURE_SWAP            (1u << 12)
 #define FINTE_ABI_FEATURE_THREADS         (1u << 13)
 #define FINTE_ABI_FEATURE_FLOW_GROUPS     (1u << 14)
+#define FINTE_ABI_FEATURE_THREAD_CAPS     (1u << 15)
 #define FINTE_ABI_SUPPORTED_FEATURES                                      \
     (FINTE_ABI_FEATURE_CAPABILITIES | FINTE_ABI_FEATURE_CHANNELS |        \
      FINTE_ABI_FEATURE_ENDPOINTS | FINTE_ABI_FEATURE_TAGS |               \
@@ -38,7 +39,14 @@
      FINTE_ABI_FEATURE_DEVICES | FINTE_ABI_FEATURE_SIGNALS |              \
      FINTE_ABI_FEATURE_MMAP | FINTE_ABI_FEATURE_PIPES |                   \
      FINTE_ABI_FEATURE_NETWORK | FINTE_ABI_FEATURE_SWAP |                 \
-     FINTE_ABI_FEATURE_THREADS | FINTE_ABI_FEATURE_FLOW_GROUPS)
+     FINTE_ABI_FEATURE_THREADS | FINTE_ABI_FEATURE_FLOW_GROUPS |          \
+     FINTE_ABI_FEATURE_THREAD_CAPS)
+
+/* THREAD_CREATE (231) a3 flag: when set, a4/a5 are per-Thread capability
+ * restriction masks (allowed Flow capability slots and allowed rights). */
+#define FINTE_THREAD_CREATE_RESTRICT 0x1u
+#define FINTE_THREAD_CAP_ALL_SLOTS   0xFFFFFFFFu
+#define FINTE_THREAD_CAP_ALL_RIGHTS  0x3FFFu
 
 /* Frozen native syscall numbers (never reused). */
 #define FINTE_SYS_WRITE                 1

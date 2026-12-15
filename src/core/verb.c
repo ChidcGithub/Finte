@@ -81,6 +81,10 @@ static fret_t verb_cap_dup(fflow_t *f, const uint64_t args[6])
 
 static fret_t verb_cap_drop(fflow_t *f, const uint64_t args[6])
 {
+    if (!f || args[0] >= FINTE_MAX_CAPS ||
+        !finte_cap_thread_slot_ok(f, (uint16_t)args[0])) {
+        return finte_ret(FINTE_ERR_PERM, 0);
+    }
     int rc = finte_cap_drop_index(f, (uint16_t)args[0]);
     return rc < 0 ? finte_ret(rc, 0) : finte_ret_ok(0);
 }

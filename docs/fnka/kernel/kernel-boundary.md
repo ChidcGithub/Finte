@@ -178,9 +178,10 @@ services, not the interrupt controller, timer or boot console.
   driver matching/hotplug layer.
 - The native syscall ABI is frozen at v1.0 with `ABI_INFO` negotiation and
   additive feature bits; a ring-3 status/value wrapper remains future work.
-  Per-Thread TLS base (`THREAD_SET_TLS`/`GET_TLS`) and per-Thread signal state
-  (`SIGPROCMASK`/`SIGRETURN`; actions/pending sets stay Flow/process-wide) are
-  implemented.
+  Per-Thread TLS base (`THREAD_SET_TLS`/`GET_TLS`), per-Thread signal state
+  (`SIGPROCMASK`/`SIGRETURN`; actions/pending sets stay Flow/process-wide) and
+  immutable per-Thread capability restriction masks (`THREAD_CREATE` flag bit
+  0 / `thread_create_restricted`; supported features `0xffff`) are implemented.
 - The Linux capability persona runs in the kernel as a capability translator;
   the x86_64 ring-3 Linux ELF/a.out runtime is a separately compiled
   compatibility module (`src/compat/linux_x86_64.c`), excluded from arm64

@@ -59,6 +59,8 @@
 #ifndef FINTE_MAX_CAPS
 #define FINTE_MAX_CAPS 32
 #endif
+#define FINTE_CAP_SLOTS_ALL 0xFFFFFFFFu
+_Static_assert(FINTE_MAX_CAPS <= 32, "capability slot mask is 32 bits");
 #ifndef FINTE_CHAN_CAP
 #define FINTE_CHAN_CAP 32
 #endif

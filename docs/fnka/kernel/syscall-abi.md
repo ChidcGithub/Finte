@@ -102,7 +102,7 @@ The native syscall numbers are defined in `src/include/finte/process.h` and
 | 222 | `ABI_INFO` negotiate ABI major/minor, feature mask, pointer/page/size and max syscall |
 | 220/230 | shared-memory address, arena map |
 | 223-229 | `FLOW_GROUP_CREATE`/`ADD`/`REMOVE`/`COUNT`/`SUSPEND`/`RESUME`/`TERMINATE` capability-checked group lifecycle |
-| 231/232/233 | `THREAD_CREATE`/`THREAD_JOIN`/`THREAD_EXIT` native multi-Thread Flow execution and per-Thread exit codes |
+| 231/232/233 | `THREAD_CREATE` (a3 flags; bit 0 enables a4/a5 per-Thread capability slot/rights masks)/`THREAD_JOIN`/`THREAD_EXIT` native multi-Thread Flow execution and per-Thread exit codes |
 | 234/235 | `FLOW_SELF_CAP` install a capability for the caller's own Flow; `FLOW_INFO_CAP` copy 80-byte `finte_flow_info_t` |
 | 236/237/238 | `FLOW_SUSPEND_CAP`/`FLOW_RESUME_CAP`/`FLOW_TERMINATE_CAP` Flow lifecycle control |
 | 239/256 | `THREAD_SET_TLS`/`THREAD_GET_TLS` per-Thread user TLS base (x86_64 FS base / arm64 TPIDR_EL0) |
@@ -124,7 +124,13 @@ The native syscall numbers are defined in `src/include/finte/process.h` and
 Native `SIGPROCMASK` (41) and `SIGRETURN` (13) operate on the calling Thread;
 signal handlers and pending sets remain Flow/process-wide. Linux compatibility
 `rt_sigprocmask`, `sigaltstack` and `rt_sigreturn` likewise use the current
-compatibility Thread.
+compatibility Thread. `THREAD_CREATE` with `FINTE_THREAD_CREATE_RESTRICT`
+(a3 bit 0) accepts the calling Thread's visible capability slot mask in a4
+and rights ceiling in a5; both are intersected with the creator's restrictions
+and inherited by child Threads. `finte_cap_check` returns effective narrowed
+rights, installs narrow to the ceiling in visible slots, and hidden slots
+cannot be dropped/masked/revoked. Supported feature mask is `0xffff` including
+`THREAD_CAPS` (bit 15).
 
 The v1.0 convention returns a single result register: non-negative success
 values, negative failures (`-1` commonly; capability/service calls may return
@@ -162,7 +168,7 @@ current, `1` = native ABI v1), `a1` = user pointer to `finte_abi_info_t`,
 rejects unknown majors, unsupported feature bits and too-small/oversized
 buffers (`-1`); on success it writes the 48-byte structure (magic
 `0x46494E5445414249`, kernel release packed in `kernel_version`, ABI 1.0,
-pointer_bits 64, page_size 4096, max_syscall 270, feature bits 0x7fff) and
+pointer_bits 64, page_size 4096, max_syscall 270, feature bits 0xffff) and
 zero-fills trailing bytes up to `a2`. Userlib wrappers are `finte_abi_query`,
 `finte_abi_query_ex` and `finte_abi_require` in `<finte_abi.h>`.
 
@@ -307,8 +313,10 @@ signals, threads, file descriptors, synchronization and networking semantics.
   synchronization remains outside the bounded libc.
 - Native Thread and Flow-Group lifecycle operations are exposed as ring-3
   verbs (`223-229`, `231-238`, TLS `239`/`256`) and `<thread.h>` wrappers;
-  Flow handles are explicit capabilities and per-Thread capability
-  restrictions/fault events remain future work.
+  Flow handles are explicit capabilities, per-Thread capability restriction
+  masks are implemented via `THREAD_CREATE` flag bit 0 and
+  `thread_create_restricted`, and dedicated Thread capability tables/fault
+  events remain future work.
 - Ring-3 syscalls keep the single-register negative-error convention for v1.0;
   a separate status/value result structure is not exposed to user space yet
   (the kernel `fret_t` remains internal).
@@ -319,9 +327,11 @@ signals, threads, file descriptors, synchronization and networking semantics.
 
 ## 10. Open questions
 
-- Whether Thread handles should gain dedicated per-Thread capabilities or
-  stay Flow-scoped IDs; per-Thread TLS base (`THREAD_SET_TLS`/`GET_TLS`) and
-  signal masks (`SIGPROCMASK`/`SIGRETURN`) are already exposed in v1.0.
+- Whether Thread handles should gain dedicated per-Thread capability tables
+  or stay Flow-scoped IDs with restriction masks; per-Thread TLS base
+  (`THREAD_SET_TLS`/`GET_TLS`), signal masks (`SIGPROCMASK`/`SIGRETURN`) and
+  capability restriction masks (`THREAD_CREATE` flag bit 0, `THREAD_CAPS`
+  feature bit) are already exposed in v1.0.
 - Whether a future major adds an explicit status/value syscall/return pair.
 - Native libc breadth, thread safety and runtime startup evolution.
 - Compatibility strategy for additional filesystems/handles beyond the current

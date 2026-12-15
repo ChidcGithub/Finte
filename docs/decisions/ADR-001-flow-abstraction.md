@@ -35,8 +35,9 @@ future parallel execution difficult to define consistently.
    Groups. Native Thread/Flow/Flow-group ring-3 verbs and `<thread.h>` wrappers
    are exposed behind capability checks and documented contracts; per-Thread
    TLS bases (`THREAD_SET_TLS`/`GET_TLS`) and signal masks (`SIGPROCMASK`,
-   inherited by `THREAD_CREATE`) are implemented, while dedicated Thread
-   capabilities remain future work.
+   inherited by `THREAD_CREATE`) and per-Thread capability restriction masks
+   (`FINTE_THREAD_CREATE_RESTRICT`, intersected with creator restrictions) are
+   implemented, while dedicated Thread capability tables remain future work.
 
 ## Consequences
 
@@ -52,8 +53,8 @@ future parallel execution difficult to define consistently.
 - Core Flow lifecycle, multi-Thread Serial/Parallel scheduling, shared Fuel,
   suspend/resume/terminate quiescence, Flow Groups and extended `FLOW_INFO`
   fields are implemented and tested on x86_64 and arm64; native user-visible
-  Thread/group control verbs and per-Thread TLS/signal state are implemented;
-  per-Thread capability restrictions remain partial/deferred.
+  Thread/group control verbs and per-Thread TLS/signal/capability restriction
+  state are implemented; dedicated Thread capability tables remain deferred.
 
 ## Alternatives considered
 

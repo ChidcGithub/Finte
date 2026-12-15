@@ -147,10 +147,11 @@ user processes run Parallel Flows and expose `THREAD_CREATE`/`JOIN`/`EXIT`
 (231-233), Flow capability/info/control (234-238) and Flow-group verbs
 (223-229) through `<thread.h>`; user Threads share the Flow address space and
 capability table and start with a caller-provided stack and explicit entry.
-Threads also own independent TLS bases, blocked signal masks and saved handler
-frames (`THREAD_SET_TLS`/`GET_TLS`, native `SIGPROCMASK` inherited by
-`THREAD_CREATE`; Linux-compat altstacks are per Thread), while signal handlers
-and pending sets stay Flow/process-wide.
+Threads also own independent TLS bases, blocked signal masks, saved handler
+frames and immutable capability restriction masks (`THREAD_SET_TLS`/`GET_TLS`,
+native `SIGPROCMASK` and `THREAD_CREATE` flag bit 0 / `thread_create_restricted`
+for visible slot masks and rights ceilings; Linux-compat altstacks are per
+Thread), while signal handlers and pending sets stay Flow/process-wide.
 
 Flows are created from an in-image program:
 

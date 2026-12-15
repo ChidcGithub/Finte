@@ -40,8 +40,9 @@
 7. **Flow Groups are organization only.** Group membership never grants
    capabilities, Fuel or authority.
 8. **Capabilities remain Flow-owned.** Threads execute with their Flow's
-   capability table; creating a Thread adds no authority and no capability
-   slot. Per-Thread capability restrictions remain deferred.
+   capability table narrowed by immutable per-Thread slot masks and rights
+   ceilings; creating a Thread adds no authority and no capability slot, and
+   child Threads cannot widen the creator's restrictions.
 
 ## 1. Definition
 
@@ -295,11 +296,11 @@ Native multi-Thread Flows are the target model for Finte-native programs.
 - Native Thread/Flow/Flow-group ring-3 verbs are exposed (`223-229`,
   `231-238`) with `<thread.h>` wrappers; Threads remain Flow-scoped IDs and
   Flow/Group handles are explicit capabilities. Per-Thread TLS base
-  (`THREAD_SET_TLS`/`GET_TLS`) and per-Thread signal masks/altstack/saved
-  handler frames are implemented (actions and pending sets remain
-  Flow/process-wide); dedicated Thread capabilities remain deferred.
-- Per-Thread capability restrictions are deferred; all Threads currently use
-  the Flow's capability table.
+  (`THREAD_SET_TLS`/`GET_TLS`), per-Thread signal masks/altstack/saved handler
+  frames (actions and pending sets remain Flow/process-wide), and per-Thread
+  capability restrictions (`FINTE_THREAD_CREATE_RESTRICT` slot mask + rights
+  ceiling, inherited and enforced centrally across checks/installs) are
+  implemented; dedicated Thread capabilities remain deferred.
 - Linux compatibility threads remain separate compatibility Flows until they
   are migrated onto the multi-Thread model.
 - More granular fault policies (kill-only-Thread, fault events to a

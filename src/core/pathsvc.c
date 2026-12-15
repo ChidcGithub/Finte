@@ -12,8 +12,12 @@ int finte_path_ns_lookup_flow(fflow_t *f, uint32_t need, const char **root_out)
         return 0;
     }
     for (uint32_t i = 0; i < FINTE_MAX_CAPS; i++) {
+        if (!finte_cap_thread_slot_ok(f, (uint16_t)i)) {
+            continue;
+        }
         fcap_t *c = &f->caps[i];
-        if (!finte_handle_valid(c->handle) || (c->rights & need) != need) {
+        if (!finte_handle_valid(c->handle) ||
+            (finte_cap_thread_rights(f, c->rights) & need) != need) {
             continue;
         }
         fnode_t *n = finte_node_get(c->handle);

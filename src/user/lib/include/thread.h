@@ -15,6 +15,12 @@
 typedef void (*finte_thread_fn)(void *arg);
 
 int thread_create(finte_thread_fn fn, void *arg, void *stack_top);
+/* Create a Thread whose capability view is restricted to Flow slots in
+ * cap_slots and whose effective rights are limited to cap_rights
+ * (FINTE_R_* mask). Restrictions are intersected with the creator's own
+ * restrictions, inherited by child Threads, and cannot be widened. */
+int thread_create_restricted(finte_thread_fn fn, void *arg, void *stack_top,
+                             unsigned cap_slots, unsigned cap_rights);
 int thread_join(int tid, int *exit_code);
 void thread_exit(int code) __attribute__((noreturn));
 /* Per-Thread user TLS base (x86_64 IA32_FS_BASE / arm64 TPIDR_EL0). The

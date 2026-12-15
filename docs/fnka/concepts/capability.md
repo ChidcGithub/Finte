@@ -45,8 +45,9 @@
    the ABI vocabulary; v0.1 still enforces the specific bits in each verb
    rather than through a central mask validator.
 4. **Derivation is rights-reducing copy.** `CAP_DUP` and `CAP_GRANT` may only
-   produce a subset of the source rights. `CAP_GRANT` copies; it does not move.
-   There is no move/transfer operation in v0.1.
+   produce a subset of the source rights (further narrowed by the calling
+   Thread's rights ceiling). `CAP_GRANT` copies; it does not move. There is no
+   move/transfer operation in v0.1.
 5. **Revocation is individual in v0.1.** Dropping a capability removes one
    table entry. There are no revocation domains and no transitive revocation of
    derived copies. Node destruction invalidates outstanding capabilities
@@ -55,8 +56,12 @@
    serialized by the core lock. A blocking operation that validated its
    capability before sleeping may complete after another Flow drops its own
    copy; the kernel does not tear down an in-flight operation.
-7. **No per-Thread capability tables in v0.1.** A Thread uses its Flow's table.
-   Per-Thread restrictions are deferred.
+7. **No private per-Thread capability tables.** A Thread uses its Flow's
+   capability table through immutable restriction metadata: a 32-bit visible
+   slot mask and a rights ceiling. Restrictions are intersected with the
+   creator's, inherited by child Threads, and applied to every check, derived
+   grant/copy and capability install (which narrows stored rights and selects
+   visible free slots). Hidden slots cannot be dropped, masked or revoked.
 
 ## 1. Governing rule
 
@@ -116,7 +121,12 @@ Handles are identifiers, not authority. The capability table is the authority.
 
 Each Flow has a fixed table of `FINTE_MAX_CAPS` (32) entries. A table slot is
 identified by its index. The index is local to the Flow; the same numeric
-index in another Flow is unrelated.
+index in another Flow is unrelated. Each Thread stores `cap_slots` (allowed
+slot bitmask, default all) and `cap_rights` (rights ceiling, default
+`FINTE_R_ALL`); `finte_cap_check()` returns narrowed effective rights and
+thread-specific restrictions are inherited on Thread creation/fork and never
+widened. Native `THREAD_CREATE` exposes them through
+`FINTE_THREAD_CREATE_RESTRICT` with `/thread_create_restricted()`.
 
 ## 3. Current rights
 

@@ -104,9 +104,9 @@ matrix.
 | SMP startup | Passing | Passing | x86 and arm64 up to 8 CPUs (discovery-bounded); 4-CPU tests |
 | Work stealing | Disabled | N/A | `steal_one()` guarded by `&& 0` |
 | Flow lifecycle | Passing | Passing | Core checks cover states, illegal transitions, suspend/resume, terminate quiescence, Flow Groups; `hwtest` reruns on 4-CPU x86 |
-| Thread execution entity | Passing | Passing | Bounded Flow Thread sets, Serial/Parallel, shared Fuel, join/exit/fault; native `THREAD_CREATE`/`JOIN`/`EXIT` user Threads sharing Flow space/caps with per-Thread exit codes and process-exit/fault sibling cancellation, per-Thread TLS base via `THREAD_SET_TLS`/`GET_TLS`, and per-Thread blocked signal masks (inherited at `THREAD_CREATE`, changed via `SIGPROCMASK`, restored by `SIGRETURN`); `thread.elf` on x86_64 and arm64; per-Thread capability restrictions remain open |
+| Thread execution entity | Passing | Passing | Bounded Flow Thread sets, Serial/Parallel, shared Fuel, join/exit/fault; native `THREAD_CREATE`/`JOIN`/`EXIT` user Threads sharing Flow space/caps with per-Thread exit codes and process-exit/fault sibling cancellation, per-Thread TLS base via `THREAD_SET_TLS`/`GET_TLS`, per-Thread blocked signal masks (inherited at `THREAD_CREATE`, changed via `SIGPROCMASK`, restored by `SIGRETURN`), and per-Thread capability slot masks/rights ceilings (`THREAD_CREATE` flag bit 0 / `thread_create_restricted`, inherited/intersected, enforced across checks/grants/installs); `thread.elf` on x86_64 and arm64 |
 | Capability validation | Passing | Passing | Core checks; `ABI contract` checks frozen rights/feature/syscall constants; Flow/Flow-group cap masks and `thread.elf` capability denials |
-| Native ABI/SDK | Passing (`sdk-test`, `ABI contract`, `abi-test` thread stage) | Passing (arm64 init `abi=OK`, arm64 `thread.elf`, aarch64 SDK sample link/build) | ABI v1.0 negotiation (positive + rejected major/feature/short buffer, tail zero-fill, features 0x7fff), SDK-only x86_64 QEMU sample run (`[sdk] flow=OK`, `[sdk] PASS`), `thread.elf` Thread/Flow/Flow-group ABI test on x86_64 and arm64, 32 host tests |
+| Native ABI/SDK | Passing (`sdk-test`, `ABI contract`, `abi-test` thread stage) | Passing (arm64 init `abi=OK`, arm64 `thread.elf`, aarch64 SDK sample link/build) | ABI v1.0 negotiation (positive + rejected major/feature/short buffer, tail zero-fill, features 0xffff), SDK-only x86_64 QEMU sample run (`[sdk] flow=OK`, `[sdk] PASS`), `thread.elf` Thread/Flow/Flow-group ABI test on x86_64 and arm64, 32 host tests |
 | Linux compatibility runtime | Passing (`linux-test`, `aout-test`, host `test_persona`) | Passing explicit-unsupported policy: arm64 boot marker `compat: ... guard=OK`; capability persona shared selftest | x86_64 static/dynamic musl + `linux_negative.elf` (ENOSYS/EFAULT/escape/ARCH_SET_GS/native-gate closure) + `linux-sigthread.elf` (raw `clone(CLONE_VM)` per-Thread mask/altstack isolation), a.out 1994/negative bad-entry + RWX confinement, persona/module guards; no arm64 ring-3 Linux ELF/a.out by design |
 | Channel behavior | Passing | Passing | Core checks; paired endpoint close/peer-death, blocked-close wake, queued-cap release, 32-bit tags and service fail-closed lookup covered by host/init/kernel tests |
 | Arena mapping | Passing | Passing | Page-scoped arena caps on both user demos |
@@ -133,9 +133,10 @@ matrix.
 - No work-stealing stress test; stealing is disabled.
 - Parallel Flow and shared-Fuel tests exist on host, 4-CPU x86 `hwtest`,
   `thread.elf` and arm64 4-CPU SMP; broad sustained SMP stress/lockdep and
-  user-space synchronization primitives remain open. Per-Thread TLS and signal
-  masks are covered by `thread.elf`/`linux-sigthread.elf`; per-Thread
-  capability restrictions remain open.
+  user-space synchronization primitives remain open. Per-Thread TLS, signal
+  masks and capability restriction masks are covered by `thread.elf`,
+  `ABI contract` and host `flow threads/fuel`; `linux-sigthread.elf` covers
+  Linux-compat per-Thread mask/altstack isolation.
 - No transitive revocation test.
 - No hardware user-space IRQ event/MSI-X delivery test (device IRQ bind/ack is
   exercised, but the edu driver polls completion); `make driver-test` covers
@@ -149,8 +150,9 @@ matrix.
   Thread/Flow/Flow-group verbs on both architectures, but there is no full
   per-syscall conformance matrix for every legacy syscall on both
   architectures, and status-value ring-3 wrappers remain unimplemented.
-  Per-Thread TLS base and signal masks are covered by `thread.elf` (native)
-  and `linux-sigthread.elf` (Linux compatibility).
+  Per-Thread TLS base, signal masks and capability restrictions are covered by
+  `thread.elf`/`ABI contract` (native) and `linux-sigthread.elf` (Linux
+  compatibility). Private per-Thread capability tables remain future work.
 - Linux compatibility is comprehensive only for the x86_64 fixture matrix;
   arm64 explicitly asserts ring-3 Linux ELF/a.out unsupported (no `svc`
   Linux persona or 32-bit entry); signed a.out signals, `readdir`, `select`

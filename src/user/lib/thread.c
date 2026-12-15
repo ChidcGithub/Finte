@@ -20,7 +20,9 @@ static void thread_trampoline(void *raw)
     thread_exit(0);
 }
 
-int thread_create(finte_thread_fn fn, void *arg, void *stack_top)
+static int thread_create_common(finte_thread_fn fn, void *arg,
+                                void *stack_top, unsigned flags,
+                                unsigned cap_slots, unsigned cap_rights)
 {
     if (!fn || !stack_top) {
         return -1;
@@ -35,8 +37,25 @@ int thread_create(finte_thread_fn fn, void *arg, void *stack_top)
     s->arg = arg;
     long r = fuser_syscall6(FINTE_SYS_THREAD_CREATE,
                             (long)&thread_trampoline, (long)s, (long)top,
-                            0, 0, 0);
+                            (long)flags, (long)cap_slots,
+                            (long)cap_rights);
     return r > 0 ? (int)r : -1;
+}
+
+int thread_create(finte_thread_fn fn, void *arg, void *stack_top)
+{
+    return thread_create_common(fn, arg, stack_top, 0, 0, 0);
+}
+
+int thread_create_restricted(finte_thread_fn fn, void *arg, void *stack_top,
+                             unsigned cap_slots, unsigned cap_rights)
+{
+    if (cap_rights > FINTE_THREAD_CAP_ALL_RIGHTS) {
+        return -1;
+    }
+    return thread_create_common(fn, arg, stack_top,
+                                FINTE_THREAD_CREATE_RESTRICT, cap_slots,
+                                cap_rights);
 }
 
 int thread_join(int tid, int *exit_code)

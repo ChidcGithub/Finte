@@ -321,9 +321,10 @@ static int proc_wait_interrupted(fproc_t *p)
 /* Flow capabilities are inherited by fork/clone (same reduced rights and
  * flags). Exec keeps the process's Flow, so installed capabilities persist
  * across exec unless the application explicitly drops them. */
-static int proc_clone_flow_caps(fflow_t *dst, const fflow_t *src)
+static int proc_clone_flow_caps_map(fflow_t *dst, const fflow_t *src,
+                                    uint32_t src_slots, uint32_t *dst_slots)
 {
-    if (!dst || !src) {
+    if (!dst || !src || !dst_slots) {
         return -1;
     }
     for (uint32_t i = 0; i < FINTE_MAX_CAPS; i++) {
@@ -331,12 +332,21 @@ static int proc_clone_flow_caps(fflow_t *dst, const fflow_t *src)
         if (!finte_handle_valid(c->handle)) {
             continue;
         }
-        if (finte_cap_install_cap(dst, c) < 0) {
+        if (finte_cap_install_cap_at(dst, (uint16_t)i, c) < 0) {
             finte_cap_drop_all(dst);
             return -1;
         }
     }
+    /* Slot indices are preserved, so the restriction mask transfers as-is
+     * (including free slots the child Thread may install into later). */
+    *dst_slots = src_slots;
     return 0;
+}
+
+static int proc_clone_flow_caps(fflow_t *dst, const fflow_t *src)
+{
+    uint32_t ignored = 0;
+    return proc_clone_flow_caps_map(dst, src, FINTE_CAP_SLOTS_ALL, &ignored);
 }
 
 /* The kernel/shell launcher grants a namespace view capability to a new
@@ -393,8 +403,12 @@ static int proc_console_allowed(fproc_t *p, uint32_t need)
         return 1;
     }
     for (uint32_t i = 0; i < FINTE_MAX_CAPS; i++) {
+        if (!finte_cap_thread_slot_ok(p->flow, (uint16_t)i)) {
+            continue;
+        }
         fcap_t *c = &p->flow->caps[i];
-        if (!finte_handle_valid(c->handle) || (c->rights & need) != need) {
+        if (!finte_handle_valid(c->handle) ||
+            (finte_cap_thread_rights(p->flow, c->rights) & need) != need) {
             continue;
         }
         fnode_t *n = finte_node_get(c->handle);
@@ -4991,9 +5005,13 @@ static int proc_can_signal(fproc_t *caller, fproc_t *target)
     }
     if (caller->flow && target->flow) {
         for (uint32_t i = 0; i < FINTE_MAX_CAPS; i++) {
+            if (!finte_cap_thread_slot_ok(caller->flow, (uint16_t)i)) {
+                continue;
+            }
             fcap_t *c = &caller->flow->caps[i];
             if (!finte_handle_valid(c->handle) ||
-                (c->rights & FINTE_R_SIGNAL) == 0) {
+                (finte_cap_thread_rights(caller->flow, c->rights) &
+                 FINTE_R_SIGNAL) == 0) {
                 continue;
             }
             fnode_t *n = finte_node_get(c->handle);
@@ -5370,9 +5388,12 @@ static int proc_has_readable_namespace(fflow_t *f)
         return 0;
     }
     for (uint32_t i = 0; i < FINTE_MAX_CAPS; i++) {
+        if (!finte_cap_thread_slot_ok(f, (uint16_t)i)) {
+            continue;
+        }
         fcap_t *c = &f->caps[i];
         if (!finte_handle_valid(c->handle) ||
-            (c->rights & FINTE_R_READ) == 0) {
+            (finte_cap_thread_rights(f, c->rights) & FINTE_R_READ) == 0) {
             continue;
         }
         fnode_t *n = finte_node_get(c->handle);
@@ -5630,7 +5651,8 @@ uint64_t finte_proc_syscall(fproc_t *p, uint64_t nr, uint64_t a0,
         return (uint64_t)sys_swapoff(p);
     }
     if (nr == FPROC_SYS_CAP_DROP) {
-        if (!p || !p->flow || a0 >= FINTE_MAX_CAPS) {
+        if (!p || !p->flow || !f || a0 >= FINTE_MAX_CAPS ||
+            !finte_cap_thread_slot_ok(f, (uint16_t)a0)) {
             return (uint64_t)-1;
         }
         int r = finte_cap_drop_index(p->flow, (uint16_t)a0);
@@ -6096,9 +6118,11 @@ uint64_t finte_proc_syscall(fproc_t *p, uint64_t nr, uint64_t a0,
         return (uint64_t)-1;
     }
     if (nr == FPROC_SYS_THREAD_CREATE) {
-        if (!p || !p->space || !f || a3 != 0 || a0 < FPROC_USER_BASE ||
-            a0 >= FPROC_USER_LIMIT || (a2 & 0xFull) != 0 ||
-            a2 < FPROC_USER_BASE + 32u || a2 > FPROC_USER_LIMIT) {
+        if (!p || !p->space || !f ||
+            (a3 & ~(uint64_t)FINTE_THREAD_CREATE_RESTRICT) != 0 ||
+            a0 < FPROC_USER_BASE || a0 >= FPROC_USER_LIMIT ||
+            (a2 & 0xFull) != 0 || a2 < FPROC_USER_BASE + 32u ||
+            a2 > FPROC_USER_LIMIT) {
             return (uint64_t)-1;
         }
         uint64_t page = a0 & ~0xFFFull;
@@ -6108,10 +6132,21 @@ uint64_t finte_proc_syscall(fproc_t *p, uint64_t nr, uint64_t a0,
             return (uint64_t)-1;
         }
         fthread_t *cur = proc_current_thread(f);
+        uint32_t cap_slots =
+            cur ? cur->cap_slots : FINTE_CAP_SLOTS_ALL;
+        uint32_t cap_rights = cur ? cur->cap_rights : FINTE_R_ALL;
+        if (a3 & FINTE_THREAD_CREATE_RESTRICT) {
+            if ((a4 >> 32) != 0 ||
+                (a5 & ~(uint64_t)FINTE_R_ALL) != 0) {
+                return (uint64_t)-1;
+            }
+            cap_slots &= (uint32_t)a4;
+            cap_rights &= (uint32_t)a5;
+        }
         uint32_t tid = 0;
         fret_t r = finte_flow_thread_create_user(
             f->self, user_thread_entry, a0, a1, a2, 0, 0,
-            cur ? cur->sig_blocked : 0, &tid);
+            cur ? cur->sig_blocked : 0, cap_slots, cap_rights, &tid);
         return finte_failed(r) ? (uint64_t)-1 : (uint64_t)tid;
     }
     if (nr == FPROC_SYS_THREAD_JOIN) {
@@ -6508,6 +6543,7 @@ uint64_t finte_proc_fork(fproc_t *parent, void *frame)
         child->sigs[i].handler = parent->sigs[i].handler;
         child->sigs[i].restorer = parent->sigs[i].restorer;
     }
+    fthread_t *restrict_parent = NULL;
     if (child->flow->thread) {
         fthread_t *pt = finte_thread_current();
         if (!pt || !pt->flow) {
@@ -6516,6 +6552,7 @@ uint64_t finte_proc_fork(fproc_t *parent, void *frame)
         child->flow->thread->priority = 0;
         child->flow->thread->cpu = parent->cpu;
         if (pt) {
+            restrict_parent = pt;
             child->flow->thread->sig_blocked = pt->sig_blocked;
             child->flow->thread->altstack_sp = pt->altstack_sp;
             child->flow->thread->altstack_size = pt->altstack_size;
@@ -6523,10 +6560,20 @@ uint64_t finte_proc_fork(fproc_t *parent, void *frame)
             child->flow->thread->altstack_active = 0;
         }
     }
-    if (proc_clone_flow_caps(child->flow, parent->flow) != 0 ||
+    uint32_t child_slots = FINTE_CAP_SLOTS_ALL;
+    if (proc_clone_flow_caps_map(
+            child->flow, parent->flow,
+            restrict_parent ? restrict_parent->cap_slots :
+                              FINTE_CAP_SLOTS_ALL,
+            &child_slots) != 0 ||
         proc_clone_fds(child, parent) != 0) {
         finte_proc_destroy(child);
         return (uint64_t)-1;
+    }
+    if (child->flow->thread) {
+        child->flow->thread->cap_slots = child_slots;
+        child->flow->thread->cap_rights =
+            restrict_parent ? restrict_parent->cap_rights : FINTE_R_ALL;
     }
     child->next_sibling = parent->children;
     parent->children = child;
