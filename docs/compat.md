@@ -360,18 +360,24 @@ The core's `fret_t` status/value split is preserved underneath; the persona flat
   `/lib/ld-musl-x86_64.so.1`). Shared libraries are found through musl's
   `/etc/ld-musl-x86_64.path`; `ld.so.cache`-style configuration is not part
   of the Finte loader.
-- **Fork and wait4.** `clone` without `CLONE_VM` creates a COW process with a
-  copied address space and descriptor table; the child returns 0 and the
-  parent gets the PID. `wait4`/`waitpid` report normal exits, signals and
-  `WNOHANG`. `fork()` and `waitpid()` are covered by `musl_fork.elf`.
+- **Fork, clone and wait4.** `clone` without `CLONE_VM` creates a COW process
+  with a copied address space and descriptor table; the child returns 0 and
+  the parent gets the PID. `clone(CLONE_VM)` creates a sibling native Thread
+  in the caller's Parallel Flow (shared address space, fds and process
+  record; private copied capability table/FS binding, TLS and signal state;
+  bounded by the 8-Thread Flow limit), with Thread-local `exit` and
+  process-wide `exit_group`. `wait4`/`waitpid` report normal exits, signals
+  and `WNOHANG` and honor `SA_RESTART` handler restarts for blocked waits.
+  `fork()`/`waitpid()` and the clone Thread lifecycle are covered by
+  `musl_fork.elf`, `musl_pthread.elf` and `linux-threads.elf`.
 - **Signals.** `rt_sigaction`, `rt_sigprocmask`, `kill`, `tkill` and
   `tgkill` drive the kernel pending-signal path; `rt_sigreturn` restores the
   interrupted frame and the saved mask. Simple and `SA_SIGINFO` handlers work,
   including `sigaltstack` with `SA_ONSTACK` and `sa_mask` save/restore.
-  Blocked masks, altstacks and saved return frames are per compatibility
-  Thread (inherited by `clone(CLONE_VM)`), while actions and pending signals
-  remain process-wide. Sender-specific siginfo fields, signals above 31,
-  `sigqueue` and nested altstack edge cases are not implemented.
+  Blocked masks, altstacks and saved return frames are per Linux Thread
+  (inherited by `clone(CLONE_VM)`), while actions and pending signals remain
+  process-wide. Sender-specific siginfo fields, signals above 31, `sigqueue`
+  and nested altstack edge cases are not implemented.
 - **Futex scope.** Wait/wake is process-local and keyed by virtual address;
   shared futexes across address spaces, priority inheritance/robust lists and
   `FUTEX_REQUEUE`/`CMP_REQUEUE` are not implemented. The bitset argument is

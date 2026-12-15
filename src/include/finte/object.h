@@ -77,6 +77,11 @@ typedef enum {
 #define FINTE_THREAD_SIG_FRAME_BYTES 288u
 typedef struct fflow_group fflow_group_t;
 typedef void (*fthread_entry_t)(fflow_t *flow, void *arg);
+/* Optional pre-start initializer for core-internal Thread kinds (for example
+ * Linux clone threads). Runs under the core lock after capability/FS-binding
+ * inheritance and before the Thread context is created or enqueued. */
+typedef void (*fthread_init_t)(fthread_t *dst, const fthread_t *creator,
+                               void *arg);
 
 typedef enum {
     FINTE_PERSONA_NATIVE = 0,
@@ -453,6 +458,14 @@ fret_t finte_flow_thread_create_user(fhandle_t flow, fthread_entry_t entry,
                                      uint64_t user_stack, uint32_t priority,
                                      uint32_t cpu, uint32_t sig_mask,
                                      uint32_t cap_slots, uint32_t cap_rights,
+                                     uint32_t *out_id);
+/* Core-internal creation path for compatibility Threads that need to
+ * initialize per-Thread execution state (saved user frame, Linux tid/clear
+ * child tid/TLS) after inheriting capabilities and before enqueue. */
+fret_t finte_flow_thread_create_init(fhandle_t flow, const char *name,
+                                     fthread_entry_t entry, void *arg,
+                                     uint32_t priority, uint32_t cpu,
+                                     fthread_init_t init, void *init_arg,
                                      uint32_t *out_id);
 fret_t finte_flow_thread_join(fhandle_t flow, uint32_t thread_id,
                               int *exit_code);

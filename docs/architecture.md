@@ -460,9 +460,9 @@ gates are closed to Linux-persona flows. See [compat.md](compat.md).
   `RAX=0`. `wait4` reaps children through the process tree. Signal actions
   from `rt_sigaction` are delivered on syscall/timer return through a
   Linux-specific signal frame; `SA_SIGINFO` adds siginfo/ucontext pointers,
-  `SA_ONSTACK` switches to the calling compat Thread's `sigaltstack`, and
+  `SA_ONSTACK` switches to the calling Linux Thread's `sigaltstack`, and
   `sa_mask` bits are saved and restored with that Thread's blocked mask.
-  Each compatibility Thread keeps its own mask, altstack and saved frame
+  Each Linux Thread keeps its own mask, altstack and saved frame
   (cloned from the creating Thread); `kill`/`tkill`/`tgkill` set pending
   signals, and `rt_sigreturn` restores the calling Thread's register frame and
   mask.
@@ -489,20 +489,29 @@ gates are closed to Linux-persona flows. See [compat.md](compat.md).
   context; otherwise it uses `FXSAVE`/`FXRSTOR`. The bundled Linux test
   fixtures stay at the x86-64/SSE2 baseline so they run on every QEMU CPU
   model; a binary that actually uses AVX runs when the host/QEMU exposes it.
-- `clone(CLONE_VM)` creates another Flow in the same `fproc`/address space,
-  copies the parent's syscall register frame with `RAX=0`, restores the
-  supplied TLS base, and writes the child TID for `pthread_join`. `FUTEX_WAIT`
-  publishes a waiter keyed by `(fproc, user address)`, blocks it through the
+- `clone(CLONE_VM)` creates a sibling native `fthread_t` in the caller's
+  Parallel Flow (shared `fproc`, address space, descriptor table and signal
+  dispositions; private copied capability table/FS binding, TLS base and
+  signal mask/altstack), bounded by `FINTE_MAX_FLOW_THREADS` (8). It copies
+  the parent's syscall register frame with `RAX=0`, restores the supplied TLS
+  base, writes the child TID for `pthread_join`, clears/wakes
+  `CLONE_CHILD_CLEARTID` on Thread exit, treats `exit` as Thread-local and
+  `exit_group` as whole-Flow termination, and finalizes the process record
+  only after the last Linux Thread exits. `FUTEX_WAIT` publishes a waiter
+  keyed by `(fproc, user address)`, blocks the calling Thread through the
   scheduler, and `FUTEX_WAKE` removes up to the requested number of matching
   waiters and wakes them. Timeouts use the scheduler sleeper list; waiters
-  clean their slot on wake, timeout or abort.
+  clean their slot on wake, timeout, Thread release or abort.
 - `make linux-test` runs static-pie hello/exec/perm/stack/pthread fixtures, a
   dynamically linked `dyn_hello.elf` against the bundled musl `libc.so` on a
   mounted lfc1 disk, and a `dyn_shared.elf` that makes musl load
   `/lib/libfoo.so`. The permission fixture drops to uid 1000 and checks the
   mode/uid/gid/mtime path; the stack fixture is run twice and must show
   distinct addresses; the futex fixture wakes two waiters one at a time
-  without changing the futex word. `make linux-fixtures` regenerates the test
+  without changing the futex word; `linux-sigthread.elf` checks per-Thread
+  mask/altstack isolation and `linux-threads.elf` checks native-Flow clone
+  register/TLS state, clear-child-tid futex wake, Thread-only `exit` and
+  whole-Flow `exit_group` cleanup. `make linux-fixtures` regenerates the test
   programs.
 
 ## 9. Boot path

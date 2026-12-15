@@ -748,12 +748,17 @@ static int64_t lx_uname(fflow_t *f, const uint64_t args[6])
 
 static int64_t lx_arch_prctl(fflow_t *f, fproc_t *p, const uint64_t args[6])
 {
+    (void)p;
     uint64_t code = args[0];
     uint64_t addr = args[1];
     if (code == LX_ARCH_SET_FS) {
         hal_user_set_fs(addr);
-        if (p && p->flow && p->flow->thread && p->flow->thread->ctx) {
-            p->flow->thread->ctx->fs_base = addr;
+        fthread_t *t = finte_proc_current_thread(f);
+        if (t) {
+            t->initial_fs_base = addr;
+            if (t->ctx) {
+                t->ctx->fs_base = addr;
+            }
         }
         return 0;
     }
@@ -782,9 +787,67 @@ typedef struct lx_futex_waiter {
 static lx_futex_waiter_t g_lx_futex_waiters[LX_FUTEX_WAITERS];
 static lx_futex_waiter_t *g_lx_futex_head;
 
+static void lx_futex_remove_locked(lx_futex_waiter_t *w);
+static void lx_futex_free_locked(lx_futex_waiter_t *w);
+
 /* All waiter-list operations run under the global core lock. A FUTEX_WAKE
  * removes matching entries and marks them woken; the waiting thread owns
- * and releases its own pool slot after it resumes. */
+ * and releases its own pool slot after it resumes. max < 0 wakes all. */
+static int lx_futex_wake_locked(fproc_t *p, uint64_t uaddr, int max)
+{
+    int woken = 0;
+    lx_futex_waiter_t **pp = &g_lx_futex_head;
+    while (*pp && (max < 0 || woken < max)) {
+        lx_futex_waiter_t *w = *pp;
+        if (w->proc == p && w->uaddr == uaddr) {
+            *pp = w->next;
+            w->next = NULL;
+            w->woken = 1;
+            if (w->thread) {
+                finte_sched_wake_thread(w->thread);
+            }
+            woken++;
+        } else {
+            pp = &w->next;
+        }
+    }
+    return woken;
+}
+
+/* Linux CLONE_CHILD_CLEARTID also wakes FUTEX_WAIT waiters on the cleared
+ * word (musl uses this for pthread_join). Called with a Thread dying, so
+ * wake every matching waiter. */
+void finte_linux_futex_wake_addr(fproc_t *p, uint64_t uaddr)
+{
+    if (!p || !uaddr) {
+        return;
+    }
+    finte_core_lock();
+    (void)lx_futex_wake_locked(p, uaddr, -1);
+    finte_core_unlock();
+}
+
+/* Drop waiters owned by a released Thread so stale Thread slots can never be
+ * woken if a Flow is terminated while a Thread was blocked in FUTEX_WAIT. */
+void finte_linux_futex_reap_thread(fthread_t *t)
+{
+    if (!t) {
+        return;
+    }
+    finte_core_lock();
+    lx_futex_waiter_t **pp = &g_lx_futex_head;
+    while (*pp) {
+        lx_futex_waiter_t *w = *pp;
+        if (w->thread == t) {
+            *pp = w->next;
+            lx_futex_free_locked(w);
+        } else {
+            pp = &w->next;
+        }
+    }
+    finte_core_unlock();
+}
+
 static void lx_futex_remove_locked(lx_futex_waiter_t *w)
 {
     lx_futex_waiter_t **pp = &g_lx_futex_head;
@@ -882,7 +945,7 @@ static int64_t lx_futex_wait(fflow_t *f, fproc_t *p, uint64_t uaddr,
     if (trc != 0) {
         return trc;
     }
-    fthread_t *t = f ? f->thread : NULL;
+    fthread_t *t = finte_proc_current_thread(f);
     if (!p || !t || !t->ctx || !hal_cpu_self()->sched_ctx) {
         return lx_err(LX_EINVAL);
     }
@@ -952,7 +1015,8 @@ static int64_t lx_futex_wait(fflow_t *f, fproc_t *p, uint64_t uaddr,
             result = 0;
             break;
         }
-        if (f->abort || (p && p->killed)) {
+        if (f->abort ||
+            (p && (p->killed || finte_proc_signal_pending(p)))) {
             lx_futex_remove_locked(w);
             finte_core_unlock();
             result = lx_err(LX_EINTR);
@@ -998,21 +1062,8 @@ static int64_t lx_futex(fflow_t *f, fproc_t *p, const uint64_t args[6])
         if (count <= 0) {
             return 0;
         }
-        int woken = 0;
         finte_core_lock();
-        lx_futex_waiter_t **pp = &g_lx_futex_head;
-        while (*pp && woken < count) {
-            lx_futex_waiter_t *w = *pp;
-            if (w->proc == p && w->uaddr == uaddr) {
-                *pp = w->next;
-                w->next = NULL;
-                w->woken = 1;
-                finte_sched_wake_thread(w->thread);
-                woken++;
-            } else {
-                pp = &w->next;
-            }
-        }
+        int woken = lx_futex_wake_locked(p, uaddr, count);
         finte_core_unlock();
         return woken;
     }
@@ -1959,9 +2010,10 @@ uint64_t finte_linux_proc_syscall(fproc_t *p, uint64_t nr,
         return 0;
     case FINTE_NR_getpid:
         return p->pid;
-    case FINTE_NR_gettid:
-        return (f->thread && f->thread->linux_tid) ? f->thread->linux_tid
-                                                   : p->pid;
+    case FINTE_NR_gettid: {
+        fthread_t *t = finte_proc_current_thread(f);
+        return (t && t->linux_tid) ? t->linux_tid : p->pid;
+    }
     case FINTE_NR_getppid:
         return p->parent ? p->parent->pid : 0;
     case FINTE_NR_getuid:
@@ -2000,13 +2052,14 @@ uint64_t finte_linux_proc_syscall(fproc_t *p, uint64_t nr,
     }
     case FINTE_NR_arch_prctl:
         return (uint64_t)lx_arch_prctl(f, p, args);
-    case FINTE_NR_set_tid_address:
-        if (f->thread) {
-            f->thread->clear_child_tid = args[0];
+    case FINTE_NR_set_tid_address: {
+        fthread_t *t = finte_proc_current_thread(f);
+        if (t) {
+            t->clear_child_tid = args[0];
         }
         p->clear_child_tid = args[0];
-        return (f->thread && f->thread->linux_tid) ? f->thread->linux_tid
-                                                   : p->pid;
+        return (t && t->linux_tid) ? t->linux_tid : p->pid;
+    }
     case FINTE_NR_set_robust_list:
         p->robust_list = args[0];
         return 0;
@@ -2067,7 +2120,12 @@ uint64_t finte_linux_proc_syscall(fproc_t *p, uint64_t nr,
         finte_flow_yield(f);
         return 0;
     case FINTE_NR_exit:
+        finte_flow_exit(f, (int)args[0]);
+        return 0;
     case FINTE_NR_exit_group:
+        if (f && f->live_threads > 1) {
+            (void)finte_flow_terminate(f->self, (int)args[0]);
+        }
         finte_flow_exit(f, (int)args[0]);
         return 0;
     case FINTE_NR_dup:

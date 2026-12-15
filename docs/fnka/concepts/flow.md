@@ -279,11 +279,15 @@ Threads receive the next free ID + 1 (normally 2, 3, ...). IDs are bounded by
 
 ## 9. Linux compatibility mapping
 
-Linux `clone(CLONE_VM)` compatibility still creates a separate compatibility
-Flow per Linux thread sharing the process object (`fproc_t`). This is an
-explicit documented compatibility mapping rather than a multi-Thread native
-Flow; it preserves Linux pthread behavior and x86_64-only compatibility scope.
-Native multi-Thread Flows are the target model for Finte-native programs.
+Linux `clone(CLONE_VM)` creates a sibling native `fthread_t` in the caller's
+Parallel Flow instead of a separate Flow. Threads share the process object
+(`fproc_t`), address space, descriptor table and signal dispositions, keep
+private copied capability tables/FS bindings and per-Thread register/TLS/
+signal-mask/altstack state, and are bounded by `FINTE_MAX_FLOW_THREADS` (8).
+Thread-only `exit` leaves siblings running; `exit_group` terminates the Flow;
+`CLONE_CHILD_CLEARTID` clears the user word and wakes futex waiters; the
+process record and parent `SIGCHLD` are finalized only after the last Linux
+Thread exits. Ring-3 Linux compatibility remains x86_64-only.
 
 ## 10. Invariants
 
@@ -312,8 +316,9 @@ Native multi-Thread Flows are the target model for Finte-native programs.
   (`FINTE_THREAD_CREATE_RESTRICT` slot mask + rights ceiling, inherited and
   enforced centrally across checks/installs) are implemented; dedicated Thread
   objects remain deferred.
-- Linux compatibility threads remain separate compatibility Flows until they
-  are migrated onto the multi-Thread model.
+- Linux compatibility is x86_64-only for ring-3 ELF/a.out; Linux
+  `clone(CLONE_VM)` threads use native sibling Threads in one Parallel Flow
+  bounded by the 8-Thread Flow limit.
 - More granular fault policies (kill-only-Thread, fault events to a
   supervisor) remain future work; current fault policy terminates the Flow.
 - User-space synchronization primitives and stress/lockdep coverage for
@@ -342,6 +347,9 @@ Native multi-Thread Flows are the target model for Finte-native programs.
   per-Thread capability-table drop/install isolation, process-exit/fault
   sibling cancellation, Flow self-cap/info, Flow suspend/resume/terminate and
   Flow Groups over a transferred Flow capability; the SDK probe requires
-  `THREADS`/`FLOW_GROUPS` and reports `[sdk] flow=OK`.
+  `THREADS`/`FLOW_GROUPS` and reports `[sdk] flow=OK`. `linux-threads.elf` in
+  `make linux-test` covers x86_64 Linux `clone(CLONE_VM)` on sibling Threads
+  of one Parallel Flow (TLS/tid, clear-child-tid futex wake, Thread-only exit
+  and whole-Flow `exit_group`).
 - `make usersh-test`, `make linux-test`, `make aout-test`: existing pipeline,
   pthread/Linux compatibility and a.out regressions remain green.

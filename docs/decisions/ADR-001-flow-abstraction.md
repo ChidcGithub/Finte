@@ -55,16 +55,18 @@ future parallel execution difficult to define consistently.
   fork/clone; hidden entries persist but remain inaccessible, and restriction
   masks can only narrow the creator's authority. Capability indices are
   Thread-local.
-- Linux `clone(CLONE_VM)` keeps a documented separate compatibility Flow per
-  Linux thread sharing `fproc`; this preserves pthread compatibility and does
-  not replace the native multi-Thread Flow model. Long-term reconciliation is
-  tracked as remaining work.
+- Linux `clone(CLONE_VM)` threads run as native sibling Threads in one
+  Parallel Flow sharing the process record/address space/descriptor table,
+  with per-Thread register/TLS/signal state and private copied capability
+  tables/FS bindings. The x86_64-only Linux compatibility scope and bounded
+  8-Thread Flow limit remain documented limits.
 - Core Flow lifecycle, multi-Thread Serial/Parallel scheduling, shared Fuel,
   suspend/resume/terminate quiescence, Flow Groups and extended `FLOW_INFO`
   fields are implemented and tested on x86_64 and arm64; native user-visible
   Thread/group control verbs, per-Thread TLS/signal state, private per-Thread
-  capability tables and restriction masks are implemented; dedicated Thread
-  objects remain deferred.
+  capability tables and restriction masks, and Linux `clone(CLONE_VM)` on
+  native sibling Threads are implemented; dedicated Thread objects remain
+  deferred.
 
 ## Alternatives considered
 

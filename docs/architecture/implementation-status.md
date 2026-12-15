@@ -16,13 +16,22 @@
   delegation (scoped `/tmp` ramfs namespace, write/rename/unlink RPCs),
   per-Thread TLS base/signal state (masks, Linux-compat altstacks, saved signal
   frames), private per-Thread capability tables copied from creators with
-  Thread-local FS bindings and capability restriction masks, policy-composed
-  mount namespace views and FS-service routing of legacy path callers, and
-  **T5.4** governance
+  Thread-local FS bindings and capability restriction masks, Linux
+  `clone(CLONE_VM)` threads migrated onto native sibling Threads in one
+  Parallel Flow, policy-composed mount namespace views and FS-service routing
+  of legacy path callers, and **T5.4** governance
   ADRs/documentation consistency gate/CI test-layer
   mapping. Unsupported architecture-specific behavior, live concurrent
   multi-SMMU/>4 GiB/wider-SID/MSI validation, physical arm64 qualification
   and partial user-ABI exposure remain documented as limits.
+
+## Implemented in this pass — Linux clone threads on native multi-Thread Flows
+
+| Area | Change | Key files | Verification |
+| --- | --- | --- | --- |
+| Linux `clone(CLONE_VM)` on native Threads | Replaced per-Linux-thread compatibility Flows with sibling native `fthread_t`s in the caller's Parallel Flow using new core-internal `finte_flow_thread_create_init()` + pre-start initializer callback. Linux process Flows (main, fork and clone) are created in Parallel mode; clone Threads share `fproc_t`, address space, fds and signal dispositions while inheriting private copied capability tables/FS bindings and per-Thread Linux tid/clear-child-tid/TLS/register frame/blocked mask/altstack. Per-Thread death clears `CLONE_CHILD_CLEARTID`, wakes futex waiters on the address and decrements the process thread count; the Flow finalizer releases process resources/notifies parent only after the last Linux Thread exits. `exit` is Thread-local while `exit_group` terminates the whole Flow; futex waiters are reaped on Thread release. Updated `gettid`, `set_tid_address`, `arch_prctl`, futex wait/wake, `tkill`/`tgkill` and Linux `execve` to use the current Thread; added a bounded SA_RESTART wait4 retry path and prioritized reaping available child events over pending signals. | `src/core/{flow.c,process.c}`, `src/compat/{linux_x86_64.c,linux_stub.c}`, `src/include/finte/{object.h,process.h}` | `make linux-test` passes (`musl_pthread.elf`, `linux-sigthread.elf`, `musl_futex.elf`, `musl_fork.elf` and new `linux-threads.elf`); `make kernel` x86 BIOS kernel 378,240 bytes (<0x60000); `build/initrd-linux.bin` 194,816 bytes (<192 KiB). |
+| Linux multi-Thread Flow fixture and bounds | Added raw x86_64 fixture `tools/linux_threads.c` (`linux-threads.elf`, `-Os`/stripped to fit the Linux initrd) covering per-Thread tid/pid/TLS and `arch_prctl` isolation, `CLONE_PARENT_SETTID`/`CLONE_CHILD_SETTID`/`CLONE_SETTLS`/`CLONE_CHILD_CLEARTID` futex wake, Thread-only `SYS_EXIT` with parent survival, and `SYS_EXIT_GROUP` cancelling a sleeping sibling with the correct wait status. Updated `tools/linux_sigthread.c` to use thread-only `SYS_EXIT`, added the new fixture to `initrd-linux` and `tools/qemu_linux_test.sh`. | `tools/linux_threads.c`, `tools/linux_sigthread.c`, `Makefile`, `tools/qemu_linux_test.sh` | `make linux-test`: `[linux-sigthread] perthread=1 OK`, `[linux-threads] clone_flow=1 tid=1 tls=1 clear_tid=1 exit_group=1 OK`, `pthread value=42 ret=42`, `futex wait/wake: OK`, `fork/signal: OK`. |
+| Documentation | Updated README, architecture, compat, ABI/syscall, ADR-001, FNKA flow/thread/overview/README/testing/threat-model, UPDATE and status docs to describe Linux clone Threads on native multi-Thread Flows, x86_64-only scope, 8-Thread Flow bound and the new fixture; removed the stale separate-compatibility-Flow deferral. | `docs/**`, `README.md`, `docs/UPDATE.md` | `make docs-check` OK. |
 
 ## Implemented in this pass — private per-Thread capability tables
 
@@ -300,8 +309,10 @@ make usersh-test
   counts.txt: wc: stdin lines=3 words=18 bytes=103
 
 make linux-test
-  Linux musl test: OK (including pthread/clone/futex, network stages and
-  [linux-neg] enosys=1 efault=1 escape=1 arch_gs=1 gate=1 OK)
+  Linux musl test: OK (including pthread/clone/futex, network stages,
+  [linux-sigthread] perthread=1 OK, [linux-threads] clone_flow=1 tid=1 tls=1
+  clear_tid=1 exit_group=1 OK and [linux-neg] enosys=1 efault=1 escape=1
+  arch_gs=1 gate=1 OK)
 
 make aout-test
   Linux 1.0 a.out test: OK (including aout_badentry rejection, no fault)
@@ -378,7 +389,8 @@ make account-test
   account isolation test: OK
 
 make kernel
-  x86 BIOS kernel: 377,024 bytes (< 0x60000)
+  x86 BIOS kernel: 378,240 bytes (< 0x60000); initrd-linux: 194,816 bytes
+  (< 192 KiB)
 
 make docs-check
   docs consistency check: OK
@@ -409,13 +421,17 @@ restart re-delegation.
   creators with Thread-local FS bindings and capability restriction masks
   (visible slot mask + rights ceiling, inherited/intersected and enforced
   centrally), process-exit/fault sibling cancellation and Flow Group lifecycle
-  over Flow capabilities; `thread.elf` and `linux-sigthread.elf` cover them.
-  Threads share the Flow address space and file table; group Fuel
-  accounting/nesting and dedicated Thread objects remain future work.
-- **Linux compatibility mapping:** `clone(CLONE_VM)` still creates a separate
-  compatibility Flow per Linux thread sharing `fproc_t`; this documented
-  mapping preserves x86_64-only Linux/pthread compatibility and is not yet
-  migrated onto native multi-Thread Flows.
+  over Flow capabilities; `thread.elf`, `linux-sigthread.elf` and
+  `linux-threads.elf` cover them. Threads share the Flow address space and
+  file table; group Fuel accounting/nesting and dedicated Thread objects
+  remain future work.
+- **Linux compatibility mapping:** x86_64 `clone(CLONE_VM)` threads run as
+  native sibling Threads in one Parallel Flow (shared `fproc_t`/address
+  space/fds/signal dispositions; per-Thread register/TLS/signal state and
+  private copied capability tables/FS bindings; bounded by the 8-Thread Flow
+  limit). `exit` is Thread-local and `exit_group` terminates the Flow;
+  `CLONE_CHILD_CLEARTID` wakes futex waiters; ring-3 Linux remains
+  x86_64-only with the bounded syscall surface documented in `docs/compat.md`.
 - **Fault policy granularity:** current Thread fault/self-terminate policy
   terminates the whole Flow; kill-only-Thread or supervisor fault-event
   policies are future work.

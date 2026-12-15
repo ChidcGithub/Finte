@@ -28,10 +28,10 @@
 | --- | --- | --- |
 | Forge a capability | Verbs take table indices; handles are not authority | None known for the current verb ABI |
 | Reuse a stale handle | Generation checks | Handles are visible; table index reuse is local |
-| Use another Flow's cap index | Cap table is per Flow | Must audit every new verb |
+| Use another Thread's or Flow's cap index | Cap table is private per Thread (copied on Thread creation/fork) | Must audit every new verb |
 | Leak a capability through IPC | Attachments are copied into the receiver's table only when sender holds `FINTE_R_GRANT`; sender index is not exposed; endpoint/Channel caps have explicit allowed rights | No revocation of delivered copies |
 | Confused deputy | Explicit target Flow cap and `GRANT` right | `GRANT` semantics need review |
-| Capability lifetime bug | Node refcounts; drop on Flow exit; endpoint release marks peer dead and Channel destruction releases queued caps | No transitive revocation or revocation domain |
+| Capability lifetime bug | Node refcounts; drop on Thread release and Flow exit; endpoint release marks peer dead and Channel destruction releases queued caps | No transitive revocation or revocation domain |
 | Stale/dead service endpoint | Service lookup checks namespace scope and endpoint liveness (peer dead -> fail closed); owner exit unregisters/closes before reap; audit counters track denials | Supervisor in mode supervise can still race policy restart; no preemptive endpoint revoke while owner alive |
 
 ### Filesystem and namespace policy

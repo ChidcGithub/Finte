@@ -128,7 +128,7 @@ The native syscall numbers are defined in `src/include/finte/process.h` and
 Native `SIGPROCMASK` (41) and `SIGRETURN` (13) operate on the calling Thread;
 signal handlers and pending sets remain Flow/process-wide. Linux compatibility
 `rt_sigprocmask`, `sigaltstack` and `rt_sigreturn` likewise use the current
-compatibility Thread. `THREAD_CREATE` with `FINTE_THREAD_CREATE_RESTRICT`
+Linux Thread. `THREAD_CREATE` with `FINTE_THREAD_CREATE_RESTRICT`
 (a3 bit 0) accepts the calling Thread's visible capability slot mask in a4
 and rights ceiling in a5; both are intersected with the creator's restrictions
 and inherited by child Threads. `finte_cap_check` returns effective narrowed
@@ -156,8 +156,10 @@ service (its per-launch service view is read-only root plus writable `/tmp`).
 The root namespace remains read-only; fs-service write paths are restricted to
 the delegated view. Runtime path calls on unbound flows fail closed.
 Native user process Flows are created in Parallel mode so native Threads may
-run concurrently; Linux compatibility threads remain separate compatibility
-Flows for now.
+run concurrently; Linux `clone(CLONE_VM)` threads are sibling Threads in the
+same Parallel Flow (shared process/address space/fds, private copied
+capability tables/FS bindings and per-Thread TLS/signal state, bounded by the
+8-Thread Flow limit).
 The user-space init/service supervisor (`src/user/init.c`) uses syscalls 15/16/
 17/34/35/215/216/217/218/219 plus fork/exec/waitpid/kill to create paired
 endpoint channels, exchange tagged RPC request/replies, observe peer death and

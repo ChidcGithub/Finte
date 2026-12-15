@@ -318,6 +318,29 @@ static int proc_wait_interrupted(fproc_t *p)
     return 0;
 }
 
+/* Linux SA_RESTART handlers keep wait4 blocked until a child event arrives;
+ * the pending handler runs on syscall return before userland observes the
+ * wait result. Non-restartable/default signals still interrupt the wait. */
+static int proc_wait_restartable(const fproc_t *p)
+{
+    if (!p || !p->flow || p->flow->persona != FINTE_PERSONA_LINUX ||
+        p->killed || p->stopped) {
+        return 0;
+    }
+    int pending = 0;
+    for (uint32_t sig = 1; sig < FPROC_MAX_SIGNALS; sig++) {
+        if (sig == FPROC_SIGCHLD || !p->sigs[sig].pending) {
+            continue;
+        }
+        pending = 1;
+        if (!p->sigs[sig].handler ||
+            (p->sigs[sig].flags & 0x10000000u) == 0) {
+            return 0;
+        }
+    }
+    return pending;
+}
+
 /* Per-Thread capability tables are inherited by fork/clone from the creator
  * Thread (same handles, slots, rights/flags and restriction masks). */
 static int proc_clone_thread_caps(fthread_t *dst, const fthread_t *src)
@@ -3481,15 +3504,16 @@ static int proc_setup_linux_stack(fproc_t *p, const char *name,
 static void user_process_entry(fflow_t *f)
 {
     fproc_t *p = f ? (fproc_t *)f->user : NULL;
-    if (!p || !f->thread || !f->thread->ctx) {
+    fthread_t *t = f ? finte_proc_current_thread(f) : NULL;
+    if (!p || !t || !t->ctx) {
         finte_flow_exit(f, 1);
     }
-    fhal_ctx_t *ctx = f->thread->ctx;
+    fhal_ctx_t *ctx = t->ctx;
     ctx->addr_space = finte_as_root(p->space);
     finte_as_switch(p->space);
     uint64_t kstack_top = (uint64_t)(uintptr_t)ctx->stack + ctx->stack_size;
-    if (f->thread->linux_frame_valid && fproc_arch()->enter_frame) {
-        fproc_arch()->enter_frame(f->thread->linux_frame, kstack_top);
+    if (t->linux_frame_valid && fproc_arch()->enter_frame) {
+        fproc_arch()->enter_frame(t->linux_frame, kstack_top);
     }
     uint64_t usp = p->entry_sp ? p->entry_sp : p->stack_top - 16u;
     fproc_arch()->enter_user(p->entry, usp, kstack_top);
@@ -3793,8 +3817,9 @@ static fproc_t *finte_proc_create_linux_args(const char *name, const char *elf,
         }
         p->entry = entry;
     }
-    p->flow_handle = finte_flow_create(name, &g_user_program, 1u << 20,
-                                       FINTE_PERSONA_LINUX);
+    p->flow_handle = finte_flow_create_mode(name, &g_user_program, 1u << 20,
+                                            FINTE_PERSONA_LINUX,
+                                            FINTE_FLOW_MODE_PARALLEL);
     if (!finte_handle_valid(p->flow_handle)) {
         goto fail_space;
     }
@@ -3842,15 +3867,78 @@ static fproc_t *finte_proc_create_linux_args(const char *name, const char *elf,
 #endif
 
 #if defined(FINTE_ARCH_X86_64)
-/* CLONE_VM thread for the Linux personality. The child starts after the
- * parent's syscall instruction with RAX=0, the supplied user stack and the
- * supplied TLS base, matching Linux's register-state copy. */
+typedef struct linux_clone_init {
+    const uint64_t *parent_frame;
+    uint64_t child_stack;
+    uint64_t tid;
+    uint64_t clear_child_tid;
+    uint64_t tls;
+    uint8_t set_tls;
+} linux_clone_init_t;
+
+static void linux_clone_thread_init(fthread_t *t, const fthread_t *creator,
+                                    void *arg)
+{
+    linux_clone_init_t *init = (linux_clone_init_t *)arg;
+    if (!t || !init || !init->parent_frame) {
+        return;
+    }
+    if (creator) {
+        t->sig_blocked = creator->sig_blocked;
+        t->altstack_sp = creator->altstack_sp;
+        t->altstack_size = creator->altstack_size;
+        t->altstack_flags = creator->altstack_flags;
+        t->altstack_active = 0;
+    }
+    t->linux_tid = init->tid;
+    t->clear_child_tid = init->clear_child_tid;
+    t->initial_fs_base =
+        init->set_tls ? init->tls
+                      : ((creator && creator->ctx) ? creator->ctx->fs_base
+                                                   : hal_user_get_fs());
+    for (int i = 0; i < 15; i++) {
+        t->linux_frame[i] = init->parent_frame[i];
+    }
+    t->linux_frame[14] = 0;                  /* child RAX */
+    t->linux_frame[15] = init->parent_frame[15]; /* return RIP */
+    t->linux_frame[16] = 0x23;               /* user CS */
+    t->linux_frame[17] = init->parent_frame[16]; /* RFLAGS */
+    t->linux_frame[18] = init->child_stack;  /* user RSP */
+    t->linux_frame[19] = 0x1B;               /* user SS */
+    t->linux_frame_valid = 1;
+}
+
+static void linux_clone_entry(fflow_t *f, void *arg)
+{
+    (void)arg;
+    fproc_t *p = f ? (fproc_t *)f->user : NULL;
+    fthread_t *t = finte_proc_current_thread(f);
+    if (!p || !p->space || !t || !t->ctx || !t->linux_frame_valid ||
+        !fproc_arch()->enter_frame) {
+        finte_flow_exit(f, 1);
+    }
+    fhal_ctx_t *ctx = t->ctx;
+    ctx->addr_space = finte_as_root(p->space);
+    finte_as_switch(p->space);
+    uint64_t kstack_top = (uint64_t)(uintptr_t)ctx->stack + ctx->stack_size;
+    fproc_arch()->enter_frame(t->linux_frame, kstack_top);
+    finte_flow_exit(f, 1);
+}
+
+/* CLONE_VM thread for the Linux personality. The child is a sibling Thread
+ * in the caller's Flow (shared address space, fds and signal dispositions,
+ * private per-Thread capability table/FS binding/TLS/signal masks) and starts
+ * after the parent's syscall instruction with RAX=0, the supplied user stack
+ * and the supplied TLS base, matching Linux's register-state copy. */
 uint64_t finte_proc_linux_clone(fproc_t *p, const uint64_t *parent_frame,
                                 uint64_t flags, uint64_t child_stack,
                                 uint64_t parent_tid, uint64_t child_tid,
                                 uint64_t tls)
 {
-    if (!p || !p->space || !parent_frame || !(flags & 0x100u)) {
+    fflow_t *f = finte_flow_current();
+    if (!p || !p->space || !p->flow || !f || f != p->flow ||
+        f->persona != FINTE_PERSONA_LINUX || !parent_frame ||
+        !(flags & 0x100u)) {
         return (uint64_t)-(int64_t)FINTE_ENOSYS;
     }
     if (child_stack < FPROC_USER_BASE || child_stack >= FPROC_USER_LIMIT) {
@@ -3860,88 +3948,34 @@ uint64_t finte_proc_linux_clone(fproc_t *p, const uint64_t *parent_frame,
     if (tid == 0 || tid == p->pid) {
         tid = p->pid + 1u;
     }
-    fhandle_t h = finte_flow_create("linux-thread", &g_user_program, 1u << 20,
-                                    FINTE_PERSONA_LINUX);
-    if (!finte_handle_valid(h)) {
-        return (uint64_t)-(int64_t)FINTE_ENOMEM;
-    }
-    fflow_t *nf = finte_flow_lookup(h);
-    if (!nf || !nf->thread) {
-        finte_node_unref(h);
-        return (uint64_t)-(int64_t)FINTE_ENOMEM;
-    }
-    p->next_tid = tid;
-    nf->user = p;
-    fflow_t *clone_src = finte_flow_current();
-    if (!clone_src || clone_src->persona != FINTE_PERSONA_LINUX) {
-        clone_src = p->flow;
-    }
-    fthread_t *clone_thread =
-        clone_src ? finte_cap_target_thread(clone_src) : NULL;
-    if (!clone_thread ||
-        proc_clone_thread_caps(nf->thread, clone_thread) != 0) {
-        nf->user = NULL;
-        finte_node_unref(h);
-        return (uint64_t)-(int64_t)FINTE_ENOMEM;
-    }
-    nf->space = finte_as_ref(p->space);
-    {
-        fthread_t *pt = finte_thread_current();
-        if (!pt || !pt->flow) {
-            pt = p->flow ? p->flow->thread : NULL;
-        }
-        if (pt) {
-            nf->thread->sig_blocked = pt->sig_blocked;
-            nf->thread->altstack_sp = pt->altstack_sp;
-            nf->thread->altstack_size = pt->altstack_size;
-            nf->thread->altstack_flags = pt->altstack_flags;
-            nf->thread->altstack_active = 0;
-        }
-    }
-    nf->thread->linux_tid = tid;
-    nf->thread->clear_child_tid =
-        (flags & 0x00200000u) ? child_tid : 0;
-    nf->thread->initial_fs_base =
-        (flags & 0x00080000u) ? tls : hal_user_get_fs();
-    if (nf->thread->ctx) {
-        nf->thread->ctx->addr_space = finte_as_root(p->space);
-        nf->thread->ctx->fs_base = nf->thread->initial_fs_base;
-    }
-    for (int i = 0; i < 15; i++) {
-        nf->thread->linux_frame[i] = parent_frame[i];
-    }
-    nf->thread->linux_frame[14] = 0;              /* child RAX */
-    nf->thread->linux_frame[15] = parent_frame[15]; /* return RIP */
-    nf->thread->linux_frame[16] = 0x23;           /* user CS */
-    nf->thread->linux_frame[17] = parent_frame[16]; /* RFLAGS */
-    nf->thread->linux_frame[18] = child_stack;    /* user RSP */
-    nf->thread->linux_frame[19] = 0x1B;           /* user SS */
-    nf->thread->linux_frame_valid = 1;
-    fflow_t *f = finte_flow_current();
     if ((flags & 0x00100000u) &&
         finte_user_copy_out(f, parent_tid, &tid, sizeof(tid)) != 0) {
-        goto fail;
+        return (uint64_t)-(int64_t)FINTE_EFAULT;
     }
     if ((flags & 0x01000000u) &&
         finte_user_copy_out(f, child_tid, &tid, sizeof(tid)) != 0) {
-        goto fail;
+        return (uint64_t)-(int64_t)FINTE_EFAULT;
     }
-    p->thread_count++;
-    fret_t sr = finte_flow_start(h);
-    if (finte_failed(sr)) {
-        p->thread_count--;
-        goto fail;
+    linux_clone_init_t init;
+    init.parent_frame = parent_frame;
+    init.child_stack = child_stack;
+    init.tid = tid;
+    init.clear_child_tid = (flags & 0x00200000u) ? child_tid : 0;
+    init.tls = tls;
+    init.set_tls = (flags & 0x00080000u) ? 1u : 0u;
+    uint32_t prev_next = p->next_tid;
+    p->next_tid = tid;
+    __atomic_add_fetch(&p->thread_count, 1, __ATOMIC_SEQ_CST);
+    fret_t r = finte_flow_thread_create_init(
+        f->self, "linux-thread", linux_clone_entry, NULL, 0, ~0u,
+        linux_clone_thread_init, &init, NULL);
+    if (finte_failed(r)) {
+        __atomic_sub_fetch(&p->thread_count, 1, __ATOMIC_SEQ_CST);
+        p->next_tid = prev_next;
+        return (uint64_t)-(int64_t)(r.status == FINTE_ERR_LIMIT
+                                        ? FINTE_EAGAIN : FINTE_ENOMEM);
     }
     return tid;
-fail:
-    nf->user = NULL;
-    finte_cap_drop_all(nf);
-    if (nf->space) {
-        finte_as_unref(nf->space);
-        nf->space = NULL;
-    }
-    finte_node_unref(h);
-    return (uint64_t)-(int64_t)FINTE_ENOMEM;
 }
 
 #else
@@ -4212,8 +4246,9 @@ uint64_t finte_proc_linux_fork(fproc_t *parent, const uint64_t *parent_frame)
         (void)finte_as_map(child->space, FPROC_SHARED_VA, parent->shared_phys,
                            FPROC_PROT_READ | FPROC_PROT_WRITE);
     }
-    child->flow_handle = finte_flow_create(child->name, &g_user_program,
-                                           1u << 20, FINTE_PERSONA_LINUX);
+    child->flow_handle = finte_flow_create_mode(
+        child->name, &g_user_program, 1u << 20, FINTE_PERSONA_LINUX,
+        FINTE_FLOW_MODE_PARALLEL);
     if (!finte_handle_valid(child->flow_handle)) {
         finte_as_unref(child->space);
         hal_pages_free(child, PROC_BYTES);
@@ -4954,6 +4989,21 @@ static int sys_swapoff(fproc_t *p)
     return 0;
 }
 
+static void proc_wake_flow_threads(fflow_t *f)
+{
+    if (!f) {
+        return;
+    }
+    for (uint32_t i = 0; i < FINTE_MAX_FLOW_THREADS; i++) {
+        if (f->threads[i]) {
+            finte_sched_wake_thread(f->threads[i]);
+        }
+    }
+    if (f->thread) {
+        finte_sched_wake_thread(f->thread);
+    }
+}
+
 static void proc_deliver_signal(fproc_t *target, uint64_t sig)
 {
     if (!target) {
@@ -4985,8 +5035,12 @@ static void proc_deliver_signal(fproc_t *target, uint64_t sig)
         target->sigs[sig].pending = 1;
     }
     finte_core_unlock();
-    if (target->flow && target->flow->thread) {
-        finte_sched_wake_thread(target->flow->thread);
+    if (target->flow) {
+        if (sig == FPROC_SIGKILL) {
+            proc_wake_flow_threads(target->flow);
+        } else if (target->flow->thread) {
+            finte_sched_wake_thread(target->flow->thread);
+        }
     }
 }
 
@@ -5079,16 +5133,28 @@ int finte_proc_tkill(fproc_t *p, uint32_t tid, uint32_t sig)
     if (!p || sig >= FPROC_MAX_SIGNALS) {
         return -1;
     }
-    uint32_t self = (p->flow && p->flow->thread)
-                        ? p->flow->thread->linux_tid
-                        : p->pid;
-    if (tid != 0 && tid != p->pid && tid != self) {
-        return -1;
+    fthread_t *target = NULL;
+    if (tid != 0 && tid != p->pid) {
+        if (p->flow) {
+            for (uint32_t i = 0; i < FINTE_MAX_FLOW_THREADS; i++) {
+                fthread_t *t = p->flow->threads[i];
+                if (t && t->linux_tid == tid) {
+                    target = t;
+                    break;
+                }
+            }
+        }
+        if (!target) {
+            return -1;
+        }
     }
     if (sig == 0) {
         return 0;
     }
     proc_deliver_signal(p, sig);
+    if (target && p->flow && target != p->flow->thread) {
+        finte_sched_wake_thread(target);
+    }
     return 0;
 }
 
@@ -6867,9 +6933,6 @@ int finte_proc_waitpid(fproc_t *p, int32_t pid, uint64_t status_uva,
     fproc_t *child = NULL;
     int event = FPROC_WAIT_NONE;
     for (;;) {
-        if (proc_wait_interrupted(p)) {
-            return -1;
-        }
         fproc_t *block_on = NULL;
         child = proc_wait_scan(p, pid, options, &event, &block_on);
         if (!child) {
@@ -6880,6 +6943,9 @@ int finte_proc_waitpid(fproc_t *p, int32_t pid, uint64_t status_uva,
         }
         if (options & FPROC_WNOHANG) {
             return 0;
+        }
+        if (proc_wait_interrupted(p) && !proc_wait_restartable(p)) {
+            return -1;
         }
         if (options & (FPROC_WUNTRACED | FPROC_WCONTINUED)) {
             /* Stop/continue acknowledgements have no wake channel; poll. */
@@ -6969,7 +7035,7 @@ uint64_t finte_proc_linux_exec(fproc_t *p, uint64_t path_uva,
     if (!p || !p->space || !p->flow || !frame) {
         return (uint64_t)-(int64_t)FINTE_EINVAL;
     }
-    if (p->thread_count != 1) {
+    if (__atomic_load_n(&p->thread_count, __ATOMIC_SEQ_CST) != 1) {
         return (uint64_t)-(int64_t)FINTE_ENOSYS;
     }
     char path[FDISK_PATH_MAX];
@@ -7073,15 +7139,18 @@ uint64_t finte_proc_linux_exec(fproc_t *p, uint64_t path_uva,
     p->clear_child_tid = 0;
     p->robust_list = 0;
     p->flow->space = new;
-    if (p->flow->thread && p->flow->thread->ctx) {
-        p->flow->thread->ctx->addr_space = finte_as_root(new);
-        p->flow->thread->ctx->fs_base = 0;
-        p->flow->thread->linux_frame_valid = 0;
-        p->flow->thread->clear_child_tid = 0;
+    fthread_t *cur = finte_proc_current_thread(p->flow);
+    if (cur && cur->ctx) {
+        cur->ctx->addr_space = finte_as_root(new);
+        cur->ctx->fs_base = 0;
+        cur->initial_fs_base = 0;
+        cur->linux_frame_valid = 0;
+        cur->clear_child_tid = 0;
     }
-    proc_thread_reset_signal_on_exec(
-        finte_proc_current_thread(finte_flow_current()));
-    proc_thread_reset_signal_on_exec(p->flow->thread);
+    proc_thread_reset_signal_on_exec(cur);
+    if (p->flow->thread && p->flow->thread != cur) {
+        proc_thread_reset_signal_on_exec(p->flow->thread);
+    }
     proc_exec_fds(p);
     finte_memset(p->sigs, 0, sizeof(p->sigs));
     finte_as_switch(new);
@@ -7287,9 +7356,7 @@ void finte_proc_abort(fproc_t *p)
     p->stop_acked = 0;
     if (p->flow) {
         p->flow->abort = 1;
-        if (p->flow->thread) {
-            finte_sched_wake_thread(p->flow->thread);
-        }
+        proc_wake_flow_threads(p->flow);
     }
 }
 

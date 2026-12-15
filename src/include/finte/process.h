@@ -395,6 +395,13 @@ uint64_t finte_proc_linux_clone(fproc_t *p, const uint64_t *parent_frame,
                                 uint64_t flags, uint64_t child_stack,
                                 uint64_t parent_tid, uint64_t child_tid,
                                 uint64_t tls);
+/* Wake all Linux futex waiters of p blocked on uaddr (used by
+ * CLONE_CHILD_CLEARTID); implemented by the x86_64 compatibility module with
+ * a no-op stub on other architectures. */
+void finte_linux_futex_wake_addr(fproc_t *p, uint64_t uaddr);
+/* Remove any futex waiters owned by a released Thread so dead/reused Thread
+ * slots can never be woken through stale waiter records. */
+void finte_linux_futex_reap_thread(fthread_t *t);
 uint64_t finte_proc_linux_fork(fproc_t *p, const uint64_t *parent_frame);
 int finte_proc_kill(fproc_t *p, int32_t pid, uint32_t sig);
 int finte_proc_tkill(fproc_t *p, uint32_t tid, uint32_t sig);

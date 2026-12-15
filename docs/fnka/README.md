@@ -146,8 +146,9 @@ system:
   tests. Native user Thread/group verbs, per-Thread TLS/signal state, private
   per-Thread capability tables with restriction masks, composite mount
   namespace views and the FS-service legacy-caller bridge are implemented;
-  Linux `clone(CLONE_VM)` keeps its documented separate compatibility-Flow
-  mapping.
+  x86_64 Linux `clone(CLONE_VM)` threads run as native sibling Threads in one
+  Parallel Flow (bounded by the 8-Thread Flow limit) with `linux-threads.elf`
+  QEMU coverage.
 - **Boot Protocol v1 is produced, validated and consumed by the PMM.** arm64
   parses ACPI/DTB through the bounded platform layer (`src/platform/`) into a
   fixed snapshot for RAM/UART/GIC/timer/PSCI/SMMU/virtio discovery; x86

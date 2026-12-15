@@ -170,15 +170,16 @@ The current kernel has the core mechanisms in place:
   Fuel, lifecycle quiescence and Flow Groups;
 - per-CPU run queues, affinity and migration (work stealing remains disabled);
 - ring-3 user processes on x86_64 and arm64 with a frozen native ABI v1.0 and
-  SDK;
+  SDK, plus x86_64 Linux `clone(CLONE_VM)` threads mapped onto native sibling
+  Threads in one Parallel Flow;
 - init/service supervisor, filesystem service, explicit device resource
   capabilities and a ring-3 QEMU edu driver host;
 - a common HAL, shared core and two architecture ports with GICv2/GICv3,
   SMMUv3 discovery/probe and bounded QEMU/ACPI/DTB platform discovery.
 
 Remaining work is concentrated in physical arm64 hardware validation, live
-concurrent multi-SMMU/>4 GiB/wider-SID/MSI-ITS validation, migration of Linux
-`clone(CLONE_VM)` threads onto native multi-Thread Flows, broader stress and
-lockdep coverage, transitive revocation/revocation domains, and dedicated
-Thread objects where needed. See the [Flow](flow.md), [Thread](thread.md) and
-[Capability](capability.md) documents for the contracts.
+concurrent multi-SMMU/>4 GiB/wider-SID/MSI-ITS validation, broader stress and
+lockdep coverage, transitive revocation/revocation domains, broader Linux
+compatibility syscall coverage, and dedicated Thread objects where needed. See
+the [Flow](flow.md), [Thread](thread.md) and [Capability](capability.md)
+documents for the contracts.

@@ -131,6 +131,9 @@ void finte_thread_release(fthread_t *t)
     if (!t || !t->in_use) {
         return;
     }
+    if (t->flow && t->flow->persona == FINTE_PERSONA_LINUX) {
+        finte_linux_futex_reap_thread(t);
+    }
     finte_cap_clear_thread(t);
     if (t->release_space) {
         finte_as_unref(t->release_space);
@@ -207,32 +210,37 @@ static void flow_thread_unlink_locked(fflow_t *f, fthread_t *t)
     flow_update_primary(f);
 }
 
-static void linux_thread_exit(fflow_t *f, fthread_t *t, fproc_t *p, int code)
+/* Per-Thread Linux exit cleanup: clear CLONE_CHILD_CLEARTID and wake futex
+ * waiters, then account the Thread against the shared process thread group.
+ * The flow remains alive while sibling Threads exist. */
+static void linux_thread_dead_locked(fflow_t *f, fthread_t *t, fproc_t *p)
 {
     if (!f || !p) {
         return;
     }
     if (t && t->clear_child_tid) {
+        uint64_t addr = t->clear_child_tid;
         uint32_t zero = 0;
-        (void)finte_user_copy_out(f, t->clear_child_tid, &zero, sizeof(zero));
         t->clear_child_tid = 0;
-    }
-    if (f->thread && f->thread->clear_child_tid && f->thread != t) {
-        uint32_t zero = 0;
-        (void)finte_user_copy_out(f, f->thread->clear_child_tid, &zero,
-                                  sizeof(zero));
-        f->thread->clear_child_tid = 0;
+        (void)finte_user_copy_out(f, addr, &zero, sizeof(zero));
+        finte_linux_futex_wake_addr(p, addr);
     }
     if (p->thread_count) {
-        p->thread_count--;
+        __atomic_sub_fetch(&p->thread_count, 1, __ATOMIC_SEQ_CST);
+    }
+}
+
+/* Last Linux Thread of the Flow is gone: release process-level resources and
+ * notify the parent. */
+static void linux_process_exit_locked(fflow_t *f, fproc_t *p, int code)
+{
+    if (!f || !p) {
+        return;
     }
     if (f == p->flow) {
         p->flow = NULL;
     }
     f->user = NULL;
-    if (p->thread_count != 0) {
-        return;
-    }
     p->space = NULL;
     p->exit_code = (uint32_t)code;
     finte_proc_on_exit(p);
@@ -269,7 +277,7 @@ static void flow_finalize_locked(fflow_t *f, fthread_t *last, int code)
         f->space = NULL;
     }
     if (f->user && f->persona == FINTE_PERSONA_LINUX) {
-        linux_thread_exit(f, last, (fproc_t *)f->user, code);
+        linux_process_exit_locked(f, (fproc_t *)f->user, code);
     } else if (f->user) {
         fproc_t *p = (fproc_t *)f->user;
         p->space = NULL;
@@ -300,6 +308,9 @@ static void flow_thread_dead_locked(fflow_t *f, fthread_t *t, int code)
 {
     if (!f || !t) {
         return;
+    }
+    if (f->user && f->persona == FINTE_PERSONA_LINUX) {
+        linux_thread_dead_locked(f, t, (fproc_t *)f->user);
     }
     if (t->id < FINTE_MAX_FLOW_THREADS) {
         f->thread_done_mask |= (uint8_t)(1u << t->id);
@@ -517,7 +528,8 @@ static fret_t flow_thread_create_impl(fhandle_t flow, const char *name,
                                       int user_thread, uint64_t user_entry,
                                       uint64_t user_arg, uint64_t user_stack,
                                       uint32_t sig_mask, uint32_t cap_slots,
-                                      uint32_t cap_rights, uint32_t *out_id)
+                                      uint32_t cap_rights, fthread_init_t init,
+                                      void *init_arg, uint32_t *out_id)
 {
     (void)name;
     if (!entry) {
@@ -591,6 +603,9 @@ static fret_t flow_thread_create_impl(fhandle_t flow, const char *name,
         t->user_stack = user_stack;
         t->sig_blocked = sig_mask;
     }
+    if (init) {
+        init(t, creator, init_arg);
+    }
     if (priority < 2) {
         t->priority = priority;
     }
@@ -634,7 +649,7 @@ fret_t finte_flow_thread_create(fhandle_t flow, const char *name,
 {
     return flow_thread_create_impl(flow, name, entry, arg, priority, cpu, 0,
                                    0, 0, 0, 0, FINTE_CAP_SLOTS_ALL,
-                                   FINTE_R_ALL, out_id);
+                                   FINTE_R_ALL, NULL, NULL, out_id);
 }
 
 fret_t finte_flow_thread_create_restricted(fhandle_t flow, const char *name,
@@ -648,7 +663,8 @@ fret_t finte_flow_thread_create_restricted(fhandle_t flow, const char *name,
         return finte_ret(FINTE_ERR_INVAL, 0);
     }
     return flow_thread_create_impl(flow, name, entry, arg, priority, cpu, 0,
-                                   0, 0, 0, 0, cap_slots, cap_rights, out_id);
+                                   0, 0, 0, 0, cap_slots, cap_rights, NULL,
+                                   NULL, out_id);
 }
 
 fret_t finte_flow_thread_create_user(fhandle_t flow, fthread_entry_t entry,
@@ -660,7 +676,19 @@ fret_t finte_flow_thread_create_user(fhandle_t flow, fthread_entry_t entry,
 {
     return flow_thread_create_impl(flow, "user-thread", entry, NULL, priority,
                                    cpu, 1, user_entry, user_arg, user_stack,
-                                   sig_mask, cap_slots, cap_rights, out_id);
+                                   sig_mask, cap_slots, cap_rights, NULL,
+                                   NULL, out_id);
+}
+
+fret_t finte_flow_thread_create_init(fhandle_t flow, const char *name,
+                                     fthread_entry_t entry, void *arg,
+                                     uint32_t priority, uint32_t cpu,
+                                     fthread_init_t init, void *init_arg,
+                                     uint32_t *out_id)
+{
+    return flow_thread_create_impl(flow, name, entry, arg, priority, cpu, 0,
+                                   0, 0, 0, 0, FINTE_CAP_SLOTS_ALL,
+                                   FINTE_R_ALL, init, init_arg, out_id);
 }
 
 fret_t finte_flow_thread_join(fhandle_t flow, uint32_t thread_id,

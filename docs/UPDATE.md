@@ -2,6 +2,43 @@
 
 Short notes only. GitHub releases carry the per-commit changes.
 
+## 2026-12-16 — Linux clone threads on native multi-Thread Flows
+
+- Migrated x86_64 Linux `clone(CLONE_VM)` off separate per-thread
+  compatibility Flows: each Linux thread is now a native sibling `fthread_t`
+  in the caller's Parallel Flow sharing the process record (`fproc_t`),
+  address space, descriptor table and signal dispositions, with a private
+  copied capability table/FS binding and per-Thread Linux tid, clear-child-tid
+  word, register frame, TLS base, blocked mask and altstack. Added core
+  `finte_flow_thread_create_init()` with a pre-start initializer callback and
+  switched Linux main/fork Flows to Parallel mode.
+- Split Linux Thread death from process exit: every Thread clears
+  `CLONE_CHILD_CLEARTID`, wakes futex waiters on that address and decrements
+  the process thread count; the Flow finalizer releases process resources and
+  notifies the parent only after the last Linux Thread exits. `SYS_EXIT` exits
+  only the calling Thread; `SYS_EXIT_GROUP` terminates the whole Flow with its
+  exit code. Futex waiters are reaped with their Thread.
+- Fixed per-Thread Linux state: `gettid`, `set_tid_address`, `arch_prctl`,
+  `FUTEX_WAIT` and Linux `execve` now target the current Thread; `tkill`/
+  `tgkill` accept any live Thread tid; Linux futex waiters wake on
+  `CLONE_CHILD_CLEARTID`. `wait4` now reaps available child events before
+  checking pending signals and keeps SA_RESTART handlers blocked until a child
+  event arrives (fixing the fork/signal race exposed by Parallel Linux Flows).
+- Added `tools/linux_threads.c` (`linux-threads.elf`, built `-Os`/stripped for
+  the 192 KiB Linux initrd) covering per-Thread tid/pid/TLS/`arch_prctl`,
+  `CLONE_PARENT_SETTID`/`CLONE_CHILD_SETTID`/`CLONE_SETTLS`/
+  `CLONE_CHILD_CLEARTID` futex wake, thread-only `SYS_EXIT`, and
+  `SYS_EXIT_GROUP` sibling cancellation. Updated `linux_sigthread.c` to exit
+  its clone child with `SYS_EXIT`; wired the new fixture into `initrd-linux`
+  and `tools/qemu_linux_test.sh`.
+- Updated README, architecture/compat/ABI/syscall/ADR/FNKA/status/UPDATE docs
+  for the native-Flow Linux Thread mapping, x86_64-only scope and 8-Thread
+  Flow bound. Verified: `make test` 32 passed; `abi-test`, `arm64-test`,
+  `init-test`, `linux-test`, `aout-test`, `sdk-test`, `usersh-test`, all
+  qemu/UEFI/driver/arm64/SMMU/GICv3 targets and `docs-check` pass; x86 BIOS
+  kernel 378,240 bytes (<0x60000); `build/initrd-linux.bin` 194,816 bytes
+  (<192 KiB).
+
 ## 2026-12-16 — private per-Thread capability tables
 
 - Moved the 32-slot capability table (`caps[]`/`cap_count`) and FS-service

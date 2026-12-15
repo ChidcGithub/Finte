@@ -418,8 +418,13 @@ and returns the old mask; `THREAD_CREATE` inherits the creator's blocked mask;
 `SIGRETURN` (13) restores the calling Thread's saved trap frame and mask, and
 signal delivery checks the current Thread's mask. Handlers and pending signals
 remain process/Flow-wide; Linux-compatibility `sigaltstack` state is per
-compatibility Thread. Native user process
-Flows are created in Parallel mode so Threads can execute concurrently on SMP.
+Linux Thread. Native user process
+Flows and Linux process Flows are created in Parallel mode so Threads can
+execute concurrently on SMP; Linux `clone(CLONE_VM)` creates sibling Threads
+in the caller's Flow (shared process/address space/fds, private copied
+capability table/FS binding and per-Thread TLS/signal state, bounded by the
+8-Thread Flow limit). Linux Thread-only `exit` leaves siblings running while
+`exit_group` terminates the whole Flow.
 Process `exit` (`60`) and fatal user faults cancel all sibling Threads before
 Flow finalization; `THREAD_EXIT` exits only the calling Thread. Suspension
 parks Threads and skips dispatch/Fuel burn; termination cancels and reaps all

@@ -38,3 +38,14 @@ int finte_proc_linux32_uselib(fproc_t *p, const char *path)
     (void)path;
     return FINTE_ERR_NOSYS;
 }
+
+void finte_linux_futex_wake_addr(fproc_t *p, uint64_t uaddr)
+{
+    (void)p;
+    (void)uaddr;
+}
+
+void finte_linux_futex_reap_thread(fthread_t *t)
+{
+    (void)t;
+}

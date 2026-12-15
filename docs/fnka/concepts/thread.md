@@ -267,8 +267,11 @@ Completed in the multi-Thread pass:
    Thread creation and whole-Flow fault escalation.
 6. Extended `fflow_info_t`/`FLOW_INFO` with mode, Thread counts and flags;
    added host (30 tests) and kernel (9 sections, 435 checks) coverage.
-7. Preserved Linux compatibility (`clone(CLONE_VM)` creates separate
-   compatibility Flows sharing `fproc_t`) and x86_64-only Linux scope.
+7. Preserved Linux compatibility and x86_64-only Linux scope; Linux
+   `clone(CLONE_VM)` now creates sibling native Threads in one Parallel Flow
+   sharing `fproc_t`, with Thread-only `exit`, whole-Flow `exit_group`,
+   `CLONE_CHILD_CLEARTID` futex wake and per-Thread TLS/signal/capability
+   state (`linux-threads.elf`).
 
 Native user ABI (implemented):
 `THREAD_CREATE(entry, arg, stack_top, flags, cap_slots, cap_rights)` validates
@@ -309,11 +312,11 @@ Next stages / partial items:
 1. Dedicated Thread objects if needed by a future ABI (Thread handles remain
    Flow-scoped IDs; private per-Thread capability tables, Flow/Group control
    capabilities and per-Thread restriction masks are implemented).
-2. Reconcile Linux compatibility threads with the native multi-Thread Flow
-   model or keep the documented separate compatibility mapping.
-3. Add user-space synchronization primitives and SMP stress/lockdep tests for
+2. Add user-space synchronization primitives and SMP stress/lockdep tests for
    Parallel Flows.
-4. Allow finer fault policy selection per Flow/fault class.
+3. Allow finer fault policy selection per Flow/fault class.
+4. Broaden Linux compatibility syscall coverage beyond the current x86_64
+   fixture set (remaining limits in `docs/compat.md`).
 
 ## 10. Remaining open questions
 
@@ -326,7 +329,8 @@ Next stages / partial items:
 - How user and kernel stacks are represented across further architectures.
 - Whether Flow Groups should be representable as capabilities in the native
   ABI while remaining organization-only (no authority grant).
-- How Linux compatibility threads map onto native multi-Thread Flows long-term.
+- How far to extend the x86_64 Linux compatibility syscall surface and whether
+  any non-x86_64 Linux persona should be supported.
 
 ## 11. Test evidence
 
@@ -354,5 +358,8 @@ Next stages / partial items:
   isolation with nested-Thread inheritance across scheduler switches,
   process-exit/fault sibling cancellation, Flow capability-checked control and
   Flow Groups over a capability-transferred child Flow. The raw
-  `linux-sigthread.elf` fixture in `make linux-test` checks Linux
-  `clone(CLONE_VM)` per-Thread signal mask and `sigaltstack` isolation.
+  `linux-sigthread.elf` and `linux-threads.elf` fixtures in `make linux-test`
+  check Linux `clone(CLONE_VM)` native-Flow Thread execution: per-Thread
+  signal mask/altstack isolation, per-Thread tid/TLS, `CLONE_*_SETTID`,
+  `CLONE_CHILD_CLEARTID` futex wake, Thread-only `exit` and process-wide
+  `exit_group`.

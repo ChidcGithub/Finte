@@ -107,7 +107,7 @@ matrix.
 | Thread execution entity | Passing | Passing | Bounded Flow Thread sets, Serial/Parallel, shared Fuel, join/exit/fault; native `THREAD_CREATE`/`JOIN`/`EXIT` user Threads sharing Flow address space/file table with private 32-slot capability tables copied from the creator, per-Thread exit codes and process-exit/fault sibling cancellation, per-Thread TLS base via `THREAD_SET_TLS`/`GET_TLS`, per-Thread blocked signal masks (inherited at `THREAD_CREATE`, changed via `SIGPROCMASK`, restored by `SIGRETURN`), and per-Thread capability slot masks/rights ceilings (`THREAD_CREATE` flag bit 0 / `thread_create_restricted`, inherited/intersected, enforced across checks/grants/installs); host isolation assertions in `flow threads/fuel` and `thread.elf` on x86_64 and arm64 |
 | Capability validation | Passing | Passing | Core checks; `ABI contract` checks frozen rights/feature/syscall constants; Flow/Flow-group cap masks and `thread.elf` capability denials |
 | Native ABI/SDK | Passing (`sdk-test`, `ABI contract`, `abi-test` thread stage) | Passing (arm64 init `abi=OK`, arm64 `thread.elf`, aarch64 SDK sample link/build) | ABI v1.0 negotiation (positive + rejected major/feature/short buffer, tail zero-fill, features 0x7ffff), SDK-only x86_64 QEMU sample run (`[sdk] flow=OK`, `[sdk] PASS`), `thread.elf` Thread/Flow/Flow-group ABI test on x86_64 and arm64, 32 host tests |
-| Linux compatibility runtime | Passing (`linux-test`, `aout-test`, host `test_persona`) | Passing explicit-unsupported policy: arm64 boot marker `compat: ... guard=OK`; capability persona shared selftest | x86_64 static/dynamic musl + `linux_negative.elf` (ENOSYS/EFAULT/escape/ARCH_SET_GS/native-gate closure) + `linux-sigthread.elf` (raw `clone(CLONE_VM)` per-Thread mask/altstack isolation), a.out 1994/negative bad-entry + RWX confinement, persona/module guards; no arm64 ring-3 Linux ELF/a.out by design |
+| Linux compatibility runtime | Passing (`linux-test`, `aout-test`, host `test_persona`) | Passing explicit-unsupported policy: arm64 boot marker `compat: ... guard=OK`; capability persona shared selftest | x86_64 static/dynamic musl + `linux_negative.elf` (ENOSYS/EFAULT/escape/ARCH_SET_GS/native-gate closure) + `linux-sigthread.elf` (raw `clone(CLONE_VM)` per-Thread mask/altstack isolation) + `linux-threads.elf` (native sibling-Thread Flow clone: per-Thread tid/TLS, `CLONE_*_SETTID`, `CLONE_CHILD_CLEARTID` futex wake, Thread-only `exit`, process-wide `exit_group`), a.out 1994/negative bad-entry + RWX confinement, persona/module guards; no arm64 ring-3 Linux ELF/a.out by design |
 | Channel behavior | Passing | Passing | Core checks; paired endpoint close/peer-death, blocked-close wake, queued-cap release, 32-bit tags and service fail-closed lookup covered by host/init/kernel tests |
 | Arena mapping | Passing | Passing | Page-scoped arena caps on both user demos |
 | User-mode transition | Passing | Passing | x86 ring 3 `int 0x80`; arm64 EL0 `svc #0` |
@@ -136,7 +136,9 @@ matrix.
   user-space synchronization primitives remain open. Per-Thread TLS, signal
   masks, private capability tables and capability restriction masks are
   covered by `thread.elf`, `ABI contract` and host `flow threads/fuel`;
-  `linux-sigthread.elf` covers Linux-compat per-Thread mask/altstack isolation.
+  `linux-sigthread.elf` and `linux-threads.elf` cover x86_64 Linux
+  `clone(CLONE_VM)` native-Flow Threads, per-Thread mask/altstack/TLS state,
+  clear-child-tid futex wake, Thread-only exit and process-wide `exit_group`.
 - No transitive revocation test.
 - No hardware user-space IRQ event/MSI-X delivery test (device IRQ bind/ack is
   exercised, but the edu driver polls completion); `make driver-test` covers

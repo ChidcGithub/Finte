@@ -132,7 +132,7 @@ static long raw_clone(void *stack_top)
                      "jnz 1f\n\t"
                      "call *g_clone_fn(%%rip)\n\t"
                      "movq %%rax, %%rdi\n\t"
-                     "movq $231, %%rax\n\t"
+                     "movq $60, %%rax\n\t"
                      "syscall\n\t"
                      "1:\n\t"
                      : "+r"(rax)
