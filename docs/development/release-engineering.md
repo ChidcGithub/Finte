@@ -1,0 +1,79 @@
+# Finte release engineering
+
+- **Status:** Baseline procedure
+- **Date:** 2026-12-15
+- **Related:** [Building](../building.md), [Bootloader](../bootloader.md), [Updates](../UPDATE.md), [Architecture assessment](../architecture/assessment-and-plan.md)
+
+## Versioning and compatibility
+
+- Development builds report `0.0.2-<7-char commit>` through generated
+  `build/finte_version.h`; builds without git metadata fall back to `0.0.2`.
+- `0.0.x` is experimental: the native verb/syscall ABI is not frozen. Any
+  native ABI change must update [docs/abi.md](../abi.md) and
+  [docs/fnka/kernel/syscall-abi.md](../fnka/kernel/syscall-abi.md), include a
+  migration note for existing native apps, and add compatibility tests.
+- Linux personality syscall additions are separate from native ABI changes and
+  must stay inside the compatibility boundary; changes to supported syscall
+  numbers/semantics require updating [docs/compat.md](../compat.md) and the
+  QEMU Linux/a.out fixtures.
+- Stable tags (`vX.Y.Z`) are produced with `tools/tag_release.sh`; release
+  notes are generated from commits since the previous stable tag.
+
+## Change acceptance checklist
+
+Before merging a change:
+
+1. **Builds:** host (`make all` where applicable), x86_64 BIOS/UEFI kernel,
+   arm64 kernel/UEFI where affected, and native user archive/apps where affected
+   build without new warnings.
+2. **Core tests:** `make test` and `./build/finte selfcheck` pass.
+3. **Affected QEMU tests:** run the relevant targets from `README.md`/`Makefile`
+   — at minimum `abi-test`, `usersh-test`, `aout-test`, `linux-test`,
+   `qemu-test`, `qemu-uefi-test`, and `arm64-test` for broad changes; disk,
+   network, account, recovery, update, IOMMU, NVMe, xHCI and arm64 UEFI/disk
+   tests when their subsystem is touched.
+4. **Negative/stress evidence:** bug fixes include a regression test covering
+   the failure path; architecture/lifecycle changes include SMP/stress or
+   failure-injection evidence as required by the assessment plan.
+5. **Contracts/docs:** update `docs/fnka/` status matrix and affected docs/
+   ADRs; remove or correct stale claims. Every "Implemented" claim must link
+   to an executed test and named platform.
+6. **Security:** verify capability checks, user-pointer validation, W^X,
+   object ownership/cleanup, and no new ambient authority path.
+
+## CI and artifacts
+
+- Pull requests/pushes to `main` run `.github/workflows/build.yml`; release
+  publication is separate from ordinary pushes.
+- The build workflow produces x86_64 BIOS/UEFI IMG/ISO, arm64 UEFI IMG/ISO,
+  `finte.exe` (Windows host), and signed media when `SB_KEY`/`SB_CERT` secrets
+  are configured.
+- Ensure CI covers all five test layers required by the architecture plan:
+  unit, kernel, integration, compatibility, and stress/negative tests. A test
+  that only runs on one CPU/architecture must be labelled accordingly.
+- Host sanitizer/assertion builds (ASan/UBSan where feasible), ELF/boot/disk
+  parser fuzz harnesses, and lock-order assertions are target additions; do not
+  claim they exist until wired into CI.
+
+## Signing, updates and recovery
+
+- Local default builds are unsigned; Secure Boot signing requires the
+  production key/certificate outside the repository and `make sign-loader` /
+  `make signed-images`.
+- UEFI loaders verify CRC manifests and fall back to `KERNEL.BAK`/`RAMDISK.BAK`
+  on mismatch; signed A/B update slots roll back on signature failure. The
+  recovery path must be regression-tested (`make recovery-test`,
+  `make update-test`) when boot/loader/update code changes.
+- A damaged primary kernel must still reach recovery; document any change to
+  slot selection, signature verification, or rollback behavior.
+- The installer remains an image-writing tool, not a package channel; package
+  management and boot-success health checks remain future work.
+
+## Release notes and status publication
+
+- Describe user-visible behavior, ABI/compatibility changes, fixed defects,
+  new tests, known limits, and supported architectures/platforms.
+- Do not describe QEMU-only or x86-only results as general hardware/ARM64
+  support. State test commands and observed environments explicitly.
+- Tagged releases should include the assessment-driven regression gates and
+  updated status matrix before publication.
