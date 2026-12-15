@@ -1,4 +1,5 @@
 #include "finte/finte.h"
+#include "finte/abi.h"
 #include "finte/ansi.h"
 #include "finte/boot.h"
 #include "finte/demo.h"
@@ -2207,6 +2208,117 @@ static void test_boot_protocol(void)
           FINTE_BOOT_ERR_MEMMAP);
 }
 
+static void test_abi_contract(void)
+{
+    _Static_assert(sizeof(finte_abi_info_t) == FINTE_ABI_INFO_SIZE,
+                   "ABI info structure size");
+    _Static_assert(FINTE_ABI_MAJOR == 1u && FINTE_ABI_MINOR == 0u,
+                   "ABI version baseline");
+    CHECK(FINTE_ABI_MAGIC == 0x46494E5445414249ull);
+    CHECK(FINTE_ABI_POINTER_BITS == 64u);
+    CHECK(FINTE_ABI_PAGE_SIZE == 4096u);
+    CHECK(FINTE_ABI_MAX_SYSCALL == 270u);
+    CHECK(FINTE_ABI_SUPPORTED_FEATURES == 0x1FFFu);
+    CHECK(FINTE_SYS_ABI_INFO == 222 && FPROC_SYS_ABI_INFO == 222);
+    CHECK(FINTE_SYS_SERVICE_AUDIT == 221);
+    CHECK(FINTE_SYS_CHAN_ENDPOINT_CREATE == 218);
+    CHECK(FINTE_SYS_IPC_SEND_TAG == 215 && FINTE_SYS_IPC_RECV_TAG == 216);
+    CHECK(FINTE_SYS_CHAN_INFO == 217 && FINTE_SYS_CHAN_CLOSE == 219);
+
+#define SYS_MATCH(name) CHECK(FINTE_SYS_##name == FPROC_SYS_##name)
+    SYS_MATCH(WRITE);
+    SYS_MATCH(READ);
+    SYS_MATCH(OPEN);
+    SYS_MATCH(CLOSE);
+    SYS_MATCH(LSEEK);
+    SYS_MATCH(MMAP);
+    SYS_MATCH(MUNMAP);
+    SYS_MATCH(FORK);
+    SYS_MATCH(EXEC);
+    SYS_MATCH(KILL);
+    SYS_MATCH(SIGNAL);
+    SYS_MATCH(SIGRETURN);
+    SYS_MATCH(WRITE_FD);
+    SYS_MATCH(SERVICE_REG);
+    SYS_MATCH(SERVICE_LOOK);
+    SYS_MATCH(SERVICE_UNREG);
+    SYS_MATCH(DYNSVC);
+    SYS_MATCH(MMAP_FILE);
+    SYS_MATCH(EXEC_ARGS);
+    SYS_MATCH(PIPE);
+    SYS_MATCH(SYNC);
+    SYS_MATCH(MINCORE);
+    SYS_MATCH(MADVISE);
+    SYS_MATCH(DUP);
+    SYS_MATCH(DUP2);
+    SYS_MATCH(CAP_DROP);
+    SYS_MATCH(CAP_MASK_TYPE);
+    SYS_MATCH(GETITIMER);
+    SYS_MATCH(ALARM);
+    SYS_MATCH(SETITIMER);
+    SYS_MATCH(GETPID);
+    SYS_MATCH(WAITPID);
+    SYS_MATCH(SIGPROCMASK);
+    SYS_MATCH(SETPGID);
+    SYS_MATCH(GETPGRP);
+    SYS_MATCH(EXIT);
+    SYS_MATCH(FCNTL);
+    SYS_MATCH(SWAPON);
+    SYS_MATCH(SWAPOFF);
+    SYS_MATCH(TIME);
+    SYS_MATCH(SLEEP);
+    SYS_MATCH(YIELD);
+    SYS_MATCH(IPC_SEND);
+    SYS_MATCH(IPC_RECV);
+    SYS_MATCH(IPC_SEND_CAP);
+    SYS_MATCH(IPC_RECV_CAP);
+    SYS_MATCH(CHAN_CREATE);
+    SYS_MATCH(IPC_SEND_TAG);
+    SYS_MATCH(IPC_RECV_TAG);
+    SYS_MATCH(CHAN_INFO);
+    SYS_MATCH(CHAN_ENDPOINT_CREATE);
+    SYS_MATCH(CHAN_CLOSE);
+    SYS_MATCH(SHM_ADDR);
+    SYS_MATCH(SERVICE_AUDIT);
+    SYS_MATCH(ABI_INFO);
+    SYS_MATCH(ARENA_MAP);
+    SYS_MATCH(SOCKET);
+    SYS_MATCH(CONNECT);
+    SYS_MATCH(SEND);
+    SYS_MATCH(RECV);
+    SYS_MATCH(BIND);
+    SYS_MATCH(SENDTO);
+    SYS_MATCH(RECVFROM);
+    SYS_MATCH(FS_NS_ROOT);
+    SYS_MATCH(FS_OPEN);
+    SYS_MATCH(FS_STAT);
+    SYS_MATCH(FD_FROM_CAP);
+    SYS_MATCH(DEV_COUNT);
+    SYS_MATCH(DEV_INFO);
+    SYS_MATCH(DEV_CLAIM);
+    SYS_MATCH(DEV_MMIO_MAP);
+    SYS_MATCH(DEV_DMA_ALLOC);
+    SYS_MATCH(DEV_QUEUE_ALLOC);
+    SYS_MATCH(DEV_IRQ_BIND);
+    SYS_MATCH(DEV_IRQ_ACK);
+    SYS_MATCH(DEV_FAULT_INFO);
+    SYS_MATCH(DEV_RELEASE);
+    SYS_MATCH(DEV_RESET);
+#undef SYS_MATCH
+
+    finte_abi_info_t info;
+    finte_memset(&info, 0, sizeof(info));
+    info.magic = FINTE_ABI_MAGIC;
+    info.abi_major = FINTE_ABI_MAJOR;
+    info.abi_minor = FINTE_ABI_MINOR;
+    info.struct_size = (unsigned)sizeof(info);
+    info.pointer_bits = FINTE_ABI_POINTER_BITS;
+    info.page_size = FINTE_ABI_PAGE_SIZE;
+    info.max_syscall = FINTE_ABI_MAX_SYSCALL;
+    info.features = FINTE_ABI_SUPPORTED_FEATURES;
+    CHECK(info.magic == FINTE_ABI_MAGIC && info.struct_size == 48u);
+}
+
 static void test_format(void)
 {
     char buf[128];
@@ -2382,6 +2494,7 @@ static const struct testcase g_tests[] = {
     { "physical memory manager", test_pmm },
     { "PMM churn and fragmentation", test_pmm_churn },
     { "process address spaces", test_process_space },
+    { "ABI contract", test_abi_contract },
     { "network packet parsing", test_net_packet_parsing },
     { "formatter", test_format },
 };

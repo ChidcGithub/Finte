@@ -132,6 +132,8 @@ jobs:
         run: make init-test
       - name: Run user-space driver host/VT-d test
         run: make driver-test
+      - name: Build SDK and run native ABI sample test
+        run: make sdk-test
       - name: Run Linux 1.0 a.out test
         run: make aout-test
       - name: Run polled NVMe test

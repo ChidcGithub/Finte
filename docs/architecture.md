@@ -768,6 +768,13 @@ shell; the default image retains the shell as recovery/debug CLI. See
 [userlib.md](userlib.md) for native library limits and [services.md](services.md)
 for capability, namespace and service semantics.
 
+The published native ABI is frozen at v1.0 independently of the kernel
+release: `finte_abi.h` + syscall 222 `ABI_INFO` negotiate major/minor/features
+and buffer size, and `make sdk`/`make sdk-test` package and run the headers,
+`libfinte` archives, linker scripts and sample app. Exact register conventions,
+frozen syscall numbers and capability rules are in [abi.md](abi.md),
+[fnka/kernel/syscall-abi.md](fnka/kernel/syscall-abi.md) and [sdk.md](sdk.md).
+
 The Linux personality additionally exposes `listen` (50), `accept` (43) and
 `accept4` (288); the native ABI has no listener syscall yet.
 

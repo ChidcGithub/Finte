@@ -14,6 +14,7 @@
 #include <string.h>
 #include <service.h>
 #include <device.h>
+#include <finte_abi.h>
 #include <unistd.h>
 #include "syscall.h"
 
@@ -743,6 +744,28 @@ static int selftest_run(void)
         printf("[init] service audit=OK\n");
     } else {
         printf("[init] FAIL service audit\n");
+        failed = 1;
+    }
+    finte_abi_info_t ai;
+    unsigned need = FINTE_ABI_FEATURE_CAPABILITIES |
+                    FINTE_ABI_FEATURE_CHANNELS |
+                    FINTE_ABI_FEATURE_ENDPOINTS |
+                    FINTE_ABI_FEATURE_TAGS |
+                    FINTE_ABI_FEATURE_SERVICE_DISCOVERY;
+    if (finte_abi_require(FINTE_ABI_MAJOR, FINTE_ABI_MINOR, need) == 0 &&
+        finte_abi_query(0, &ai) == 0 &&
+        ai.magic == FINTE_ABI_MAGIC &&
+        ai.abi_major == FINTE_ABI_MAJOR &&
+        ai.struct_size >= FINTE_ABI_INFO_SIZE &&
+        ai.page_size == FINTE_ABI_PAGE_SIZE &&
+        ai.pointer_bits == FINTE_ABI_POINTER_BITS &&
+        ai.max_syscall >= FINTE_SYS_DEV_RESET &&
+        finte_abi_query(99, &ai) < 0 &&
+        finte_abi_query_ex(FINTE_ABI_MAJOR, 1u << 31, sizeof(ai), &ai) < 0 &&
+        finte_abi_query_ex(FINTE_ABI_MAJOR, 0, 8, &ai) < 0) {
+        printf("[init] abi=OK\n");
+    } else {
+        printf("[init] FAIL abi negotiation\n");
         failed = 1;
     }
 

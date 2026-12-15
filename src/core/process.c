@@ -5913,6 +5913,53 @@ uint64_t finte_proc_syscall(fproc_t *p, uint64_t nr, uint64_t a0,
         }
         return 0;
     }
+    if (nr == FPROC_SYS_ABI_INFO) {
+        if (!p || !p->space || !a1) {
+            return (uint64_t)-1;
+        }
+        if (a0 != 0 && a0 != (uint64_t)FINTE_ABI_MAJOR) {
+            return (uint64_t)-1;
+        }
+        if ((a3 & ~(uint64_t)FINTE_ABI_SUPPORTED_FEATURES) != 0) {
+            return (uint64_t)-1;
+        }
+        if (a2 < (uint64_t)sizeof(finte_abi_info_t) || a2 > 4096u) {
+            return (uint64_t)-1;
+        }
+        finte_abi_info_t info;
+        finte_memset(&info, 0, sizeof(info));
+        info.magic = FINTE_ABI_MAGIC;
+        info.kernel_version = ((uint64_t)FINTE_VERSION_MAJOR << 16) |
+                              ((uint64_t)FINTE_VERSION_MINOR << 8) |
+                              FINTE_VERSION_PATCH;
+        info.abi_major = FINTE_ABI_MAJOR;
+        info.abi_minor = FINTE_ABI_MINOR;
+        info.struct_size = (unsigned)sizeof(info);
+        info.pointer_bits = FINTE_ABI_POINTER_BITS;
+        info.page_size = FINTE_ABI_PAGE_SIZE;
+        info.max_syscall = FINTE_ABI_MAX_SYSCALL;
+        info.features = FINTE_ABI_SUPPORTED_FEATURES;
+        info.flags = 0;
+        if (proc_copy_out(p, a1, &info, sizeof(info)) != 0) {
+            return (uint64_t)-1;
+        }
+        /* Forward-compatible zero-fill for a caller using a newer, larger
+         * ABI info structure. */
+        uint64_t off = sizeof(info);
+        uint64_t zero = 0;
+        while (off < a2) {
+            uint64_t chunk = a2 - off;
+            if (chunk > sizeof(zero)) {
+                chunk = sizeof(zero);
+            }
+            if (a1 + off < a1 ||
+                proc_copy_out(p, a1 + off, &zero, (size_t)chunk) != 0) {
+                return (uint64_t)-1;
+            }
+            off += chunk;
+        }
+        return 0;
+    }
     if (nr == FPROC_SYS_SHM_ADDR) {
         return p ? FPROC_SHARED_VA : 0;
     }

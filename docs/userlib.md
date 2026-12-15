@@ -22,13 +22,25 @@ The public headers live in `src/user/lib/include/`:
 | `stdio.h` | `FILE`, `stdin`/`stdout`/`stderr`, `fopen`, `fclose`, `fflush`, `fread`, `fwrite`, `fgetc`, `fputc`, `fgets`, `fputs`, `feof`, `ferror`, `clearerr`, `fprintf`, `vfprintf`, `printf`, `snprintf`, `vsnprintf`, `puts`, `putchar` |
 | `stdlib.h` | `malloc`, `calloc`, `realloc`, `free`, `atoi`, `strtoul` |
 | `unistd.h` | `open`, `read`, `write`, `close`, `lseek`, `mmap`, `munmap`, `getpid`, `fork`, `exec_args`, `waitpid`, `pipe`, `dup`, `dup2`, `sync`, `kill`, `_exit`, `O_*` flags, `SIG*` constants |
-| `service.h` | `service_register`, `service_lookup`, `service_unregister`, `ipc_send`, `ipc_recv`, `cap_send`, `cap_recv`, `cap_drop`, `cap_mask_type`, `CAP_TYPE_NAMESPACE` |
+| `finte_abi.h` | Native ABI v1.0 constants, frozen `FINTE_SYS_*` numbers, `FINTE_ABI_FEATURE_*`, `finte_abi_info_t`, `finte_abi_query`, `finte_abi_query_ex`, `finte_abi_require` |
+| `service.h` | `service_register`, `service_register_rights`, `service_lookup`, `service_unregister`, `service_audit`, `channel_create`, `channel_create_pair`, `channel_close`, `chan_info`, tagged/untagged `ipc_*`/`cap_*`, `cap_drop`, `cap_mask_type`, rights/type constants |
+| `device.h` | device manager/resource wrappers (`device_count`, `device_info`, `device_claim`, `device_mmio_map`, `device_dma_alloc`, `device_queue_alloc`, `device_irq_bind`, `device_irq_ack`, `device_fault_info`, `device_release`, `device_reset`) |
 
 `src/user/lib/crt0.c` provides `_start`, reads the native argv stack,
 calls `int main(int argc, char **argv)`, flushes output, and exits with
 the return value. The shell passes arguments through
 `finte_usermode_run_args_as()`. Programs that define their own `_start` do not
 pull `crt0` from the archive.
+
+## SDK packaging
+
+`make sdk` assembles `build/finte-sdk/` with the public headers (including the
+canonical `finte_abi.h` copy), `libfinte-x86_64.a`, `libfinte-aarch64.a`,
+linker scripts, `sdk/examples/abi_probe.c`, `manifest.json`, `ABI_VERSION` and
+docs. External applications should compile against only the SDK include path
+and link the packaged archive/linker script; `make sdk-test` builds the example
+for both architectures with `-Werror` and runs it in QEMU. See
+[sdk.md](sdk.md) for the complete app contract.
 
 ## Linking
 
@@ -54,6 +66,10 @@ without pulling any library members.
 
 ## Runtime behavior
 
+- Native ABI negotiation uses syscall `222` (`FINTE_SYS_ABI_INFO`) through
+  `finte_abi_query`/`finte_abi_query_ex`/`finte_abi_require`. `finte_abi.h`
+  publishes ABI version 1.0 and frozen `FINTE_SYS_*` numbers; the kernel
+  release is reported separately in `finte_abi_info_t.kernel_version`.
 - `write` uses `WRITE_FD` (14); `read` uses syscall 3, `open` 4, `close` 5,
   `lseek` 6, `mmap` 7, `munmap` 8, `fork` 9, `kill` 11, `exec_args` 20,
   `pipe` 21, `sync` 22, `dup` 32, `dup2` 33, `cap_drop` 34,
@@ -115,6 +131,12 @@ without pulling any library members.
   64-page (256 KiB) per-mapping cap.
 - `open` flags are Finte's native bits: `O_RDONLY=1`, `O_WRONLY=2`,
   `O_RDWR=3`, `O_CREAT=4`, `O_TRUNC=8`.
+- `service.h` wraps the T4.4 endpoint/tag surface: `channel_create_pair`
+  (218), `channel_close` (219), `chan_info` (217) with endpoint/peer-close/
+  peer-death flags, `ipc_send_tag`/`ipc_recv_tag` (215/216), tagged cap
+  send/recv (`212/213` tag fields), and `service_audit` (221); `service.h`
+  rights constants (`CAP_RIGHT_SEND/RECV/GRANT/CONTROL`) and `device.h` device
+  rights mirror the frozen capability ABI.
 
 ## Limits: not a POSIX libc
 

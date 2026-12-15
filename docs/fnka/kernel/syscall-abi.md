@@ -1,9 +1,11 @@
 # Native syscall ABI
 
-> **Status:** Partial — a stable internal verb ABI exists and x86_64/arm64
-> share a growing native ring-3 syscall set plus a freestanding native
-> library (`libfinte.a`). There is still no frozen native ABI version
-> negotiation contract; the syscall surface remains experimental 0.0.x.
+> **Status:** Frozen baseline (native ABI v1.0) — x86_64/arm64 share the
+> native ring-3 syscall contract in `finte_abi.h`; `ABI_INFO` (222) provides
+> major/minor/feature/size negotiation, the register convention is fixed, and
+> the SDK (`make sdk`/`make sdk-test`) packages headers, both `libfinte`
+> archives, linker scripts and examples. Legacy internal verb APIs remain
+> diagnostic/control-plane surfaces, not the published user ABI.
 >
 > **Normative for:** syscall numbering, calling convention, argument passing,
 > error reporting, capability handles, user/kernel structure layout and
@@ -97,6 +99,7 @@ The native syscall numbers are defined in `src/include/finte/process.h` and
 | 218 | `CHAN_ENDPOINT_CREATE` paired endpoint channel with explicit rights (`int[2]` slots) |
 | 219 | `CHAN_CLOSE` close raw Channel or one endpoint (requires `CONTROL`) |
 | 221 | `SERVICE_AUDIT` copy service registration/lookup/denial counters to user space |
+| 222 | `ABI_INFO` negotiate ABI major/minor, feature mask, pointer/page/size and max syscall |
 | 220/230 | shared-memory address, arena map |
 | 250 | `FS_NS_ROOT` read namespace view root (service holds namespace cap) |
 | 251 | `FS_OPEN` open normalized backend path into object-bound file capability |
@@ -111,10 +114,12 @@ The native syscall numbers are defined in `src/include/finte/process.h` and
 | 269/270 | `DEV_RELEASE`/`DEV_RESET` quiesce/revoke or reset device |
 | 240-246 | socket, connect, send, recv, bind, sendto, recvfrom |
 
-The current convention returns a single `uint64_t`; `-1` indicates failure.
-Some Linux-persona functions translate this into `errno`-style behavior. The
-native user library wraps the common calls; an ABI version field and stable
-structure-size negotiation remain future work.
+The v1.0 convention returns a single result register: non-negative success
+values, negative failures (`-1` commonly; capability/service calls may return
+negative `FINTE_ERR_*` statuses). Some Linux-persona functions translate this
+into `errno`-style behavior. The native user library wraps the common calls;
+`ABI_INFO` negotiation is described above and the packaged SDK is documented
+in `docs/sdk.md`.
 
 Native startup roles (`fproc_role_t`) grant explicit namespace/console
 capabilities: apps get read-only root namespace + read/write console, shell
@@ -133,6 +138,29 @@ fails closed before unregistration.
 Syscall 221 (`SERVICE_AUDIT`) takes one user output pointer and copies
 `{registers, updates, unregisters, lookups, lookup_denied, owner_exits}`.
 
+Syscall 222 (`ABI_INFO`) arguments: `a0` = requested major (`0` = query
+current, `1` = native ABI v1), `a1` = user pointer to `finte_abi_info_t`,
+`a2` = output size (`>= 48`, `<= 4096`), `a3` = required feature mask. It
+rejects unknown majors, unsupported feature bits and too-small/oversized
+buffers (`-1`); on success it writes the 48-byte structure (magic
+`0x46494E5445414249`, kernel release packed in `kernel_version`, ABI 1.0,
+pointer_bits 64, page_size 4096, max_syscall 270, feature bits 0x1fff) and
+zero-fills trailing bytes up to `a2`. Userlib wrappers are `finte_abi_query`,
+`finte_abi_query_ex` and `finte_abi_require` in `<finte_abi.h>`.
+
+### Native register convention (frozen v1.0)
+
+| Architecture | Entry | Syscall number | Arguments (0..5) | Result |
+| --- | --- | --- | --- | --- |
+| x86_64 | `int 0x80` | `rax` | `rdi`, `rsi`, `rdx`, `r10`, `r8`, `r9` | `rax` |
+| AArch64 | `svc #0` | `x8` | `x0`, `x1`, `x2`, `x3`, `x4`, `x5` | `x0` |
+
+Native processes are 64-bit little-endian LP64 with 4 KiB pages and 16-bit
+capability-table indices. `FINTE_SYS_*` numbers in `src/include/finte/abi.h`
+(packaged as SDK `<finte_abi.h>`) are never reused; `FINTE_ABI_MAX_SYSCALL` is
+270. The optional low-level SDK helper in `include/syscall.h` encodes this
+convention directly.
+
 Syscall 218 (`CHAN_ENDPOINT_CREATE`) arguments: `rights_a`, `rights_b`
 (non-zero subset of `SEND|RECV|CONTROL|GRANT`, zero defaults to all four),
 `capacity`, and a user pointer to `int pair[2]`. It installs `pair[0]` and
@@ -140,75 +168,92 @@ Syscall 218 (`CHAN_ENDPOINT_CREATE`) arguments: `rights_a`, `rights_b`
 `FINTE_MSG_DATA` (32) bytes; `IPC_RECV_CAP` (213) takes an optional tag-out
 pointer in `a1`, and `IPC_SEND_CAP` (212) takes an optional tag in `a2`.
 
-## 3. Current ABI properties
+## 3. ABI v1.0 properties
 
-- Arguments are passed in registers; the exact register order is
-  architecture-specific and not yet documented as a stable contract.
-- Capability arguments are 16-bit indices in the calling Flow's table.
-- User pointers are validated by the x86 user-copy path.
-- The kernel returns status in `fret_t` internally; the demo ring-3 path
-  collapses errors to `-1`.
-- There is no ABI version field, feature negotiation or structure-size
-  negotiation.
-- The verb table is internal; it is not a published user ABI.
+- **Bitness/layout:** 64-bit little-endian LP64, 4 KiB page size, 64-bit
+  pointers, 16-bit capability indices, fixed-width user structures with natural
+  alignment; see `FINTE_ABI_*` constants in `<finte_abi.h>`.
+- **Register convention:** frozen in the table above; x86_64 uses `int 0x80`,
+  AArch64 uses `svc #0`.
+- **Error contract:** ring-3 syscalls use one result register. Successful
+  results are non-negative; failures are negative (`-1` is the common sentinel
+  and capability/service APIs may return negative `FINTE_ERR_*` statuses).
+  Freestanding libc wrappers normalize failures to `-1`/`NULL`/`EOF` for C
+  callers. The kernel’s internal `fret_t { status, detail, value }` keeps
+  status and value separate for trusted/control-plane APIs and is not exposed
+  as a ring-3 result layout in v1.0.
+- **User pointers:** validated per process address space by copy-in/out
+  before kernel dereference; null/bad pointers fail. Kernel pointers are never
+  returned unless explicitly part of a mapping contract.
+- **Versioning:** `FINTE_ABI_MAJOR.MINOR` is independent of the kernel release
+  (`FINTE_VERSION_*`). `ABI_INFO` rejects unknown requested majors/feature
+  bits/short buffers; within a major, changes are additive and preserve field
+  offsets, syscall numbers, rights bits and status semantics. Breaking changes
+  require a new major.
+- **Structures:** `finte_abi_info_t` is 48 bytes with magic/version/struct_size
+  and zero-filled tail for larger callers. Existing v1.0 legacy structures
+  (`fcap_info_t`, `fflow_info_t`, `fchan_info_t`, `fstat`/`fs_stat_t`, endpoint
+  flags, device structures) keep their documented fixed layouts; new structures
+  must carry version/size fields.
+- **Verbs:** the kernel verb table (`finte_syscall`, verbs 0-23) remains the
+  internal/control-plane ABI used by the kernel self-check and demos; new
+  userlands use the numbered native syscall surface and capability API.
 
-## 4. Target native ABI
+## 4. Capability ABI (v1.0)
 
-Finte should define its own native ABI before investing in compatibility
-layers. The ABI specification must cover:
+Finte follows default-deny, explicit capability authority. Handles are
+generation-checked identifiers, never authority; operations take indices into
+the calling Flow’s 32-slot capability table. Duplicate/grant/attachment may
+only reduce rights; channel attachments and service registration require
+`FINTE_R_GRANT` on the source cap.
 
-- syscall numbers and calling conventions per architecture;
-- parameter validation and error reporting;
-- user/kernel data-structure layout and alignment;
-- Process and Thread semantics;
-- Flow lifecycle operations;
-- Capability operations;
-- Channel operations;
-- Arena mapping operations;
-- time and clock interfaces;
-- file and device interfaces;
-- ABI versioning and compatibility guarantees.
+Frozen rights (`src/include/finte/base.h`): bits 0-7 core
+`READ|WRITE|SEND|RECV|EXEC(reserved)|GRANT|CONTROL|SIGNAL(reserved)`; bits 8-13
+device resource `MMIO|IRQ|DMA|QUEUE|RESET|POWER`. Per-object allowed-rights
+masks are enforced at install (`src/core/cap.c`): Console `READ|WRITE|CONTROL|
+GRANT`; Channel/Endpoint `SEND|RECV|CONTROL|GRANT`; Arena `READ|WRITE|CONTROL|
+GRANT`; Flow `READ|CONTROL|GRANT|SIGNAL`; File/Dir/Namespace `READ|WRITE|
+CONTROL|GRANT`; Device `DEVICE_RES|CONTROL|GRANT`; Device-manager `CONTROL|
+GRANT`.
 
-A stable ABI is a prerequisite for a durable native userland.
+Native operations: `CAP_DROP` (34), `CAP_MASK_TYPE` (35), verb `CAP_REVOKE`
+(node-wide epoch advance), service discovery (`15/16/17/221`), paired
+endpoint/Channel ops (`210-219`), filesystem service (`250-253`) and device
+manager (`260-270`). Fork copies the Flow cap table with node references; exec
+preserves Flow caps and closes `FD_CLOEXEC` descriptors; no ambient grants are
+added by exec. Owner exit before reap removes services, closes endpoints
+(`peer_dead`), revokes device grants and releases process maps/fds. Namespace
+scope gates path/service discovery. Transitive revocation domains/move
+semantics remain future work.
 
-## 5. Target error contract
+## 5. Layout/version rules
 
-The native ABI should preserve the separation between status and value:
+1. User-visible structs use fixed-width fields with natural alignment; the
+   frozen v1.0 sizes/layouts are tested by the host `ABI contract` test.
+2. `finte_abi_info_t` fields are ordered magic, kernel_version, abi_major,
+   abi_minor, struct_size, pointer_bits, page_size, max_syscall, features,
+   flags (48 bytes total). Future fields append at the end; kernel zero-fills
+   requested tail bytes.
+3. `ABI_INFO` rejects `a2 < sizeof(finte_abi_info_t)`, `a2 > 4096`, unknown
+   `a0` majors, and `a3` bits outside `FINTE_ABI_SUPPORTED_FEATURES`.
+4. Existing legacy structs do not retroactively grow version headers within
+   major 1; they are frozen as documented in `docs/abi.md`. New structures
+   must start with explicit size/version metadata.
 
-- success is explicit;
-- errors carry a stable status code;
-- a value is never overloaded as an error sentinel unless the ABI says so;
-- partial progress is reported explicitly;
-- `-1`-style collapsing belongs only in compatibility layers.
+## 6. Migration notes (0.0.x → ABI v1.0)
 
-The current `fret_t` is a useful internal foundation, but its layout and
-lifetime rules must be fixed before userland depends on it.
+- All pre-v1 native syscall numbers and existing structure layouts were kept;
+  no renumbering was performed.
+- Added syscall 222 `ABI_INFO`, `src/include/finte/abi.h`, SDK package and
+  startup negotiation helpers. Existing in-tree programs that do not call
+  `ABI_INFO` continue to work.
+- SDK consumers compile with only `build/finte-sdk/include` and link the
+  packaged archive/linker script (`make sdk-test` enforces this and builds both
+  x86_64 and aarch64 samples with `-Werror`).
+- Applications requiring post-v1 features must check ABI major/minor and the
+  corresponding `FINTE_ABI_FEATURE_*` bits with `finte_abi_require`.
 
-## 6. Handle and pointer rules
-
-- Userland receives capability-table indices, not authority-bearing handles.
-- A raw node handle is diagnostic information, not authority.
-- User pointers are validated against the process address space.
-- Kernel pointers are never returned to userland unless explicitly part of a
-  mapping contract.
-- Structures passed across the boundary need fixed width, alignment and
-  version/size fields.
-
-## 7. Versioning
-
-Target rules:
-
-- every user-visible structure begins with a version and size;
-- the kernel rejects unknown major versions and unsupported feature bits;
-- additive changes preserve existing field offsets;
-- breaking changes require a new ABI major version;
-- the native ABI version is independent of the kernel release version;
-- syscall numbers are never reused for different semantics.
-
-The current kernel version (`0.0.2`) is not an ABI version. Boot info has a
-`version` field; the verb table does not.
-
-## 8. Linux persona
+## 7. Linux persona
 
 The Linux persona is an experimental compatibility layer:
 
@@ -221,7 +266,7 @@ The Linux persona is an experimental compatibility layer:
 A useful Linux compatibility environment would also need process behavior,
 signals, threads, file descriptors, synchronization and networking semantics.
 
-## 9. Invariants
+## 8. Invariants
 
 1. A syscall never trusts a raw user handle as authority.
 2. A failed capability check returns an explicit error.
@@ -230,36 +275,49 @@ signals, threads, file descriptors, synchronization and networking semantics.
 5. A syscall number keeps its meaning for the life of an ABI major version.
 6. Compatibility layers do not change native syscall semantics.
 7. Structure layout is fixed and tested across architectures.
+8. Unknown ABI majors, unsupported feature bits and undersized ABI buffers are
+   rejected rather than guessed.
 
-## 10. Current limitations
+## 9. Current limitations
 
-- No stable native user ABI.
-- No ABI version negotiation.
-- The native libc covers strings, formatted output, malloc and basic file
-  wrappers, but is not POSIX-complete.
-- No general process/thread syscall model.
-- No file-descriptor table in the native ABI.
-- The ring-3 demo uses `-1` for errors.
-- No cross-architecture syscall conformance suite.
+- The native libc covers strings, formatted output, malloc and basic file/
+  process/IPC wrappers, but is not POSIX-complete.
+- Native Thread and Flow-Group lifecycle operations are implemented in the core
+  but not yet exposed as ring-3 syscall verbs.
+- Ring-3 syscalls keep the single-register negative-error convention for v1.0;
+  a separate status/value result structure is not exposed to user space yet
+  (the kernel `fret_t` remains internal).
+- No full native syscall conformance suite across every legacy syscall and
+  architecture combination; the ABI contract test, SDK sample, x86 ABI suite,
+  init/driver selftests and arm64 init/ABI boot cover the published baseline.
 - The Linux persona is in-kernel and experimental.
 
-## 11. Open questions
+## 10. Open questions
 
-- Syscall ABI versioning and compatibility policy.
-- The exact calling convention on x86_64 and arm64.
-- Whether Threads are exposed as handles or only as Flow attributes.
-- Process and signal semantics, if introduced.
+- Exposing Thread/Flow-group handles and lifecycle verbs as a future ABI
+  minor/major extension.
+- Whether a future major adds an explicit status/value syscall/return pair.
 - Native libc breadth, thread safety and runtime startup evolution.
-- Filesystem and file-handle model.
-- How capabilities are passed in arguments and messages.
+- Compatibility strategy for additional filesystems/handles beyond the current
+  object-bound file capabilities.
 - Which compatibility layers are worth supporting after the native system is
   stable.
 
-## 12. Test evidence
+## 11. Test evidence
 
-- `src/tests/test_main.c`: verb dispatch, capability and object behavior.
-- `src/core/selftest.c`: syscall and ABI checks.
-- `compat` shell command: Linux persona demonstration.
-- `procs` / `services`: x86 ring-3 syscall path for IPC, time, sleep and Arena
-  mapping.
-- No native ABI version or cross-architecture user ABI test yet.
+- Host `src/tests/test_main.c` (`ABI contract`): 30 host tests pass; verifies
+  frozen constants, structure size/feature mask and every published `FINTE_SYS_*`
+  number against the kernel `FPROC_SYS_*` definitions.
+- `make sdk-test`: assembles `build/finte-sdk`, compiles
+  `sdk/examples/abi_probe.c` for x86_64 and AArch64 using only SDK headers/
+  archive/linker script with `-Werror`, boots the x86_64 SDK probe as shell-less
+  init.elf and checks `abi query=OK abi=1.0 max=270`, `require=OK`,
+  `reject=OK` (wrong major, unsupported feature, short buffer), `tail=OK`
+  (zero-filled forward tail), `endpoints/tags=OK`, `namespace=OK`,
+  `service audit=OK`, `[sdk] PASS`, `[boot] init SUCCESS`.
+- `make init-test` / `make driver-test`: `[init] abi=OK` plus tagged RPC,
+  endpoints and services; `make arm64-test`: arm64 `[init] abi=OK` and
+  `arm64 self-check: PASS (9 sections, 422 checks)`.
+- `make qemu-test`, `make qemu-uefi-test`, `make abi-test`, `make usersh-test`,
+  `make linux-test`, `make arm64-uefi-test`: native process/ELF/libc/register
+  paths and compatibility regression gates.

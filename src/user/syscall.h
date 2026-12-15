@@ -1,8 +1,12 @@
 #ifndef FINTE_USER_SYSCALL_H
 #define FINTE_USER_SYSCALL_H
 
-/* Native user syscall ABI: x86_64 uses int 0x80 with rax/rdi/rsi/rdx;
- * AArch64 uses svc #0 with x8 = number and x0-x2 = arguments. */
+/* Native ABI v1.0 low-level syscall entry.
+ *
+ * x86_64: int 0x80; rax = number, rdi/rsi/rdx/r10/r8/r9 = args 0..5,
+ *         result in rax.
+ * AArch64: svc #0; x8 = number, x0..x5 = args 0..5, result in x0.
+ * See docs/sdk.md and docs/fnka/kernel/syscall-abi.md. */
 static inline long fuser_syscall6(long nr, long a, long b, long c,
                                   long d, long e, long f)
 {

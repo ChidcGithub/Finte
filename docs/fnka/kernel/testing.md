@@ -27,7 +27,7 @@ a named platform.
 | Level | Purpose | Current examples |
 | --- | --- | --- |
 | Compile-time | Types, warnings, architecture builds | `make all`, `make images`, `build-win.bat` |
-| Unit tests | Objects, caps, queues, allocators, boot protocol, PMM, address spaces, Flow execution model | `make test` (29 host tests) |
+| Unit tests | Objects, caps, queues, allocators, boot protocol, PMM, address spaces, Flow execution model | `make test` (30 host tests) |
 | Kernel self-tests | Controlled kernel environment | 422 checks, 9 sections |
 | QEMU boot tests | Startup, shell, exceptions, timers | `make qemu-test`, `make qemu-uefi-test` |
 | Integration tests | Userland, IPC, storage, drivers | `make qemu-disk-test`, `procs`, `services` |
@@ -37,7 +37,7 @@ a named platform.
 ## 3. Current commands
 
 ```bash
-make test                 # 29 host tests
+make test                 # 30 host tests
 make selfcheck            # 422 core checks (9 sections) on the host
 make qemu-test            # BIOS boot and CLI checks
 make qemu-uefi-test       # UEFI/OVMF boot and CLI checks
@@ -55,6 +55,8 @@ make install-test         # installer write, backup and dry-run
 make capacity-test        # >512 nodes, 12 MiB file, 256 KiB directories
 make linux-test           # static-pie musl hello + execve + pthread (clone/futex)
 make xhci-test            # x86_64 UEFI + USB HID keyboard + USB BOT storage
+make sdk                  # assemble packaged native SDK under build/finte-sdk
+make sdk-test             # build SDK example (x86_64+aarch64) and run x86_64 QEMU SDK probe
 make init-test            # dedicated initrd: boot directly into native init/service supervisor (no shell)
 make driver-test          # Q35+Intel VT-d+QEMU edu ring-3 driver host, grant denial/restart/IOMMU fault checks
 make arm64-test           # arm64 4 CPUs: MMU/timer/SMP + Serial/Parallel Flow + init supervisor + EL0 user/procs/ABI + core checks
@@ -91,7 +93,8 @@ matrix.
 | Work stealing | Disabled | N/A | `steal_one()` guarded by `&& 0` |
 | Flow lifecycle | Passing | Passing | Core checks cover states, illegal transitions, suspend/resume, terminate quiescence, Flow Groups; `hwtest` reruns on 4-CPU x86 |
 | Thread execution entity | Passing | Passing | Bounded Flow Thread sets, Serial/Parallel, shared Fuel, join/exit/fault; arm64 4-CPU `arm64 smp flow` PASS; native user Thread verbs partial |
-| Capability validation | Passing | Passing | Core checks |
+| Capability validation | Passing | Passing | Core checks; `ABI contract` checks frozen rights/feature/syscall constants |
+| Native ABI/SDK | Passing (`sdk-test`, `ABI contract`) | Passing (arm64 init `abi=OK` + aarch64 SDK sample link/build) | ABI v1.0 negotiation (positive + rejected major/feature/short buffer, tail zero-fill), SDK-only x86_64 QEMU sample run (`[sdk] PASS`), 30 host tests |
 | Channel behavior | Passing | Passing | Core checks; paired endpoint close/peer-death, blocked-close wake, queued-cap release, 32-bit tags and service fail-closed lookup covered by host/init/kernel tests |
 | Arena mapping | Passing | Passing | Page-scoped arena caps on both user demos |
 | User-mode transition | Passing | Passing | x86 ring 3 `int 0x80`; arm64 EL0 `svc #0` |
@@ -125,6 +128,10 @@ matrix.
 - No standalone unidirectional endpoint objects, move semantics or preemptive
   endpoint revocation test; paired endpoint close/peer-death/tag/audit paths
   are covered by host, kernel selftest and init/driver QEMU tests.
+- Native ABI v1.0 negotiation and SDK packaging are tested on x86_64 QEMU and
+  by aarch64 sample compile/link + arm64 init; there is no full per-syscall
+  conformance matrix for every legacy syscall on both architectures, and native
+  Thread/Flow-group verbs/status-value ring-3 wrappers remain unimplemented.
 - arm64 has no SMMU/IOMMU DMA isolation test; x86 IOMMU coverage is partial
   (QEMU VT-d device windows and selected kernel devices; no AMD-Vi).
 - No unified boot-protocol conformance test.

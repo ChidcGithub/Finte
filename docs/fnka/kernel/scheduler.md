@@ -229,7 +229,7 @@ Remaining target work:
 
 ## 13. Test evidence
 
-- `src/tests/test_main.c`: 29 host tests including Flow/Thread split,
+- `src/tests/test_main.c`: 30 host tests including Flow/Thread split,
   lifecycle, Serial/Parallel Threads, shared Fuel/throttle, suspend/cancel and
   Flow Groups.
 - `src/core/selftest.c`: 9 sections, 422 core checks (shared x86_64/arm64).

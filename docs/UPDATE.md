@@ -2,6 +2,31 @@
 
 Short notes only. GitHub releases carry the per-commit changes.
 
+## 2026-12-16 — Native ABI v1.0 and SDK stabilization (Phase 5 T5.1)
+- Added canonical `finte_abi.h` (`src/include/finte/abi.h`) freezing ABI
+  major/minor 1.0, magic, feature bits and all native syscall numbers
+  (`FINTE_SYS_*`, max 270) independently of the kernel release.
+- Added syscall 222 `ABI_INFO` negotiation: requested major, required feature
+  mask and buffer size validation, rejection of unknown majors/unsupported
+  features/short buffers, 48-byte `finte_abi_info_t` (magic, kernel release,
+  ABI version, struct size, pointer/page bits, max syscall, features) and
+  zero-filled forward-compatible trailing bytes; added userlib
+  `finte_abi_query`, `finte_abi_query_ex`, `finte_abi_require`.
+- Documented and tested the frozen x86_64/AArch64 register convention,
+  single-register error contract, capability rights/masks/inheritance/service/
+  endpoint/device ABI, structure layout rules, versioning and 0.0.x→v1.0
+  migration notes.
+- Added self-contained SDK packaging: `tools/mksdk.py` (`make sdk`) assembles
+  headers, both architectures' `libfinte` archives, linker scripts, example,
+  docs, `manifest.json`/`ABI_VERSION`; `tools/build_sdk_app.sh` builds
+  `sdk/examples/abi_probe.c` with SDK-only include/link paths for x86_64 and
+  AArch64; `tools/qemu_sdk_test.sh` boots the SDK-built app shell-less via
+  `make sdk-test` and checks negotiation/rejection/tail/IPC/namespace/audit
+  markers.
+- Added host `ABI contract` test (30 host tests total), init `[init] abi=OK`
+  checks on x86_64/arm64/driver boots, CI `sdk-test` step, and updated
+  ABI/syscall/userlib/SDK/testing/architecture/status docs + README.
+
 ## 2026-12-16 — IPC endpoints, tags and service discovery lifecycle (Phase 4 T4.4)
 - Added `FINTE_NODE_ENDPOINT` paired endpoint objects wrapping a Channel with
   independent `SEND`/`RECV`/`CONTROL`/`GRANT` capability rights, non-owning

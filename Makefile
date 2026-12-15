@@ -100,7 +100,7 @@ ARM64_OBJ := $(patsubst %.c,$(BUILD)/arm64/obj/%.o,$(ARM64_SRC)) \
         ext4-write-test ntfs-write-test qemu-ntfs-write-test net-test \
         account-test net-iommu-test fat-test recovery-test sign-loader signed-images \
         update-test iommu-test install-test capacity-test linux-test linux-fixtures \
-        user clean FORCE usersh-test init-test driver-test aout-test \
+        user clean FORCE usersh-test init-test driver-test sdk sdk-test aout-test \
         arm64 arm64-test arm64-uefi-test arm64-disk-test arm64-uefi-disk-test \
         abi-test qemu-arm64 images iso vmware nvme-test nvme-iommu-test \
         xhci-test xhci-iommu-test
@@ -464,6 +464,36 @@ $(BUILD)/finte-driver.iso: $(BUILD)/esp-driver.img tools/mkiso.py
 
 driver-test: $(BUILD)/finte-driver.iso
 	bash tools/retry.sh bash tools/qemu_driver_test.sh
+
+# Native SDK packaging and self-contained sample application test.
+sdk: user arm64 $(VERSION_HEADER)
+	$(PYTHON) tools/mksdk.py --out $(BUILD)/finte-sdk \
+	  --x86-lib $(BUILD)/libfinte.a \
+	  --arm64-lib $(BUILD)/arm64/libfinte.a \
+	  --version-file $(VERSION_HEADER)
+
+$(BUILD)/sdk_probe.elf: sdk sdk/examples/abi_probe.c tools/build_sdk_app.sh
+	bash tools/build_sdk_app.sh
+
+$(BUILD)/sdk_probe_arm64.elf: $(BUILD)/sdk_probe.elf
+	@test -f $@
+
+$(BUILD)/initrd-sdk.bin: $(wildcard src/ramdisk/*) $(BUILD)/sdk_probe.elf \
+                          $(BUILD)/boot-init.marker tools/mkinitrd.py
+	$(PYTHON) tools/mkinitrd.py --dir src/ramdisk --out $@ \
+	  --extra init.elf=$(BUILD)/sdk_probe.elf \
+	  --extra boot-init=$(BUILD)/boot-init.marker
+
+$(BUILD)/finte-sdk.img: $(BUILD)/boot.bin $(BUILD)/stage2.bin \
+                        $(BUILD)/kernel64.bin $(BUILD)/initrd-sdk.bin \
+                        tools/mkimage.py
+	$(PYTHON) tools/mkimage.py --boot $(BUILD)/boot.bin \
+	  --stage2 $(BUILD)/stage2.bin --kernel $(BUILD)/kernel64.bin \
+	  --ramdisk $(BUILD)/initrd-sdk.bin --esp-size-mb 0 \
+	  --pad-to 16777216 --out $@
+
+sdk-test: $(BUILD)/finte-sdk.img $(BUILD)/sdk_probe_arm64.elf
+	bash tools/retry.sh bash tools/qemu_sdk_test.sh
 
 # Linux 1.0 a.out compatibility image: original 1994 SLS 1.05 binaries plus
 # the a.out shared runtime and a minimal generated QMAGIC probe.

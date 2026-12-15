@@ -4,10 +4,11 @@
 - **Status date:** 2026-12-16
 - **Scope:** Implementation passes following the P0 security/lifecycle
   hardening and Phase 1/2 correctness work, covering the **Phase 3 Flow
-  Execution Model** (T3.1/T3.2) and **Phase 4 T4.1-T4.4** user-space
+  Execution Model** (T3.1/T3.2), **Phase 4 T4.1-T4.4** user-space
   init/service supervisor, filesystem service, driver host/device manager and
-  IPC endpoint/discovery improvements in the core/userland. Unsupported architecture-specific behavior and partial
-  user-ABI exposure remain documented as limits.
+  IPC endpoint/discovery improvements, and **Phase 5 T5.1** native ABI v1.0/SDK
+  stabilization in the core/userland. Unsupported architecture-specific
+  behavior and partial user-ABI exposure remain documented as limits.
 
 ## Implemented in this pass — Phase 3 Flow execution model
 
@@ -58,7 +59,16 @@
 | Paired endpoint capabilities and ownership | Added `FINTE_NODE_ENDPOINT` (`fendpoint_t`, bounded pool 64): each pair wraps one Channel, holds channel refs, records non-owning peer handle and `closed`/`peer_closed`/`peer_dead` state. Capability allowed-rights mask is `SEND|RECV|CONTROL|GRANT`; syscall 218 `CHAN_ENDPOINT_CREATE` requires readable namespace, installs two right-bounded endpoint caps and writes `int[2]`; `CHAN_INFO` (217) reports endpoint/peer flags; `CHAN_CLOSE` (219) closes raw Channel or one endpoint; endpoint node release marks peer dead and wakes waiters; channel release releases all queued capability attachments only after last endpoint/raw ref. | `src/include/finte/{base,object,verb,process}.h`, `src/core/{channel,cap,object,verb,process}.c` | Host `channel close/EOF` endpoint close/peer-death/blocked-wake/queued-cap release checks; kernel self-check `st_channels` endpoint lifecycle/peer death (9 sections/422 checks on x86_64+arm64); `make init-test`/`make driver-test` endpoint close/peer-death markers. |
 | Tagged request/reply correlation | Added 32-bit message-tag plumbing in native syscalls 215 `IPC_SEND_TAG`/216 `IPC_RECV_TAG`; extended existing 212/213 cap send/recv with optional tag argument/out pointer; added userlib `ipc_send_tag`/`ipc_recv_tag`, `cap_send_tag`/`cap_recv_tag`. Init RPC/stat/open helpers now allocate sequence tags, services (echo/fs/drvhost) echo request tags on data and capability replies, and init rejects mismatched tags. | `src/include/finte/{process,verb}.h`, `src/core/process.c`, `src/user/lib/{service.c,include/service.h}`, `src/user/{init,echo_svc,fs_svc,drvhost}.c` | `make init-test`/`make driver-test`: `[init] endpoint tags/caps=OK`, tagged echo/fs/stat/file-cap/driver probes and restarts pass; host service/endpoint tests exercise tagged messages. |
 | Discovery authorization, fail-closed liveness and audit | Service registration/lookup/unregister require a valid readable namespace scope (no namespace returns `FINTE_ERR_PERM`) and only Channel/Endpoint capability types with `GRANT`; endpoint registration/lookup checks peer liveness so provider death fails closed before unregistration; replacement rules enforced (same owner updates, other owner `STATE`, non-owner unregister `NOENT`); added audit counters (`registers`, `updates`, `unregisters`, `lookups`, `lookup_denied`, `owner_exits`) via `finte_service_audit_get()`. Init supervisor uses paired endpoints per service (server caps lack `GRANT`/`CONTROL`), child exit gives peer-death before unregister, and queued caps release with Channel destruction. | `src/core/service.c`, `src/include/finte/service.h`, `src/user/init.c` | Host `capability grant` service scope/replacement/audit/endpoint-provider fail-closed checks; `make init-test` markers `endpoint close=OK`, `endpoint peer-death=OK`, `endpoint tags/caps=OK`, `service peer-death=OK`, `stopped services OK`; arm64 boot runs same init selftest. |
-| Docs/build/CI | Updated channel/capability/service/ABI/syscall/architecture/status/testing/security/threat/kernel-boundary/arm64 docs and README/UPDATE; added `-Os` kernel object rules for channel/service to preserve x86 BIOS window; test counts 29 host tests and 9 sections/422 checks. | `Makefile`, `docs/**`, `README.md`, `tools/qemu_init_test.sh` | All commands in verification block below executed. |
+| Docs/build/CI | Updated channel/capability/service/ABI/syscall/architecture/status/testing/security/threat/kernel-boundary/arm64 docs and README/UPDATE; added `-Os` kernel object rules for channel/service to preserve x86 BIOS window; test counts 29 host tests and 9 sections/422 checks at this pass. | `Makefile`, `docs/**`, `README.md`, `tools/qemu_init_test.sh` | All commands in verification block below executed. |
+
+## Implemented in this pass — Phase 5 T5.1 native ABI v1.0 and SDK stabilization
+
+| Area | Change | Key files | Verification |
+| --- | --- | --- | --- |
+| ABI versioning, feature negotiation and frozen header | Added canonical `src/include/finte/abi.h` (packaged as SDK `<finte_abi.h>`) defining ABI major/minor 1.0 independent of kernel release, magic, frozen `FINTE_SYS_*` numbers (max 270), `FINTE_ABI_FEATURE_*` bits, `finte_abi_info_t` (48 bytes, fields magic/kernel_version/abi_major/abi_minor/struct_size/pointer_bits/page_size/max_syscall/features/flags). Added syscall 222 `ABI_INFO` handler: checks requested major, required feature mask, buffer size 48..4096; writes info and zero-fills forward-compatible tail. Added userlib `finte_abi_query`/`finte_abi_query_ex`/`finte_abi_require`. | `src/include/finte/{abi.h,process.h}`, `src/core/process.c`, `src/user/lib/include/finte_abi.h`, `src/user/lib/abi.c` | Host `ABI contract` test (30 host tests total); `make sdk-test` rejects wrong major/unsupported feature/short buffer and checks forward tail zero-fill; `make init-test`/`make driver-test` and arm64 init report `[init] abi=OK`. |
+| Register/syscall/capability ABI documentation and contract tests | Documented frozen x86_64 (`int 0x80`, rax + rdi/rsi/rdx/r10/r8/r9, return rax) and AArch64 (`svc #0`, x8 + x0..x5, return x0) conventions, single-register negative error semantics, 16-bit Flow cap indices, per-object allowed-rights masks, inheritance/service/device/endpoint rules, structure-freezing rules, versioning/migration policy and remaining limits. Host `ABI contract` verifies structure size, feature mask, magic/max constants and every published `FINTE_SYS_*` number against the kernel `FPROC_SYS_*` definitions. | `docs/abi.md`, `docs/fnka/kernel/syscall-abi.md`, `docs/sdk.md`, `src/user/syscall.h`, `src/tests/test_main.c` | `make test`: 30 passed, 0 failed; `./build/finte selfcheck`: 9 sections/422 checks; SDK probe QEMU run. |
+| Self-contained SDK assembly and sample app | Added `tools/mksdk.py` (`make sdk`) assembling headers (canonical `finte_abi.h` + libc/service/device/raw-syscall headers), x86_64/aarch64 `libfinte` archives, linker scripts, example source, docs, `manifest.json` and `ABI_VERSION`. Added `sdk/examples/abi_probe.c`, `sdk/README.md`, `docs/sdk.md`, `tools/build_sdk_app.sh` (builds both arches using only SDK include/lib/linker with `-Werror`) and `tools/qemu_sdk_test.sh` (dedicated shell-less BIOS/initrd boots SDK-built app as init.elf). | `tools/mksdk.py`, `tools/build_sdk_app.sh`, `tools/qemu_sdk_test.sh`, `sdk/examples/abi_probe.c`, `sdk/README.md`, `docs/sdk.md`, `Makefile` | `make sdk-test`: `native SDK ABI test: OK` with `[sdk] abi query=OK abi=1.0 max=270 features=0x1fff`, `require=OK`, `reject=OK`, `tail=OK`, `endpoints/tags=OK`, `namespace=OK`, `service audit=OK`, `[sdk] PASS`, `[boot] init SUCCESS`, no shell; arm64 sample link verified (ELF build). |
+| Docs/CI and counts | Updated ABI/syscall/userlib/SDK/testing/architecture/status docs, README/UPDATE; added `make sdk`, `make sdk-test` and CI step; updated host test count to 30 while kernel self-check stays 9 sections/422 checks. | `.github/workflows/build.yml`, `Makefile`, `docs/**`, `README.md` | All commands in verification block below executed. |
 
 ## Previously implemented (retained)
 
@@ -86,7 +96,7 @@
 
 ```text
 make test
-  29 passed, 0 failed
+  30 passed, 0 failed
 
 ./build/finte selfcheck
   [post] self-check PASS: 9 sections, 422 checks
@@ -101,19 +111,28 @@ make arm64-test
   arm64 boot test: OK
   arm64 self-check: PASS (9 sections, 422 checks, 0 failures)
   arm64 smp flow: serial=OK parallel=OK fuel=OK status=OK max=4 cpus=f
+  [init] abi=OK / [init] PASS / arm64 user: init.elf PASS
   arm64 abi: PASS
 
 make driver-test
   user-space driver host/VT-d test: OK
   [init] policy mode=selftest services=3
   [init] endpoint close=OK / endpoint peer-death=OK / endpoint tags/caps=OK
-  [init] service audit=OK / service peer-death=OK
+  [init] service audit=OK / abi=OK / service peer-death=OK
   [init] driver edu0 probe OK
   [init] driver edu0 iommu=OK
   [init] driver edu0 resources granted OK
   [init] driver edu0 resources released OK
   [init] driver edu0 restart #1 OK
   [init] PASS / [boot] init SUCCESS
+
+make sdk-test
+  native SDK ABI test: OK
+  SDK app: built build/sdk_probe.elf and build/sdk_probe_arm64.elf
+  [sdk] abi query=OK abi=1.0 max=270 features=0x1fff
+  [sdk] abi require=OK / reject=OK / tail=OK
+  [sdk] endpoints/tags=OK / namespace=OK / service audit=OK
+  [sdk] PASS / [boot] init SUCCESS
 
 make iommu-test
   VT-d DMA isolation test: OK
@@ -126,7 +145,7 @@ make init-test
   [init] echo RPC OK / echo sandbox=OK / fs RPC OK / fs stat RPC OK
   [init] fs write-denial=OK / service grant-denial=OK / auth probe=OK
   [init] endpoint close=OK / endpoint peer-death=OK / endpoint tags/caps=OK
-  [init] service audit=OK
+  [init] service audit=OK / abi=OK
   [init] fs cap RPC OK / fs cap-readonly=OK / fs escape-denial=OK
   [init] service peer-death=OK
   [init] fs cap-write-denial=OK / fs failure-recovery=OK / fs restart #1 OK
@@ -205,10 +224,15 @@ make account-test
   allowlisted x86 PCI (QEMU edu) discovery, a ring-3 driver host (`drvhost`)
   with VT-d DMA confinement and fault/restart containment. IPC endpoints and
   service discovery (`T4.4`) use paired endpoint objects, tagged messages,
-  peer-close/death notifications and namespace-scoped fail-closed lookup;
-  remaining limits are separate unidirectional endpoint objects, move
-  semantics, preemptive endpoint revocation and wider driver/platform/SMMU
-  coverage noted in the driver/threat docs.
+  peer-close/death notifications and namespace-scoped fail-closed lookup. The
+  native ABI/SDK stabilization (`T5.1`) freezes the v1.0 syscall/register/
+  capability contract in `finte_abi.h`, adds `ABI_INFO` negotiation and ships a
+  self-contained SDK with a QEMU-run sample app; remaining limits are separate
+  unidirectional endpoint objects, move semantics, preemptive endpoint
+  revocation, native Thread/Flow-group ring-3 verbs, ring-3 status/value
+  wrapper, wider driver/platform/SMMU coverage and later roadmap phases (T5.2
+  compatibility runtime, T5.3 platform/arm64 discovery/SMMU, T5.4 governance)
+  noted in the driver/threat/platform docs.
 - **Drivers/platform:** kernel-critical drivers remain kernel-resident (ATA/
   AHCI/NVMe/xHCI/virtio/console/input/network/filesystems); x86 VT-d protects
   driver windows and the user-space edu driver is tested under QEMU VT-d, while

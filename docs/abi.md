@@ -1,8 +1,84 @@
-# Finte ABI v0.0.1
+# Native ABI v1.0
+
+> **Status:** Frozen native ABI baseline v1.0 (kernel release `0.0.2`).
+> Syscall numbers, capability rights/object masks, frozen structure layouts
+> and the architecture register convention are published in `finte_abi.h` and
+> the packaged SDK (`make sdk`). The Linux persona remains a separate,
+> experimental compatibility surface.
+>
+> **Normative for:** handles, capability/status semantics, native syscall
+> numbers and structures, ABI versioning/negotiation and migration notes.
+> See [fnka/kernel/syscall-abi.md](fnka/kernel/syscall-abi.md) for the full
+> syscall/register contract and [sdk.md](sdk.md) for the SDK/app contract.
 
 The ABI has one purpose: make authority and data movement explicit without turning every operation into a path lookup or an `ioctl` multiplexer.
 
 For the target mechanism contracts, see the [FNKA contract set](fnka/README.md).
+
+## ABI version and negotiation (v1.0)
+
+The **native ABI version (`FINTE_ABI_MAJOR.MINOR`, currently `1.0`) is
+independent of the kernel release version** (`FINTE_VERSION_*`, currently
+`0.0.2`). `src/include/finte/abi.h` (`<finte_abi.h>` in the SDK) publishes the
+frozen constants and the negotiation structure:
+
+```c
+#define FINTE_ABI_MAJOR 1u
+#define FINTE_ABI_MINOR 0u
+#define FINTE_ABI_MAGIC 0x46494E5445414249ull /* "FINTEABI" */
+#define FINTE_ABI_INFO_SIZE 48u
+#define FINTE_ABI_POINTER_BITS 64u
+#define FINTE_ABI_PAGE_SIZE 4096u
+#define FINTE_ABI_MAX_SYSCALL 270u
+
+typedef struct finte_abi_info {
+    unsigned long long magic;
+    unsigned long long kernel_version;  /* kernel release, major<<16|minor<<8|patch */
+    unsigned abi_major;
+    unsigned abi_minor;
+    unsigned struct_size;
+    unsigned pointer_bits;              /* 64 */
+    unsigned page_size;                 /* 4096 */
+    unsigned max_syscall;               /* 270 */
+    unsigned features;                  /* FINTE_ABI_FEATURE_* mask */
+    unsigned flags;                     /* must be 0 in v1.0 */
+} finte_abi_info_t;
+```
+
+Syscall `222` (`FINTE_SYS_ABI_INFO`) arguments:
+
+| Arg | Meaning |
+| --- | --- |
+| `a0` | requested ABI major (`0` = query current, or `1`) |
+| `a1` | user pointer to `finte_abi_info_t` output |
+| `a2` | output buffer size in bytes (`>= 48`, `<= 4096`) |
+| `a3` | required feature mask (`FINTE_ABI_FEATURE_*`) |
+
+The kernel rejects an unknown requested major, any unsupported required
+feature bit, or a too-small/oversized output buffer (returning `-1`). On
+success it writes the 48-byte structure and zero-fills trailing bytes up to
+`a2` for forward-compatible larger callers. Feature bits in v1.0:
+`CAPABILITIES` (0), `CHANNELS` (1), `ENDPOINTS` (2), `TAGS` (3),
+`SERVICE_DISCOVERY` (4), `SERVICE_AUDIT` (5), `FS_SERVICE` (6), `DEVICES` (7),
+`SIGNALS` (8), `MMAP` (9), `PIPES` (10), `NETWORK` (11), `SWAP` (12).
+Userlib exposes `finte_abi_query`, `finte_abi_query_ex` and
+`finte_abi_require` (`make sdk-test` and init selftests exercise positive and
+negative negotiation on x86_64 and arm64).
+
+Versioning and migration rules:
+
+- Within ABI major 1, changes are additive: syscall numbers/rights bits/status
+  semantics and existing structure field offsets never change; new syscalls
+  and feature bits are added with new numbers and require `ABI_INFO` checks.
+- Breaking changes require a new ABI major (unknown majors are rejected by
+  `ABI_INFO`); syscall numbers are never reused for different semantics.
+- New user-visible structures must include version/size fields; the v1.0
+  legacy structures (`fcap_info_t`, `fchan_info_t`, `fs_stat_t`, device/endpoint
+  structs) keep the frozen layouts documented below and must not be reordered.
+- Pre-v1 `0.0.x` native syscall numbers/layouts were preserved into v1.0; the
+  migration adds `ABI_INFO` (222), the frozen `finte_abi.h` header, and the
+  packaged SDK (`make sdk`). Application startup should call
+  `finte_abi_require` with the major/minor/features it uses.
 
 ## Handles
 
@@ -139,6 +215,44 @@ Arena caps may be **page-scoped**: the core installs one with a page-aligned
 `offset` and `length`, and `CAP_INFO` reports `FINTE_CAP_SCOPED` plus the
 window. Scoped `ARENA_ALLOC` stays inside that window; a whole-arena cap
 cannot allocate or free inside it.
+
+### Capability ABI rules (v1.0)
+
+- **No ambient authority.** New Flows have empty capability tables; launcher
+  roles install explicit bundles (apps: read-only namespace + RW console;
+  shell: writable namespace + console; init: read-only namespace + write-only
+  console + device-manager cap; Linux: its own explicit policy).
+- **Indices are authority, handles are not.** Kernel objects have
+  generation-checked `fhandle_t` identifiers, but user operations always take
+  16-bit indices in the caller’s Flow capability table. Indices are local to
+  a Flow and never accepted across processes.
+- **Rights are monotonic.** `FINTE_R_*` rights are frozen in this ABI: bits 0-7
+  core (`READ`, `WRITE`, `SEND`, `RECV`, `EXEC` reserved, `GRANT`, `CONTROL`,
+  `SIGNAL` reserved), bits 8-13 device resources (`MMIO`, `IRQ`, `DMA`,
+  `QUEUE`, `RESET`, `POWER`). `CAP_DUP`/`CAP_GRANT`/channel attachments may
+  only narrow rights; attachments and service registration require
+  `FINTE_R_GRANT` on the attached/registered capability. Per-object allowed
+  masks are enforced at install: Channel raw caps allow `SEND|RECV|CONTROL|
+  GRANT`; Endpoint caps allow the same; Device caps allow resource bits plus
+  `CONTROL|GRANT`; Device-manager caps allow `CONTROL|GRANT`; namespaces allow
+  `READ|WRITE|CONTROL|GRANT`; files/dirs/arenas/flows/console/free nodes use
+  their documented masks in `src/core/cap.c`.
+- **Revocation.** `CAP_REVOKE` (verb 23; native capability revoke support)
+  advances a node’s epoch, invalidating other copies node-wide while keeping
+  the caller’s cap current; device release/owner exit advances the device node
+  epoch. Transitive revocation domains remain future work.
+- **Inheritance.** Fork copies the Flow cap table by value with node refs;
+  exec preserves Flow capabilities and drops `FD_CLOEXEC` descriptors. No
+  exec-time ambient grants are added.
+- **Services and endpoints.** Service registration/lookup requires a readable
+  namespace scope, stores owner PID/scope, exposes narrowed client rights,
+  fails closed when an endpoint peer dies, and supports audit counters.
+  Paired endpoint caps wrap one Channel with independent rights and
+  close/peer-death notification; queued attachments are released with the
+  Channel.
+- **Devices.** A `FINTE_NODE_DEVMGR` cap claims a device with an explicit
+  subset of `MMIO|IRQ|DMA|QUEUE|RESET|POWER`; only granted windows are
+  mapped/allocated and owner exit revokes them. See `device.h`/`services.md`.
 
 ## Structures
 
@@ -337,11 +451,24 @@ There is no `fork`, no inherited fd, and no ambient permission.
 
 ## Compatibility contract
 
-The native ABI is versioned with `FINTE_VERSION_*`. The Linux personality has its own syscall-number contract and maps errors to Linux errno values; see [compat.md](compat.md). Adding a native verb is a core ABI change; adding a Linux syscall is a persona change.
+The native ABI is versioned independently with `FINTE_ABI_MAJOR/MINOR` and
+negotiated via syscall `222` (`ABI_INFO`). The kernel release (`FINTE_VERSION_*`)
+is reported in `finte_abi_info_t.kernel_version` but is not the ABI version.
+Within major 1, syscall numbers, rights bits, status semantics and existing
+structure offsets are frozen; additive changes increment the minor version and
+use feature bits. Breaking changes require a new major version. The Linux
+personality has its own syscall-number contract and maps errors to Linux errno
+values; see [compat.md](compat.md). Adding a native syscall/verb is a core ABI
+change; adding a Linux syscall is a persona change.
 
-## Native user library
+## Native user library and SDK
 
 The ring-3 syscall ABI has a small freestanding library and `crt0` in
 `src/user/lib/`. Native programs can link `build/libfinte.a` (or the arm64
 archive) for strings, formatted output, malloc/free and file/syscall
-wrappers. See [userlib.md](userlib.md) for the API and limits.
+wrappers; `src/include/finte/abi.h` (packaged as `<finte_abi.h>`) contains the
+frozen ABI constants and negotiation helpers. `make sdk` assembles the
+self-contained SDK tree under `build/finte-sdk/` (headers, both archives,
+linker scripts, examples and docs) and `make sdk-test` compiles/runs the SDK
+example. See [userlib.md](userlib.md) and [sdk.md](sdk.md) for the API, app
+contract and limits.

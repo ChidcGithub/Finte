@@ -305,7 +305,7 @@ Native multi-Thread Flows are the target model for Finte-native programs.
 
 ## 12. Test evidence
 
-- `src/tests/test_main.c`: 29 host tests including `flow lifecycle`,
+- `src/tests/test_main.c`: 30 host tests including `flow lifecycle`,
   `flow threads/fuel`, `flow suspend/cancel`, `flow groups` covering:
   transition matrix/illegal transitions, limits, Serial ordering, Parallel
   overlap, shared capability context, shared Fuel accounting/epochs, Thread

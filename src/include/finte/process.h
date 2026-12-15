@@ -9,6 +9,7 @@
 #include "finte/base.h"
 #include "finte/object.h"
 #include "finte/disk.h"
+#include "finte/abi.h"
 
 /* User virtual layout. 4-5 GiB is the private process window; the kernel's
  * low identity map stays supervisor-only in every process root. x86_64 also
@@ -141,6 +142,7 @@
                                 FINTE_R_CONTROL | FINTE_R_GRANT)
 #define FPROC_SYS_SHM_ADDR     220
 #define FPROC_SYS_SERVICE_AUDIT 221
+#define FPROC_SYS_ABI_INFO     FINTE_SYS_ABI_INFO
 #define FPROC_SYS_ARENA_MAP    230
 
 #define FPROC_SIGINT           2

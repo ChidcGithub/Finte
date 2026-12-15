@@ -1,17 +1,23 @@
 # Finte release engineering
 
 - **Status:** Baseline procedure
-- **Date:** 2026-12-15
+- **Date:** 2026-12-16
 - **Related:** [Building](../building.md), [Bootloader](../bootloader.md), [Updates](../UPDATE.md), [Architecture assessment](../architecture/assessment-and-plan.md)
 
 ## Versioning and compatibility
 
 - Development builds report `0.0.2-<7-char commit>` through generated
   `build/finte_version.h`; builds without git metadata fall back to `0.0.2`.
-- `0.0.x` is experimental: the native verb/syscall ABI is not frozen. Any
-  native ABI change must update [docs/abi.md](../abi.md) and
-  [docs/fnka/kernel/syscall-abi.md](../fnka/kernel/syscall-abi.md), include a
-  migration note for existing native apps, and add compatibility tests.
+- Kernel releases `0.0.x` remain experimental, while the **native user ABI
+  baseline v1.0** (`FINTE_ABI_MAJOR/MINOR`, independent of the kernel release)
+  is frozen and negotiated via syscall 222 `ABI_INFO`; the packaged SDK is
+  built with `make sdk`/`make sdk-test`. Within ABI major 1, changes must be
+  additive (new syscall numbers/feature bits, preserved field offsets) and
+  update `finte_abi.h`, [docs/abi.md](../abi.md),
+  [docs/fnka/kernel/syscall-abi.md](../fnka/kernel/syscall-abi.md) and
+  [docs/sdk.md](../sdk.md), with migration notes and compatibility tests.
+  Breaking changes require a new ABI major. Any native ABI change must also
+  update the host `ABI contract` test and SDK example/build gates.
 - Linux personality syscall additions are separate from native ABI changes and
   must stay inside the compatibility boundary; changes to supported syscall
   numbers/semantics require updating [docs/compat.md](../compat.md) and the
@@ -29,7 +35,7 @@ Before merging a change:
 2. **Core tests:** `make test` and `./build/finte selfcheck` pass.
 3. **Affected QEMU tests:** run the relevant targets from `README.md`/`Makefile`
    — at minimum `abi-test`, `usersh-test`, `aout-test`, `linux-test`,
-   `qemu-test`, `qemu-uefi-test`, and `arm64-test` for broad changes; disk,
+   `qemu-test`, `qemu-uefi-test`, `sdk-test`, and `arm64-test` for broad changes; disk,
    network, account, recovery, update, IOMMU, NVMe, xHCI and arm64 UEFI/disk
    tests when their subsystem is touched.
 4. **Negative/stress evidence:** bug fixes include a regression test covering

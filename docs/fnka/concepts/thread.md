@@ -239,7 +239,7 @@ Completed in the multi-Thread pass:
 5. Implemented join, per-Thread exit codes, self-join rejection, dynamic
    Thread creation and whole-Flow fault escalation.
 6. Extended `fflow_info_t`/`FLOW_INFO` with mode, Thread counts and flags;
-   added host (29 tests) and kernel (9 sections, 422 checks) coverage.
+   added host (30 tests) and kernel (9 sections, 422 checks) coverage.
 7. Preserved Linux compatibility (`clone(CLONE_VM)` creates separate
    compatibility Flows sharing `fproc_t`) and x86_64-only Linux scope.
 
@@ -268,7 +268,7 @@ Next stages / partial items:
 
 ## 11. Test evidence
 
-- `src/tests/test_main.c`: 29 host tests, including `flow/thread split`,
+- `src/tests/test_main.c`: 30 host tests, including `flow/thread split`,
   `flow lifecycle`, `flow threads/fuel`, `flow suspend/cancel` and
   `flow groups`; they verify Serial non-overlap, Parallel overlap, shared
   capability context, shared Fuel/epoch math, join codes and deadlock

@@ -1,8 +1,10 @@
 # Capability contract
 
-> **Status:** Partial — install/check/drop/duplicate/grant, per-object
-> allowed-rights masks and explicit device resource rights exist. Transitive
-> revocation, revocation domains and move semantics do not.
+> **Status:** Partial/frozen baseline — install/check/drop/duplicate/grant,
+> per-object allowed-rights masks, explicit device resource rights and paired
+> endpoint rights exist; the rights vocabulary/object masks are frozen for
+> native ABI v1.0 (`finte_abi.h`). Transitive revocation, revocation domains
+> and move semantics do not exist yet.
 >
 > **Normative for:** authority representation, capability-table operations,
 > rights derivation, transfer, invalidation and lifetime.
@@ -353,6 +355,8 @@ Target behavior must define:
   rights denial, device registry and resource-right validation.
 - `src/core/selftest.c`: core capability checks.
 - `procs`/`services`: Channel capability passing and Arena page caps.
+- Host `ABI contract` and `make sdk-test`: frozen feature/rights constants,
+  ABI_INFO negotiation/rejection and capability behavior in the SDK sample.
 - `make driver-test`: restricted MMIO-only claim maps MMIO but is denied DMA,
   queue and IRQ operations; full claim exercises all resource rights, and
   owner-exit release clears grants before restart.

@@ -49,11 +49,13 @@ make kernel-elf     # optional Multiboot fallback (build/finte.elf)
 make bootloader     # build/boot.bin + build/stage2.bin
 make uefi           # build/uefi/BOOTX64.EFI + BOOTAA64.EFI
 make user           # build native ring-3 apps/services incl. init/shell (packed)
+make sdk            # assemble build/finte-sdk (ABI v1.0 headers/libs/linker/examples)
+make sdk-test       # build SDK example for x86_64+aarch64 and run x86_64 QEMU probe
 make initrd         # build/initrd.bin
 make image          # build/finte.img (BIOS + UEFI USB image)
 make images         # x86_64 + arm64 ISO and IMG release media
 make iso            # both ISO images only
-make test           # 29 extended self-tests (host)
+make test           # 30 extended self-tests (host)
 make selfcheck      # startup POST/self-check suite (host)
 make demo           # host-side native pipeline
 make compat         # host-side Linux persona
@@ -354,7 +356,7 @@ A Windows process is holding the directory. Close QEMU/editors or remove
 
 ## Test matrix
 
-- WSL Ubuntu 26.04 / GCC 15 / QEMU 10.2 SeaBIOS: 29 host tests, BIOS CLI boot
+- WSL Ubuntu 26.04 / GCC 15 / QEMU 10.2 SeaBIOS: 30 host tests, BIOS CLI boot
   test, boot protocol v1 with E820 and ramdisk module, kernel POST, USB
   mass-storage boot, VGA screenshot, PS/2 keyboard, timer preemption
   (`preempt=OK`), ring-3 `user`/`procs`, 4-CPU SMP boot.

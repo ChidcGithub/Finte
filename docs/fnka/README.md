@@ -57,7 +57,7 @@ Flow Group is an optional organization layer:
 - Architectures: x86_64 and AArch64.
 - Primary validation: QEMU x86_64 (SeaBIOS and OVMF) and QEMU AArch64
   `virt` (direct ELF and AAVMF).
-- Core tests: 29 host tests; 422 core checks (9 sections) on x86_64 and arm64;
+- Core tests: 30 host tests; 422 core checks (9 sections) on x86_64 and arm64;
   x86_64 1-CPU process ABI suite; arm64 platform probes for MMU, GIC/timer,
   4-CPU SMP including 4-CPU Serial/Parallel Flow and shared-Fuel checks, EL0
   user mode, the process ABI suite and virtio block storage.
@@ -88,10 +88,10 @@ Flow Group is an optional organization layer:
 | Boot handoff | Implemented | Parse ACPI/DTB in platform services | `boot.h`, `bootinfo.c`, three producers; PMM consumes the map |
 | Kernel/user boundary | Partial | Small kernel, isolated drivers/services | `src/core/process.c` + x86/arm64 arch backends; startup roles and namespace views added; kernel-created demo processes remain a bootstrap exception |
 | Driver framework | Partial | Hybrid kernel/user drivers | kernel device registry/manager with explicit `MMIO/IRQ/DMA/QUEUE/RESET` device capabilities, allowlisted x86 PCI discovery (QEMU edu), VT-d window replacement/revocation/fault readback, ring-3 `drvhost.elf` driver host with restricted-rights denial and kill/restart containment (`make driver-test`); kernel-critical storage/filesystem/network/input drivers remain kernel-resident; arm64 has no SMMU and bus matching/hotplug/user-space devmgr service remain open |
-| Native ABI | Partial | Stable Finte ABI and native libc | `libfinte.a` strings/stdio/malloc/file wrappers and `crt0`; dynamic fd table with dup/dup2/fcntl and shared open-file descriptions, demand-paged and file-backed mmap, mincore/MADV_PAGEOUT/raw-block swap, COW fork, waitpid, exec, signal masks/pending sets/defaults, SIGSTOP/SIGCONT job control, process groups via setpgid/getpgrp and group kill/waitpid, SIGALRM and CPU-time timers, cap transfer with GRANT checks, cap drop/mask/revoke, namespace views and role policies, service registry scoped by namespace, and ET_DYN load on both arches |
+| Native ABI | Frozen baseline (v1.0) | Stable Finte ABI and native libc/SDK | `finte_abi.h` + syscall 222 `ABI_INFO` version/feature/size negotiation, documented register convention, frozen rights/syscall/struct layouts, `libfinte.a` freestanding libc/service/device wrappers + `crt0`, `make sdk`/`make sdk-test` packaged headers/libs/linker scripts/example run in QEMU for x86_64 with arm64 sample link; dynamic fd table/mmap/mincore/swap/COW fork/waitpid/exec/signals/job control/timers/cap transfer/service discovery/ET_DYN remain; native libc is bounded (not POSIX), Thread/Flow-group ring-3 verbs and ring-3 status/value wrappers remain future work |
 | Security model | Partial | Capability revocation, DMA isolation, measured TCB | this directory; console/signal/swap/dynsvc gating, namespace-bound path views, explicit device resource capabilities, exclusive claim/owner-exit revoke/free, x86 VT-d confinement for the denied/restarted ring-3 driver host, paired endpoint capabilities with close/peer-death wakeup, namespace-scoped fail-closed service discovery and service audit counters implemented; revocation domains, arm64 SMMU/IOMMU and preemptive device/endpoint revocation remain targets |
 | User-space init/services | Partial | Service supervisor, capability bundles, policy, restart/stop, filesystem/driver services | `src/user/init.c` (`FPROC_ROLE_INIT`, `/init.policy` + `driver` policy line, paired endpoint request/reply channels with server-only caps, tagged RPC, auth-probe denial, kill/restart/stop, devmgr cap delegation only to driver hosts), `echo_svc.elf`, ring-3 filesystem `fs_svc.elf` with namespace normalization and file-capability IPC (`FS_NS_ROOT`/`FS_OPEN`/`FS_STAT`/`FD_FROM_CAP`), isolated `pathsvc.c` compat adapter, ring-3 `drvhost.elf` QEMU edu driver with VT-d DMA/fault/restart verification, `make init-test` and `make driver-test` shell-less boot; writable FS service delegation remains a follow-up |
-| Tests | Partial | Full cross-architecture semantic matrix | 29 host tests; 422 core checks (9 sections); x86 BIOS/UEFI/disk + 1-CPU ABI + 4-CPU `hwtest` + shell-less `init-test` + Q35/Intel VT-d/QEMU edu `driver-test`; arm64 MMU/timer/4-CPU SMP including Parallel Flow and init supervisor + user/ABI/disk direct + UEFI; negative tests include malformed native ELF, namespace view/escape/write denial, injected shell pipe/fork failures, console-rights denial, init auth probe/denials, restricted device-right claim denial, unmapped-DMA VT-d fault, driver kill/restart release, endpoint close/peer-death, blocked-close wake, queued-cap release, service scope/replacement/audit and dead-peer fail-closed lookup; broad SMP stress/lockdep still limited |
+| Tests | Partial | Full cross-architecture semantic matrix | 30 host tests; 422 core checks (9 sections); x86 BIOS/UEFI/disk + 1-CPU ABI + 4-CPU `hwtest` + shell-less `init-test` + Q35/Intel VT-d/QEMU edu `driver-test` + `sdk-test`; arm64 MMU/timer/4-CPU SMP including Parallel Flow and init supervisor + user/ABI/disk direct + UEFI; negative tests include malformed native ELF, namespace view/escape/write denial, injected shell pipe/fork failures, console-rights denial, init auth probe/denials, ABI major/feature/short-buffer rejection + tail zero-fill, restricted device-right claim denial, unmapped-DMA VT-d fault, driver kill/restart release, endpoint close/peer-death, blocked-close wake, queued-cap release, service scope/replacement/audit and dead-peer fail-closed lookup; broad SMP stress/lockdep still limited |
 
 ## P0 decisions
 
@@ -159,10 +159,12 @@ system:
 - **Physical validation is partial.** x86_64 passes `hwtest` on bare metal and
   under VMware UEFI. Physical arm64 remains blocked on ACPI/DTB platform
   discovery and GICv3 support.
-- **The native ABI is not frozen.** The verb table is the current internal
-  ABI; ring-3 now includes explicit capability drop/mask syscalls, namespace
-  views and role-based startup policies, while capability ABI versioning and
-  move/revocation-domain semantics remain open.
+- **The native ABI v1.0 baseline is frozen and packaged.** `finte_abi.h`,
+  syscall `ABI_INFO`, the register/syscall/capability contract and the SDK
+  (`make sdk`/`make sdk-test`) define the published baseline; the internal
+  verb table remains a control-plane surface. Native Thread/Flow-group verbs,
+  a separate ring-3 status/value wrapper, transitive revocation domains/move
+  semantics and broader libc coverage remain future work.
 - **Kernel-created demo processes are a bootstrap exception.** Processes
   created directly through `finte_proc_create()` receive no namespace unless a
   kernel test grants one explicitly and retain the bootstrap console allowance;
