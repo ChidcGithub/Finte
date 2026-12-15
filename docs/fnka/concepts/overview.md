@@ -3,7 +3,7 @@
 > **Status:** Partial — the five mechanisms exist; the multi-Thread Flow model
 > (Serial/Parallel, shared Fuel, lifecycle, Flow Groups) is implemented in the
 > core and exposed through capability-checked native ring-3 verbs. Several
-> ownership/policy refinements (per-Thread signal masks, transitive
+> ownership/policy refinements (per-Thread capability restrictions, transitive
 > revocation, policy-driven mount composition) remain targets.
 >
 > **Scope:** Shared vocabulary and relationships. Individual contracts are in

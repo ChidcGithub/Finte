@@ -368,8 +368,10 @@ The core's `fret_t` status/value split is preserved underneath; the persona flat
   `tgkill` drive the kernel pending-signal path; `rt_sigreturn` restores the
   interrupted frame and the saved mask. Simple and `SA_SIGINFO` handlers work,
   including `sigaltstack` with `SA_ONSTACK` and `sa_mask` save/restore.
-  Sender-specific siginfo fields, signals above 31, `sigqueue` and nested
-  altstack edge cases are not implemented.
+  Blocked masks, altstacks and saved return frames are per compatibility
+  Thread (inherited by `clone(CLONE_VM)`), while actions and pending signals
+  remain process-wide. Sender-specific siginfo fields, signals above 31,
+  `sigqueue` and nested altstack edge cases are not implemented.
 - **Futex scope.** Wait/wake is process-local and keyed by virtual address;
   shared futexes across address spaces, priority inheritance/robust lists and
   `FUTEX_REQUEUE`/`CMP_REQUEUE` are not implemented. The bitset argument is

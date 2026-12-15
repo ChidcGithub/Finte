@@ -6,8 +6,11 @@
 > fault escalation. Native syscalls `THREAD_CREATE`/`JOIN`/`EXIT` (231-233),
 > `THREAD_SET_TLS`/`GET_TLS` (239/256) and `<thread.h>` wrappers start
 > user-mode Threads sharing their Flow's address space and capability table
-> with independent per-Thread TLS bases; per-Thread signal masks remain future
-> work.
+> with independent per-Thread TLS bases and signal state (blocked masks and
+> saved handler frames; Linux-compat altstacks are also per Thread; native
+> `SIGPROCMASK`/`SIGRETURN` operate on the calling Thread, while handlers and
+> pending signals stay Flow/process-wide). Per-Thread capability restrictions
+> remain future work.
 >
 > **Normative for:** the CPU execution entity, its relationship to a Flow,
 > scheduling state and lifetime.
@@ -51,11 +54,14 @@ A **Thread** is the entity the scheduler dispatches onto a CPU. It owns:
 - scheduling state, priority, quantum and runtime cycles;
 - assigned CPU affinity and queue linkage;
 - blocked/wake state, Channel/Flow wait links and pipeline wait links;
+- per-Thread TLS base, blocked/saved signal masks, saved signal-handler trap
+  frame and Linux-compat alternate signal stack;
 - optional entry function and argument for secondary Threads.
 
-A Thread does **not** own capabilities, Fuel, Channels, Arenas, persona or
-task exit state. Those belong to the owning Flow. Every Thread executes in the
-Flow's authority context.
+A Thread does **not** own signal actions/pending sets, capabilities, Fuel,
+Channels, Arenas, persona or task exit state. Signal actions and pending sets
+belong to the process/Flow; capabilities, Fuel and task state belong to the
+owning Flow. Every Thread executes in the Flow's authority context.
 
 ## 2. Relationship to a Flow
 
@@ -259,16 +265,21 @@ info; `FLOW_SUSPEND_CAP`/`RESUME_CAP`/`TERMINATE_CAP` require `CONTROL`.
 `THREAD_SET_TLS(base)`/`THREAD_GET_TLS()` set/read the calling Thread's user
 TLS base (x86_64 FS base / arm64 TPIDR_EL0); the scheduler saves and restores
 it per Thread context, a new Thread starts at base 0, and non-zero bases must
-lie in the user window. Native user process Flows run in Parallel mode.
+lie in the user window. `SIGPROCMASK` (41) changes the calling Thread's blocked
+signal mask and returns the previous mask; a new Thread inherits the creator's
+blocked mask. `SIGRETURN` restores the calling Thread's saved frame/mask, and
+signal checks use the current Thread's mask. Signal handlers and pending
+signals remain process/Flow-wide. Native user process Flows run in Parallel
+mode.
 Process exit (`60`) and fatal Thread faults terminate all sibling Threads;
 `<thread.h>` wraps the verbs and provides `thread_create(fn, arg, stack_top)`
 via a user trampoline that exits with code 0 when `fn` returns.
 
 Next stages / partial items:
 
-1. Add per-Thread signal masks and per-Thread capability restrictions if
-   needed by a future ABI (Thread handles remain Flow-scoped IDs; Flow/Group
-   control capabilities are explicit; per-Thread TLS base is implemented).
+1. Add per-Thread capability restrictions if needed by a future ABI (Thread
+   handles remain Flow-scoped IDs; Flow/Group control capabilities are
+   explicit; per-Thread TLS base and signal masks are implemented).
 2. Reconcile Linux compatibility threads with the native multi-Thread Flow
    model or keep the documented separate compatibility mapping.
 3. Add user-space synchronization primitives and SMP stress/lockdep tests for
@@ -305,7 +316,9 @@ Next stages / partial items:
   existing process, pthread/Linux compatibility, a.out and shell pipelines
   remain green. `thread.elf` (`[thread] OK`, `abi] ... thread=OK ...`) runs in
   both the x86_64 1-CPU and arm64 4-CPU ABI suites and exercises native
-  Thread create/join/exit codes, per-Thread TLS base isolation across
-  scheduler switches, process-exit/fault sibling cancellation, Flow
-  capability-checked control and Flow Groups over a capability-transferred
-  child Flow.
+  Thread create/join/exit codes, per-Thread TLS base isolation and blocked
+  signal-mask inheritance/isolation/delivery across scheduler switches,
+  process-exit/fault sibling cancellation, Flow capability-checked control and
+  Flow Groups over a capability-transferred child Flow. The raw
+  `linux-sigthread.elf` fixture in `make linux-test` checks Linux
+  `clone(CLONE_VM)` per-Thread signal mask and `sigaltstack` isolation.

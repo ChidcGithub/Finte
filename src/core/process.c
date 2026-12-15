@@ -2594,13 +2594,18 @@ void finte_proc_pipe_remove_thread(fthread_t *t)
     proc_unlock(flags);
 }
 
-static fthread_t *proc_current_thread(fflow_t *f)
+fthread_t *finte_proc_current_thread(fflow_t *f)
 {
     fthread_t *t = finte_thread_current();
     if (f && t && t->flow == f) {
         return t;
     }
     return f ? f->thread : NULL;
+}
+
+static fthread_t *proc_current_thread(fflow_t *f)
+{
+    return finte_proc_current_thread(f);
 }
 
 static int pipe_read_flow(fflow_t *f, ffile_desc_t *o, void *dst, size_t len)
@@ -3594,10 +3599,18 @@ static void proc_free_aux(fproc_t *p)
         hal_pages_free(p->fork_frame, 4096);
         p->fork_frame = NULL;
     }
-    if (p->sig_frame) {
-        hal_pages_free(p->sig_frame, 4096);
-        p->sig_frame = NULL;
+}
+
+static void proc_thread_reset_signal_on_exec(fthread_t *t)
+{
+    if (!t) {
+        return;
     }
+    t->sig_frame_valid = 0;
+    t->altstack_sp = 0;
+    t->altstack_size = 0;
+    t->altstack_flags = 2; /* SS_DISABLE */
+    t->altstack_active = 0;
 }
 
 fproc_t *finte_proc_create(const char *name, const char *elf, uint32_t pid,
@@ -3637,15 +3650,6 @@ fproc_t *finte_proc_create(const char *name, const char *elf, uint32_t pid,
         return NULL;
     }
     proc_init_maps(p);
-    p->sig_frame = hal_pages_alloc(4096);
-    if (!p->sig_frame) {
-        finte_as_unref(p->space);
-        p->space = NULL;
-        proc_free_aux(p);
-        hal_pages_free(p, PROC_BYTES);
-        return NULL;
-    }
-    finte_memset(p->sig_frame, 0, 4096);
     if (proc_load_elf(p->space, elf, &p->entry) != 0 ||
         proc_map_stack_into(p->space, &p->stack_top) != 0) {
         finte_as_unref(p->space);
@@ -3750,14 +3754,6 @@ static fproc_t *finte_proc_create_linux_args(const char *name, const char *elf,
         return NULL;
     }
     proc_init_maps(p);
-    p->sig_frame = hal_pages_alloc(4096);
-    if (!p->sig_frame) {
-        finte_as_unref(p->space);
-        proc_free_aux(p);
-        hal_pages_free(p, PROC_BYTES);
-        return NULL;
-    }
-    finte_memset(p->sig_frame, 0, 4096);
     uint64_t entry = 0;
     uint64_t main_entry = 0;
     uint64_t at_base = 0;
@@ -3883,6 +3879,19 @@ uint64_t finte_proc_linux_clone(fproc_t *p, const uint64_t *parent_frame,
         return (uint64_t)-(int64_t)FINTE_ENOMEM;
     }
     nf->space = finte_as_ref(p->space);
+    {
+        fthread_t *pt = finte_thread_current();
+        if (!pt || !pt->flow) {
+            pt = p->flow ? p->flow->thread : NULL;
+        }
+        if (pt) {
+            nf->thread->sig_blocked = pt->sig_blocked;
+            nf->thread->altstack_sp = pt->altstack_sp;
+            nf->thread->altstack_size = pt->altstack_size;
+            nf->thread->altstack_flags = pt->altstack_flags;
+            nf->thread->altstack_active = 0;
+        }
+    }
     nf->thread->linux_tid = tid;
     nf->thread->clear_child_tid =
         (flags & 0x00200000u) ? child_tid : 0;
@@ -4141,14 +4150,7 @@ void finte_proc_destroy(fproc_t *p)
     }
     p->flow_handle = FINTE_HANDLE_NONE;
     p->flow = NULL;
-    if (p->sig_frame && p->sig_frame != p->fork_frame) {
-        hal_pages_free(p->sig_frame, 4096);
-    }
-    p->sig_frame = NULL;
-    if (p->fork_frame) {
-        hal_pages_free(p->fork_frame, 4096);
-    }
-    p->fork_frame = NULL;
+    proc_free_aux(p);
     hal_pages_free(p, PROC_BYTES);
 }
 
@@ -4190,10 +4192,6 @@ uint64_t finte_proc_linux_fork(fproc_t *parent, const uint64_t *parent_frame)
     child->clear_child_tid = parent->clear_child_tid;
     child->robust_list = parent->robust_list;
     child->abi32 = parent->abi32;
-    child->sig_blocked = parent->sig_blocked;
-    child->altstack_sp = parent->altstack_sp;
-    child->altstack_size = parent->altstack_size;
-    child->altstack_flags = parent->altstack_flags;
     child->fork_child = 1;
     finte_format(child->name, sizeof(child->name), "%s-fork", parent->name);
 
@@ -4208,19 +4206,10 @@ uint64_t finte_proc_linux_fork(fproc_t *parent, const uint64_t *parent_frame)
         (void)finte_as_map(child->space, FPROC_SHARED_VA, parent->shared_phys,
                            FPROC_PROT_READ | FPROC_PROT_WRITE);
     }
-    child->sig_frame = hal_pages_alloc(4096);
-    if (!child->sig_frame) {
-        finte_as_unref(child->space);
-        hal_pages_free(child, PROC_BYTES);
-        return (uint64_t)-(int64_t)FINTE_ENOMEM;
-    }
-    finte_memset(child->sig_frame, 0, 4096);
-
     child->flow_handle = finte_flow_create(child->name, &g_user_program,
                                            1u << 20, FINTE_PERSONA_LINUX);
     if (!finte_handle_valid(child->flow_handle)) {
         finte_as_unref(child->space);
-        hal_pages_free(child->sig_frame, 4096);
         hal_pages_free(child, PROC_BYTES);
         return (uint64_t)-(int64_t)FINTE_ENOMEM;
     }
@@ -4228,11 +4217,24 @@ uint64_t finte_proc_linux_fork(fproc_t *parent, const uint64_t *parent_frame)
     if (!child->flow || !child->flow->thread) {
         finte_node_unref(child->flow_handle);
         finte_as_unref(child->space);
-        hal_pages_free(child->sig_frame, 4096);
         hal_pages_free(child, PROC_BYTES);
         return (uint64_t)-(int64_t)FINTE_ENOMEM;
     }
     child->flow->user = child;
+    {
+        fthread_t *pt = finte_thread_current();
+        if (!pt || !pt->flow) {
+            pt = parent->flow ? parent->flow->thread : NULL;
+        }
+        if (pt) {
+            fthread_t *ct = child->flow->thread;
+            ct->sig_blocked = pt->sig_blocked;
+            ct->altstack_sp = pt->altstack_sp;
+            ct->altstack_size = pt->altstack_size;
+            ct->altstack_flags = pt->altstack_flags;
+            ct->altstack_active = 0;
+        }
+    }
     child->flow->thread->linux_tid = child->pid;
     child->flow->thread->priority = 0;
     child->flow->thread->cpu = parent->cpu;
@@ -4355,7 +4357,15 @@ void finte_process_signal_check(fproc_t *p, void *frame)
     if (p) {
         proc_timer_poll(p);
     }
-    if (!p || !frame || p->sig_frame == NULL) {
+    if (!p || !frame) {
+        return;
+    }
+    fflow_t *f = finte_flow_current();
+    if (!f) {
+        f = p->flow;
+    }
+    fthread_t *t = proc_current_thread(f);
+    if (!t) {
         return;
     }
     for (;;) {
@@ -4370,16 +4380,18 @@ void finte_process_signal_check(fproc_t *p, void *frame)
         finte_flow_stop(p->flow);
     }
     const fproc_arch_ops_t *ops = fproc_arch();
-    int linux = p->flow && p->flow->persona == FINTE_PERSONA_LINUX &&
+    int linux = f && f->persona == FINTE_PERSONA_LINUX &&
                 ops->signal_setup_linux;
-    if (!ops->frame_size || (!ops->signal_setup && !linux)) {
+    if (!ops->frame_size ||
+        ops->frame_size() > FINTE_THREAD_SIG_FRAME_BYTES ||
+        (!ops->signal_setup && !linux)) {
         return;
     }
     for (uint32_t sig = 1; sig < FPROC_MAX_SIGNALS; sig++) {
         if (!p->sigs[sig].pending) {
             continue;
         }
-        if (p->sig_blocked & (1u << sig)) {
+        if (t->sig_blocked & (1u << sig)) {
             continue;
         }
         if (p->sigs[sig].handler == 1) { /* SIG_IGN */
@@ -4387,29 +4399,37 @@ void finte_process_signal_check(fproc_t *p, void *frame)
             continue;
         }
         if (p->sigs[sig].handler) {
+            if (!t->sig_frame) {
+                t->sig_frame = hal_pages_alloc(4096);
+                if (!t->sig_frame) {
+                    return;
+                }
+            }
             p->sigs[sig].pending = 0;
-            finte_memcpy(p->sig_frame, frame, ops->frame_size());
+            finte_memcpy(t->sig_frame, frame, ops->frame_size());
+            t->sig_frame_valid = 1;
             int rc;
             if (linux) {
                 rc = ops->signal_setup_linux(
-                    p, frame, p->sigs[sig].handler,
+                    p, t, frame, p->sigs[sig].handler,
                     p->sigs[sig].restorer, sig, p->sigs[sig].flags,
                     p->sigs[sig].mask);
             } else {
-                uint64_t saved = p->sig_blocked;
-                p->sig_saved_mask = saved;
-                p->sig_blocked |= 1u << sig;
-                p->sig_blocked |= (uint32_t)p->sigs[sig].mask;
+                uint32_t saved = t->sig_blocked;
+                t->sig_saved_mask = saved;
+                t->sig_blocked |= 1u << sig;
+                t->sig_blocked |= (uint32_t)p->sigs[sig].mask;
                 rc = ops->signal_setup(p->space, frame,
                                        p->sigs[sig].handler,
                                        p->sigs[sig].restorer, sig);
                 if (rc != 0) {
-                    p->sig_blocked = (uint32_t)saved;
+                    t->sig_blocked = saved;
                 }
             }
             if (rc == 0) {
                 return;
             }
+            t->sig_frame_valid = 0;
             p->sigs[sig].pending = 1;
             continue;
         }
@@ -5302,13 +5322,18 @@ void finte_proc_cpu_tick(uint64_t ns, int user)
     proc_unlock(flags);
 }
 
-static uint64_t sys_sigprocmask(fproc_t *p, uint64_t how, uint64_t mask)
+static uint64_t sys_sigprocmask(fproc_t *p, fflow_t *f, uint64_t how,
+                                uint64_t mask)
 {
     if (!p) {
         return (uint64_t)-1;
     }
+    fthread_t *t = proc_current_thread(f ? f : p->flow);
+    if (!t) {
+        return (uint64_t)-1;
+    }
     uint32_t bits = (uint32_t)mask & ~(1u << FPROC_SIGKILL);
-    uint32_t old = p->sig_blocked;
+    uint32_t old = t->sig_blocked;
     if (how == FPROC_SIG_BLOCK) {
         bits = old | bits;
     } else if (how == FPROC_SIG_UNBLOCK) {
@@ -5316,7 +5341,7 @@ static uint64_t sys_sigprocmask(fproc_t *p, uint64_t how, uint64_t mask)
     } else if (how != FPROC_SIG_SETMASK) {
         return (uint64_t)-1;
     }
-    p->sig_blocked = bits;
+    t->sig_blocked = bits;
     return (uint64_t)old;
 }
 
@@ -5635,17 +5660,19 @@ uint64_t finte_proc_syscall(fproc_t *p, uint64_t nr, uint64_t a0,
         return (uint64_t)sys_signal(p, a0, a1, a2);
     }
     if (nr == FPROC_SYS_SIGPROCMASK) {
-        return sys_sigprocmask(p, a0, a1);
+        return sys_sigprocmask(p, f, a0, a1);
     }
     if (nr == FPROC_SYS_SIGRETURN) {
         const fproc_arch_ops_t *ops = fproc_arch();
-        if (!p || !p->sig_frame || !ops->signal_restore) {
+        fthread_t *t = proc_current_thread(f ? f : (p ? p->flow : NULL));
+        if (!p || !t || !t->sig_frame_valid || !ops->signal_restore) {
             return (uint64_t)-1;
         }
-        p->sig_ret = ops->signal_restore(frame, p->sig_frame);
-        p->sig_blocked = (uint32_t)p->sig_saved_mask;
-        p->altstack_active = 0;
-        return p->sig_ret;
+        t->sig_ret = ops->signal_restore(frame, t->sig_frame);
+        t->sig_frame_valid = 0;
+        t->sig_blocked = t->sig_saved_mask;
+        t->altstack_active = 0;
+        return t->sig_ret;
     }
     if (nr == FPROC_SYS_GETPID) {
         return p ? p->pid : 1u;
@@ -6080,9 +6107,11 @@ uint64_t finte_proc_syscall(fproc_t *p, uint64_t nr, uint64_t a0,
             proc_user_range(p, a2 - 16u, 16u, 1) != 0) {
             return (uint64_t)-1;
         }
+        fthread_t *cur = proc_current_thread(f);
         uint32_t tid = 0;
-        fret_t r = finte_flow_thread_create_user(f->self, user_thread_entry,
-                                                 a0, a1, a2, 0, 0, &tid);
+        fret_t r = finte_flow_thread_create_user(
+            f->self, user_thread_entry, a0, a1, a2, 0, 0,
+            cur ? cur->sig_blocked : 0, &tid);
         return finte_failed(r) ? (uint64_t)-1 : (uint64_t)tid;
     }
     if (nr == FPROC_SYS_THREAD_JOIN) {
@@ -6446,20 +6475,12 @@ uint64_t finte_proc_fork(fproc_t *parent, void *frame)
         (void)finte_as_map(child->space, FPROC_SHARED_VA, parent->shared_phys,
                            FPROC_PROT_READ | FPROC_PROT_WRITE);
     }
-    child->sig_frame = hal_pages_alloc(4096);
     child->fork_frame = hal_pages_alloc(4096);
-    if (!child->sig_frame || !child->fork_frame) {
+    if (!child->fork_frame) {
         finte_as_unref(child->space);
-        if (child->sig_frame) {
-            hal_pages_free(child->sig_frame, 4096);
-        }
-        if (child->fork_frame) {
-            hal_pages_free(child->fork_frame, 4096);
-        }
         hal_pages_free(child, PROC_BYTES);
         return (uint64_t)-1;
     }
-    finte_memset(child->sig_frame, 0, 4096);
     finte_memset(child->fork_frame, 0, 4096);
     fproc_arch()->fork_frame(child->fork_frame, frame);
     child->flow_handle = finte_flow_create_mode(child->name, &g_fork_program,
@@ -6468,7 +6489,6 @@ uint64_t finte_proc_fork(fproc_t *parent, void *frame)
                                                 FINTE_FLOW_MODE_PARALLEL);
     if (!finte_handle_valid(child->flow_handle)) {
         finte_as_unref(child->space);
-        hal_pages_free(child->sig_frame, 4096);
         hal_pages_free(child->fork_frame, 4096);
         hal_pages_free(child, PROC_BYTES);
         return (uint64_t)-1;
@@ -6477,7 +6497,6 @@ uint64_t finte_proc_fork(fproc_t *parent, void *frame)
     if (!child->flow) {
         finte_node_unref(child->flow_handle);
         finte_as_unref(child->space);
-        hal_pages_free(child->sig_frame, 4096);
         hal_pages_free(child->fork_frame, 4096);
         hal_pages_free(child, PROC_BYTES);
         return (uint64_t)-1;
@@ -6485,14 +6504,24 @@ uint64_t finte_proc_fork(fproc_t *parent, void *frame)
     child->flow->user = child;
     child->parent = parent;
     child->pgid = parent->pgid;
-    child->sig_blocked = parent->sig_blocked;
     for (uint32_t i = 1; i < FPROC_MAX_SIGNALS; i++) {
         child->sigs[i].handler = parent->sigs[i].handler;
         child->sigs[i].restorer = parent->sigs[i].restorer;
     }
     if (child->flow->thread) {
+        fthread_t *pt = finte_thread_current();
+        if (!pt || !pt->flow) {
+            pt = parent->flow ? parent->flow->thread : NULL;
+        }
         child->flow->thread->priority = 0;
         child->flow->thread->cpu = parent->cpu;
+        if (pt) {
+            child->flow->thread->sig_blocked = pt->sig_blocked;
+            child->flow->thread->altstack_sp = pt->altstack_sp;
+            child->flow->thread->altstack_size = pt->altstack_size;
+            child->flow->thread->altstack_flags = pt->altstack_flags;
+            child->flow->thread->altstack_active = 0;
+        }
     }
     if (proc_clone_flow_caps(child->flow, parent->flow) != 0 ||
         proc_clone_fds(child, parent) != 0) {
@@ -6786,6 +6815,9 @@ uint64_t finte_proc_linux_exec(fproc_t *p, uint64_t path_uva,
         p->flow->thread->linux_frame_valid = 0;
         p->flow->thread->clear_child_tid = 0;
     }
+    proc_thread_reset_signal_on_exec(
+        finte_proc_current_thread(finte_flow_current()));
+    proc_thread_reset_signal_on_exec(p->flow->thread);
     proc_exec_fds(p);
     finte_memset(p->sigs, 0, sizeof(p->sigs));
     finte_as_switch(new);
@@ -6877,6 +6909,9 @@ uint64_t finte_proc_exec(fproc_t *p, uint64_t path_uva, uint64_t path_len,
     if (p->flow->thread && p->flow->thread->ctx) {
         p->flow->thread->ctx->addr_space = finte_as_root(new);
     }
+    proc_thread_reset_signal_on_exec(
+        finte_proc_current_thread(finte_flow_current()));
+    proc_thread_reset_signal_on_exec(p->flow->thread);
     proc_init_maps(p);
     proc_exec_fds(p);
     finte_memset(p->sigs, 0, sizeof(p->sigs));
@@ -6972,6 +7007,9 @@ static uint64_t sys_exec_args(fproc_t *p, uint64_t path_uva,
     if (p->flow->thread && p->flow->thread->ctx) {
         p->flow->thread->ctx->addr_space = finte_as_root(new);
     }
+    proc_thread_reset_signal_on_exec(
+        finte_proc_current_thread(finte_flow_current()));
+    proc_thread_reset_signal_on_exec(p->flow->thread);
     proc_init_maps(p);
     proc_exec_fds(p);
     finte_memset(p->sigs, 0, sizeof(p->sigs));

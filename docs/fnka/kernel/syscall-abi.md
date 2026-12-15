@@ -121,6 +121,11 @@ The native syscall numbers are defined in `src/include/finte/process.h` and
 | 269/270 | `DEV_RELEASE`/`DEV_RESET` quiesce/revoke or reset device |
 | 240-246 | socket, connect, send, recv, bind, sendto, recvfrom |
 
+Native `SIGPROCMASK` (41) and `SIGRETURN` (13) operate on the calling Thread;
+signal handlers and pending sets remain Flow/process-wide. Linux compatibility
+`rt_sigprocmask`, `sigaltstack` and `rt_sigreturn` likewise use the current
+compatibility Thread.
+
 The v1.0 convention returns a single result register: non-negative success
 values, negative failures (`-1` commonly; capability/service calls may return
 negative `FINTE_ERR_*` statuses). Some Linux-persona functions translate this
@@ -297,8 +302,9 @@ signals, threads, file descriptors, synchronization and networking semantics.
 - The native libc covers strings, formatted output, malloc and basic file/
   process/IPC wrappers, but is not POSIX-complete; the Thread wrapper starts
   one user entry per native Thread, with per-Thread TLS base via
-  `THREAD_SET_TLS`/`THREAD_GET_TLS`, while per-Thread signal masks and
-  pthread-level synchronization remain outside the bounded libc.
+  `THREAD_SET_TLS`/`THREAD_GET_TLS` and per-Thread signal masks via the raw
+  `SIGPROCMASK` syscall (inherited by `THREAD_CREATE`), while pthread-level
+  synchronization remains outside the bounded libc.
 - Native Thread and Flow-Group lifecycle operations are exposed as ring-3
   verbs (`223-229`, `231-238`, TLS `239`/`256`) and `<thread.h>` wrappers;
   Flow handles are explicit capabilities and per-Thread capability
@@ -314,9 +320,8 @@ signals, threads, file descriptors, synchronization and networking semantics.
 ## 10. Open questions
 
 - Whether Thread handles should gain dedicated per-Thread capabilities or
-  stay Flow-scoped IDs, and whether per-Thread signal masks become part of a
-  future ABI minor/major extension; per-Thread TLS base is exposed via
-  `THREAD_SET_TLS`/`THREAD_GET_TLS`.
+  stay Flow-scoped IDs; per-Thread TLS base (`THREAD_SET_TLS`/`GET_TLS`) and
+  signal masks (`SIGPROCMASK`/`SIGRETURN`) are already exposed in v1.0.
 - Whether a future major adds an explicit status/value syscall/return pair.
 - Native libc breadth, thread safety and runtime startup evolution.
 - Compatibility strategy for additional filesystems/handles beyond the current
@@ -340,10 +345,13 @@ signals, threads, file descriptors, synchronization and networking semantics.
   `flow_self_cap`/`flow_info_cap`.
 - `make abi-test` / `make arm64-test`: the shared process ABI suite runs
   `thread.elf` (`[thread] OK`) checking native Thread create/join/exit codes,
-  per-Thread TLS base isolation across scheduler switches, process exit and
-  fatal-fault sibling cancellation, Flow self-cap/info and capability-checked
-  Flow/Group suspend/resume/terminate over a transferred child Flow capability
-  (`abi] ... thread=OK ...`).
+  per-Thread TLS base isolation and blocked signal-mask inheritance/isolation
+  across scheduler switches, process exit and fatal-fault sibling cancellation,
+  Flow self-cap/info and capability-checked Flow/Group
+  suspend/resume/terminate over a transferred child Flow capability
+  (`abi] ... thread=OK ...`). `make linux-test` runs `linux-sigthread.elf`
+  (`[linux-sigthread] perthread=1 OK`) for Linux-compat per-Thread mask and
+  altstack isolation.
 - `make init-test` / `make driver-test`: `[init] abi=OK` plus tagged RPC,
   endpoints and services; `make arm64-test`: arm64 `[init] abi=OK` and
   `arm64 self-check: PASS (9 sections, 435 checks)`.

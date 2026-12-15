@@ -16,6 +16,58 @@ static int g_fail;
 static volatile unsigned long long g_tls_main = 0x1111ull;
 static volatile unsigned long long g_tls_worker = 0x2222ull;
 static volatile int g_tls_worker_ok;
+static volatile int g_sig_usr1_count;
+static int g_sig_worker_ok;
+
+#define THREAD_SIGUSR1 10
+#define THREAD_SIG_BLOCK 0
+#define THREAD_SIG_UNBLOCK 1
+#define THREAD_SIG_SETMASK 2
+
+static void sig_restorer(void)
+{
+    (void)fuser_syscall(FINTE_SYS_SIGRETURN, 0, 0, 0);
+}
+
+static void on_usr1(int sig)
+{
+    (void)sig;
+    g_sig_usr1_count++;
+}
+
+static void worker_sigmask(void *arg)
+{
+    int *ok = (int *)arg;
+    unsigned long bit = 1ul << THREAD_SIGUSR1;
+    long inherited =
+        fuser_syscall(FINTE_SYS_SIGPROCMASK, THREAD_SIG_BLOCK, 0, 0);
+    if (inherited != (long)bit) {
+        *ok = 0;
+        return;
+    }
+    long prev =
+        fuser_syscall(FINTE_SYS_SIGPROCMASK, THREAD_SIG_SETMASK, 0, 0);
+    if (prev != (long)bit) {
+        *ok = 0;
+        return;
+    }
+    long self = fuser_syscall(FINTE_SYS_GETPID, 0, 0, 0);
+    if (self <= 0 ||
+        fuser_syscall(FINTE_SYS_KILL, self, THREAD_SIGUSR1, 0) != 0) {
+        *ok = 0;
+        return;
+    }
+    for (int i = 0; i < 100000 && g_sig_usr1_count == 0; i++) {
+        (void)fuser_syscall(FINTE_SYS_YIELD, 0, 0, 0);
+    }
+    long restored =
+        fuser_syscall(FINTE_SYS_SIGPROCMASK, THREAD_SIG_BLOCK, 0, 0);
+    if (g_sig_usr1_count != 1 || restored != 0) {
+        *ok = 0;
+        return;
+    }
+    *ok = 1;
+}
 
 static unsigned long long tls_peek0(void)
 {
@@ -169,6 +221,42 @@ int main(void)
               "main TLS restored after thread switch");
         free_stack(stack_tls);
     }
+
+    /* Per-Thread signal masks: a new Thread inherits the creator's mask,
+     * changes it independently, and receives pending signals according to
+     * its own mask; the creator's mask is restored across scheduling. */
+    unsigned long usr1_bit = 1ul << THREAD_SIGUSR1;
+    check(fuser_syscall(FINTE_SYS_SIGNAL, THREAD_SIGUSR1, (long)on_usr1,
+                        (long)sig_restorer) == 0,
+          "install SIGUSR1 handler");
+    check(fuser_syscall(FINTE_SYS_SIGPROCMASK, THREAD_SIG_BLOCK,
+                        (long)usr1_bit, 0) == 0,
+          "main blocks SIGUSR1");
+    check(fuser_syscall(FINTE_SYS_SIGPROCMASK, THREAD_SIG_BLOCK, 0, 0) ==
+              (long)usr1_bit,
+          "main SIGUSR1 mask active");
+    void *stack_sig = alloc_stack();
+    check(stack_sig != NULL, "map signal stack");
+    if (stack_sig) {
+        g_sig_worker_ok = 0;
+        int tid = thread_create(worker_sigmask, &g_sig_worker_ok,
+                                stack_sig);
+        check(tid > 0, "create signal-mask worker");
+        int code = -1;
+        check(thread_join(tid, &code) == 0 && code == 0,
+              "join signal-mask worker");
+        check(g_sig_worker_ok == 1 && g_sig_usr1_count == 1,
+              "worker mask isolated and signal delivered");
+        check(fuser_syscall(FINTE_SYS_SIGPROCMASK, THREAD_SIG_BLOCK, 0,
+                            0) == (long)usr1_bit,
+              "main SIGUSR1 mask preserved");
+        free_stack(stack_sig);
+    }
+    check(fuser_syscall(FINTE_SYS_SIGPROCMASK, THREAD_SIG_UNBLOCK,
+                        (long)usr1_bit, 0) == (long)usr1_bit,
+          "main unblocks SIGUSR1");
+    check(fuser_syscall(FINTE_SYS_SIGPROCMASK, THREAD_SIG_BLOCK, 0, 0) == 0,
+          "main mask cleared");
 
     int self = flow_self_cap(CAP_RIGHT_READ | CAP_RIGHT_CONTROL |
                              CAP_RIGHT_SIGNAL | CAP_RIGHT_GRANT);

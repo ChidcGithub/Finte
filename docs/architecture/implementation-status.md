@@ -13,8 +13,10 @@
   geometry, dynamic 39-bit stage-2 tables, domain teardown, wired SPI
   event/PRI/SYNC/GERROR interrupt discovery, shared-line/GERROR handling and
   dual live dynamic-SMMU probe, writable user-space filesystem-service
-  delegation (scoped `/tmp` ramfs namespace, write/rename/unlink RPCs), and
-  **T5.4** governance ADRs/documentation consistency gate/CI test-layer
+  delegation (scoped `/tmp` ramfs namespace, write/rename/unlink RPCs),
+  per-Thread TLS base and signal state (masks, Linux-compat altstacks and
+  saved signal frames), and **T5.4** governance ADRs/documentation consistency
+  gate/CI test-layer
   mapping. Unsupported architecture-specific behavior, live concurrent
   multi-SMMU/>4 GiB/wider-SID/MSI validation, physical arm64 qualification
   and partial user-ABI exposure remain documented as limits.
@@ -135,12 +137,19 @@
 | Scoped writable namespace delegation and `fs_svc` RPCs | Kernel `FPROC_ROLE_INIT` bundle now installs cap 3 as a scoped writable namespace rooted at `/tmp` in addition to read-only root cap 0, write-only console cap 1 and devmgr cap 2; root namespace remains read-only and bootstrap self-check verifies root write denial and `/tmp` scope. Init policy supports `service <name> <program> <limit> [writable]` and preserves cap 3 only for the marked service (`fs_svc.elf`); other services keep read-only root only. `fs_svc` serves read paths via cap 0 and write/create/rename/unlink via cap 3: `O:W`, `D:<path>|<data>` bounded write, `R:<from>|<to>` rename, `U:<path>` unlink, `W:` scoped write probe, plus existing `O:R`/`S`/legacy read; mutations outside the delegated view fail closed. Exec-ABI probe running `init.elf` without cap 3 skips writable expectations and still passes its read-only selftest. | `src/core/process.c`, `src/user/init.c`, `src/user/fs_svc.c`, `src/ramdisk/init.policy`, `src/ramdisk/init.driver.policy` | `make init-test` (`fs write RPC OK`, `fs rename RPC OK`, `fs unlink RPC OK`, `fs write-escape-denial=OK`, restart write/unlink OK, `[init] PASS`); arm64 direct/driver/UEFI paths PASS; `drvhost` x86 driver test continues PASS. |
 | Host/kernel tests, docs and build | Added host test `filesystem service primitives` (32 host tests total) and kernel self-check writable path/mutation checks (435 checks/9 sections); updated `tools/qemu_init_test.sh` markers; fixed arm64 initrd Makefile dependencies on `src/ramdisk/*`; added `-Os` object rules for `ramfs.c`/`disk.c` to preserve the x86 BIOS kernel window; updated services/ABI/syscall/architecture/status/README/UPDATE/testing/security/threat/ADR-004 docs; updated the SDK ABI probe to verify read-only root cap 0 denial and scoped cap 3 `/tmp` escape denial. | `src/tests/test_main.c`, `src/core/selftest.c`, `tools/qemu_init_test.sh`, `Makefile`, `sdk/examples/abi_probe.c`, `docs/**`, `README.md`, `docs/UPDATE.md` | `make test`: 32 passed; `make selfcheck`/arm64 self-check: 9 sections/435 checks; `make init-test`/`driver-test`/`arm64-*`/`abi-test`/`sdk-test` verification below. |
 
+## Implemented in this pass — per-Thread signal state
+
+| Area | Change | Key files | Verification |
+| --- | --- | --- | --- |
+| Per-Thread masks, altstack and saved handler frames | Moved blocked/saved signal masks, alternate-stack state, handler-return state and the saved trap frame from `fproc_t` to `fthread_t`; each Thread lazily allocates a 4 KiB signal-frame page released with the Thread. Native `SIGPROCMASK` (41) and `SIGRETURN` (13) now operate on the calling Thread, `THREAD_CREATE` inherits the creator's blocked mask, signal delivery checks the current Thread's mask, and fork/clone copy the creating Thread's mask/altstack state; exec clears the Thread's altstack/frame state while preserving its blocked mask. Process/Flow-wide actions and pending signals remain shared; per-Thread capability restrictions remain deferred. | `src/include/finte/{object.h,process.h}`, `src/core/{flow.c,process.c}`, `src/arch/x86_64/process.c`, `src/compat/linux_x86_64.c` | Host `ABI contract` and process tests pass; `make abi-test` `thread=OK`; `make arm64-test` `arm64 abi: PASS`; `make linux-test` `Linux musl test: OK`; `make kernel` x86 BIOS kernel 386,752 bytes (<0x60000). |
+| Native and Linux compatibility tests | Extended `thread.elf` on x86_64/arm64 to inherit a blocked SIGUSR1 mask into a worker, unblock/send/receive SIGUSR1 on the worker only, and verify the main Thread's mask is preserved and restored across scheduling. Migrated Linux `rt_sigprocmask`, `rt_sigreturn`, `sigaltstack` and x86 Linux signal setup to the current compatibility Thread; added raw static fixture `tools/linux_sigthread.c` (`clone(CLONE_VM)` child verifies inherited mask/altstack, changes both independently and proves the parent state is unchanged) to `make linux-test`/initrd. Updated thread/syscall/userlib/SDK/testing/status/README/UPDATE docs. | `src/user/thread.c`, `tools/linux_sigthread.c`, `src/compat/linux_x86_64.c`, `Makefile`, `tools/qemu_linux_test.sh`, `docs/**`, `README.md`, `docs/UPDATE.md` | `thread.elf` passes on x86_64 and arm64; `make linux-test` requires `[linux-sigthread] perthread=1 OK`; `make test` 32 passed; `make docs-check` OK. |
+
 ## Implemented in this pass — per-Thread TLS base ABI
 
 | Area | Change | Key files | Verification |
 | --- | --- | --- | --- |
 | Per-Thread TLS syscalls and wrappers | Added native syscalls 239 `THREAD_SET_TLS(base)` and 256 `THREAD_GET_TLS()` for the calling Thread's user TLS base (x86_64 IA32_FS_BASE / arm64 TPIDR_EL0). Non-zero bases must lie in the native user window; setting updates the Thread's saved `ctx->fs_base`/`initial_fs_base` and the current CPU register (`hal_user_set_fs`) so scheduler switches restore per-Thread values independently. New Threads start at TLS base 0. Added `thread_set_tls`/`thread_get_tls` wrappers in `thread.h`/`thread.c`. | `src/include/finte/{abi.h,process.h}`, `src/core/process.c`, `src/user/lib/{include/thread.h,thread.c}`, `src/tests/test_main.c` | Host `ABI contract` checks 239/256; `make abi-test` and `make arm64-test` pass with `thread.elf` (`[thread] OK`, `thread=OK`). |
-| TLS ABI test and docs | Extended `thread.elf` to set distinct main/worker TLS bases, read actual FS/TPIDR-addressed memory on both architectures, verify isolation and main-base restoration after joining the worker, and reject non-user bases. Updated ABI/syscall/userlib/SDK/thread/testing/README/UPDATE docs; per-Thread signal masks and per-Thread capability restrictions remain documented future work. | `src/user/thread.c`, `docs/**`, `README.md`, `docs/UPDATE.md` | `make test` 32 passed; `make abi-test` `[thread] OK`/`abi: PASS`; `make arm64-test` `arm64 boot test: OK`; `make kernel` x86 BIOS kernel 386,368 bytes (<0x60000); `make docs-check` OK. |
+| TLS ABI test and docs | Extended `thread.elf` to set distinct main/worker TLS bases, read actual FS/TPIDR-addressed memory on both architectures, verify isolation and main-base restoration after joining the worker, and reject non-user bases. Updated ABI/syscall/userlib/SDK/thread/testing/README/UPDATE docs; per-Thread capability restrictions remain documented future work (per-Thread signal masks were added in the next pass). | `src/user/thread.c`, `docs/**`, `README.md`, `docs/UPDATE.md` | `make test` 32 passed; `make abi-test` `[thread] OK`/`abi: PASS`; `make arm64-test` `arm64 boot test: OK`; `make kernel` x86 BIOS kernel 386,368 bytes (<0x60000); `make docs-check` OK. |
 
 ## Implemented in this pass — arm64 SMMU interrupt/error hardening and dual-instance validation
 
@@ -350,12 +359,12 @@ re-delegation.
 - **Flow/Thread user ABI:** native Thread/Flow/Flow-group ring-3 verbs
   (`223-229`, `231-238`) and `<thread.h>` wrappers are implemented with
   capability checks, per-Thread exit/join codes, per-Thread TLS base
-  (`THREAD_SET_TLS`/`GET_TLS`), process-exit/fault sibling cancellation and
-  Flow Group lifecycle over Flow capabilities; `thread.elf` covers them on
-  x86_64 and arm64. Per-Thread capability restrictions and signal masks remain
-  deferred (Threads share the Flow capability table and address space by
-  design); group Fuel accounting/nesting and dedicated Thread capabilities
-  remain future work.
+  (`THREAD_SET_TLS`/`GET_TLS`), per-Thread signal masks/altstack and saved
+  signal frames, process-exit/fault sibling cancellation and Flow Group
+  lifecycle over Flow capabilities; `thread.elf` and `linux-sigthread.elf`
+  cover them. Per-Thread capability restrictions remain deferred (Threads
+  share the Flow capability table and address space by design); group Fuel
+  accounting/nesting and dedicated Thread capabilities remain future work.
 - **Linux compatibility mapping:** `clone(CLONE_VM)` still creates a separate
   compatibility Flow per Linux thread sharing `fproc_t`; this documented
   mapping preserves x86_64-only Linux/pthread compatibility and is not yet
@@ -403,8 +412,8 @@ re-delegation.
   capability contract in `finte_abi.h`, adds `ABI_INFO` negotiation and ships a
   self-contained SDK with a QEMU-run sample app; remaining limits are separate
   unidirectional endpoint objects, move semantics, preemptive endpoint
-  revocation, per-Thread signal masks, ring-3 status/value
-  wrapper, wider driver/platform/SMMU enforcement coverage and later roadmap
+  revocation, ring-3 status/value wrapper, wider driver/platform/SMMU
+  enforcement coverage and later roadmap
   phase T5.4 governance noted in the driver/threat/platform docs. The
   compatibility runtime boundary (`T5.2`) is
   isolated under `src/compat/`: the capability persona translates through

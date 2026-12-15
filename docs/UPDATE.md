@@ -2,6 +2,30 @@
 
 Short notes only. GitHub releases carry the per-commit changes.
 
+## 2026-12-16 — per-Thread signal masks and altstack
+
+- Moved blocked/saved signal masks, altstack state, handler-return state and
+  the saved trap frame from `fproc_t` to `fthread_t`; each Thread lazily
+  allocates its 4 KiB signal-frame page and frees it on Thread release.
+  Native `SIGPROCMASK` (41) and `SIGRETURN` (13) now act on the calling Thread,
+  `THREAD_CREATE` inherits the creator's blocked mask, signal delivery checks
+  the current Thread's mask, and native fork/Linux fork+clone copy the creating
+  Thread's mask/altstack state; exec clears the Thread's altstack/frame state
+  while preserving its blocked mask. Signal actions and pending sets remain
+  process/Flow-wide.
+- Migrated Linux x86_64 `rt_sigprocmask`, `rt_sigreturn`, `sigaltstack` and
+  `SA_ONSTACK`/`sa_mask` signal setup to the calling compatibility Thread.
+- Extended `thread.elf` on x86_64 and arm64 to verify inherited `SIGUSR1`
+  blocking in a worker, worker-only unblock/send/delivery, mask restoration on
+  `SIGRETURN`, and main-mask preservation across thread switches.
+- Added `tools/linux_sigthread.c` as a raw static `linux-sigthread.elf` fixture
+  in `make linux-test`: a `clone(CLONE_VM)` child verifies inherited mask and
+  altstack, changes both independently, and proves the parent state is
+  unchanged (`[linux-sigthread] perthread=1 OK`).
+- Updated thread/syscall/userlib/SDK/testing/status/README/UPDATE docs; x86 BIOS
+  kernel remains 386,752 bytes (< 0x60000). Per-Thread capability restrictions
+  remain documented future work.
+
 ## 2026-12-16 — per-Thread TLS base ABI
 - Added native syscalls 239 `THREAD_SET_TLS(base)` and 256 `THREAD_GET_TLS()`
   for the calling Thread's user TLS base (x86_64 IA32_FS_BASE / arm64
@@ -14,9 +38,9 @@ Short notes only. GitHub releases carry the per-commit changes.
   and worker Threads use distinct TLS bases via actual FS/TPIDR accesses,
   restore main's base after thread switch, and reject non-user bases.
 - Updated host `ABI contract` syscall checks, ABI/syscall/userlib/SDK/thread/
-  testing/status/README/UPDATE docs; x86 BIOS kernel remains 386,368 bytes
-  (< 0x60000). Per-Thread signal masks and per-Thread capability restrictions
-  remain documented future work.
+  testing/status/README/UPDATE docs; x86 BIOS kernel remained 386,368 bytes
+  (< 0x60000) at that pass. Per-Thread capability restrictions remain documented
+  future work (per-Thread signal masks were implemented in the following pass).
 
 ## 2026-12-16 — arm64 SMMU interrupt/error hardening and dual-instance test
 - Extended SMMUv3 platform discovery with all four wired interrupt lines

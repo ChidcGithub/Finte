@@ -190,8 +190,10 @@ validate obvious null pointers and cast sizes on the caller side.
    Parallel mode. The caller owns the Thread stack; the wrapper stores a
    16-byte trampoline record at `stack_top` (which must be 16-byte aligned).
    Process exit (`_exit`) and fatal Thread faults terminate sibling Threads.
-   Per-Thread signal masks and POSIX `pthread`-style synchronization remain
-   outside the native libc.
+   Per-Thread TLS bases and blocked signal masks are kernel-supported
+   (`THREAD_SET_TLS`/`GET_TLS`, raw `SIGPROCMASK` 41 inherited by
+   `THREAD_CREATE`; handlers and pending sets remain Flow-wide), while POSIX
+   `pthread`-style synchronization remains outside the native libc.
 7. **Resource limits.** The native libc is freestanding and bounded (not
    thread-safe): fixed capability table (32 slots per Flow), 256 descriptors
    per process, 64-page mmap cap, 8 `FILE` streams, no floating-point `printf`.

@@ -72,6 +72,9 @@ typedef enum {
 #define FINTE_MAX_FLOW_THREADS 8
 #define FINTE_MAX_FLOW_GROUPS 16
 #define FINTE_FLOW_GROUP_MEMBERS 16
+/* Largest architecture trap frame saved across a signal handler (arm64 is
+ * 288 bytes; x86_64 is 160). */
+#define FINTE_THREAD_SIG_FRAME_BYTES 288u
 typedef struct fflow_group fflow_group_t;
 typedef void (*fthread_entry_t)(fflow_t *flow, void *arg);
 
@@ -124,6 +127,19 @@ struct fthread {
     uint64_t initial_fs_base;
     uint64_t linux_frame[20];
     uint8_t linux_frame_valid;
+    /* Per-Thread signal state: blocked/saved masks, alternate stack and the
+     * saved trap frame restored by SIGRETURN. Handlers/dispositions and
+     * pending signals remain Flow/process-wide in fproc_t. */
+    uint32_t sig_blocked;
+    uint32_t sig_saved_mask;
+    uint64_t altstack_sp;
+    uint64_t altstack_size;
+    uint32_t altstack_flags;
+    uint8_t altstack_active;
+    uint8_t sig_frame_valid;
+    uint8_t sig_reserved[2];
+    uint64_t sig_ret;
+    void *sig_frame; /* lazily allocated 4 KiB page while handler active */
     fflow_t *flow;
     fflow_t *wait_flow;
     fchan_t *wait_chan;
@@ -397,7 +413,8 @@ fret_t finte_flow_thread_create(fhandle_t flow, const char *name,
 fret_t finte_flow_thread_create_user(fhandle_t flow, fthread_entry_t entry,
                                      uint64_t user_entry, uint64_t user_arg,
                                      uint64_t user_stack, uint32_t priority,
-                                     uint32_t cpu, uint32_t *out_id);
+                                     uint32_t cpu, uint32_t sig_mask,
+                                     uint32_t *out_id);
 fret_t finte_flow_thread_join(fhandle_t flow, uint32_t thread_id,
                               int *exit_code);
 fret_t finte_flow_suspend(fhandle_t flow);

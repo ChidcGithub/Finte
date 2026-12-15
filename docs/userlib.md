@@ -154,7 +154,9 @@ without pulling any library members.
   `finte_flow_info_t`; suspend/resume/terminate require `CONTROL`; Flow Group
   calls require group `CONTROL` (add also requires target-Flow `CONTROL`).
   Native process Flows run in Parallel mode; process `_exit` and fatal Thread
-  faults cancel sibling Threads.
+  faults cancel sibling Threads. Raw `SIGPROCMASK` (41) operates on the calling
+  Thread's blocked mask and `THREAD_CREATE` inherits the creator's mask;
+  handlers and pending signals remain process/Flow-wide.
 
 ## Limits: not a POSIX libc
 
@@ -169,10 +171,10 @@ not assume the following POSIX/libc behavior:
   POSIX wrappers in the library. Native Threads use `thread.h`
   (`thread_create`/`join`/`exit` plus `thread_set_tls`/`thread_get_tls`) with
   caller-provided stacks and Flow-shared capability/address-space context;
-  per-Thread TLS base is supported, but per-Thread signal masks and POSIX
-  thread-local storage conventions are not implemented. `fork()` +
-  `exec_args()` is the native process launch mechanism; `kill()` is a raw
-  signal send.
+  per-Thread TLS base and signal masks are kernel-supported (raw
+  `SIGPROCMASK`/`THREAD_SET_TLS`), but POSIX thread-local storage conventions
+  and pthread synchronization are not implemented. `fork()` + `exec_args()` is
+  the native process launch mechanism; `kill()` is a raw signal send.
 - `FILE` supports only `r`/`rb`/`w`/`wb`; no append or update modes, no
   `fseek`/`ftell`/`rewind`/`ungetc`, and at most eight open `FILE *` objects
   with 256-byte buffers. `stdin` has line-oriented console input; there is no

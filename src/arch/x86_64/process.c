@@ -562,20 +562,20 @@ static int x86_stack_write(faddr_space_t *as, uint64_t va, const void *src,
     return 0;
 }
 
-static int x86_signal_setup_linux(fproc_t *p, void *frame, uint64_t handler,
-                                  uint64_t restorer, uint32_t sig,
-                                  uint32_t flags, uint64_t mask)
+static int x86_signal_setup_linux(fproc_t *p, fthread_t *t, void *frame,
+                                  uint64_t handler, uint64_t restorer,
+                                  uint32_t sig, uint32_t flags, uint64_t mask)
 {
-    if (!p || !p->space || sig >= FPROC_MAX_SIGNALS) {
+    if (!p || !t || !p->space || sig >= FPROC_MAX_SIGNALS) {
         return -1;
     }
     faddr_space_t *as = p->space;
     uint64_t *regs = (uint64_t *)frame;
     uint64_t base = regs[17];
     int on_alt = 0;
-    if ((flags & X86_SA_ONSTACK) && p->altstack_size >= 2048 &&
-        !p->altstack_active && p->altstack_sp) {
-        base = p->altstack_sp + p->altstack_size;
+    if ((flags & X86_SA_ONSTACK) && t->altstack_size >= 2048 &&
+        !t->altstack_active && t->altstack_sp) {
+        base = t->altstack_sp + t->altstack_size;
         on_alt = 1;
     }
     if (base < X86_SIGFRAME_BYTES + 64u) {
@@ -595,14 +595,14 @@ static int x86_signal_setup_linux(fproc_t *p, void *frame, uint64_t handler,
         x86_stack_write(as, uc, context, sizeof(context)) != 0) {
         return -1;
     }
-    uint64_t old_mask = p->sig_blocked;
-    p->sig_saved_mask = old_mask;
+    uint32_t old_mask = t->sig_blocked;
+    t->sig_saved_mask = old_mask;
     if (!(flags & X86_SA_NODEFER)) {
-        p->sig_blocked |= 1u << sig;
+        t->sig_blocked |= 1u << sig;
     }
-    p->sig_blocked |= (uint32_t)mask;
+    t->sig_blocked |= (uint32_t)mask;
     if (on_alt) {
-        p->altstack_active = 1;
+        t->altstack_active = 1;
     }
     regs[9] = sig;
     if (flags & X86_SA_SIGINFO) {

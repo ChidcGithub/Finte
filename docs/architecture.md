@@ -147,6 +147,10 @@ user processes run Parallel Flows and expose `THREAD_CREATE`/`JOIN`/`EXIT`
 (231-233), Flow capability/info/control (234-238) and Flow-group verbs
 (223-229) through `<thread.h>`; user Threads share the Flow address space and
 capability table and start with a caller-provided stack and explicit entry.
+Threads also own independent TLS bases, blocked signal masks and saved handler
+frames (`THREAD_SET_TLS`/`GET_TLS`, native `SIGPROCMASK` inherited by
+`THREAD_CREATE`; Linux-compat altstacks are per Thread), while signal handlers
+and pending sets stay Flow/process-wide.
 
 Flows are created from an in-image program:
 
@@ -451,9 +455,12 @@ gates are closed to Linux-persona flows. See [compat.md](compat.md).
   `RAX=0`. `wait4` reaps children through the process tree. Signal actions
   from `rt_sigaction` are delivered on syscall/timer return through a
   Linux-specific signal frame; `SA_SIGINFO` adds siginfo/ucontext pointers,
-  `SA_ONSTACK` switches to the configured `sigaltstack`, and `sa_mask` bits
-  are saved and restored with the caller's mask. `kill`/`tkill`/`tgkill` set
-  pending signals, and `rt_sigreturn` restores the register frame.
+  `SA_ONSTACK` switches to the calling compat Thread's `sigaltstack`, and
+  `sa_mask` bits are saved and restored with that Thread's blocked mask.
+  Each compatibility Thread keeps its own mask, altstack and saved frame
+  (cloned from the creating Thread); `kill`/`tkill`/`tgkill` set pending
+  signals, and `rt_sigreturn` restores the calling Thread's register frame and
+  mask.
 - Each Linux process tracks real, effective and saved uid/gid. `setuid` and
   `setgid` follow the root/real/saved rules, and `execve` applies 04000/02000
   file bits from the target's owner. `openat` checks the target's

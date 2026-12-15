@@ -300,14 +300,6 @@ struct fproc {
     uint64_t clear_child_tid;
     uint64_t robust_list;
     fsig_t sigs[FPROC_MAX_SIGNALS];
-    uint32_t sig_blocked;
-    uint64_t sig_saved_mask;
-    uint64_t altstack_sp;
-    uint64_t altstack_size;
-    uint32_t altstack_flags;
-    uint32_t altstack_active;
-    void *sig_frame;
-    uint64_t sig_ret;
     void *fork_frame;
     struct fproc *parent;
     struct fproc *children;
@@ -342,9 +334,9 @@ struct fproc_arch_ops {
     void (*fork_frame)(void *dst, const void *src);
     int (*signal_setup)(faddr_space_t *as, void *frame, uint64_t handler,
                         uint64_t restorer, uint32_t sig);
-    int (*signal_setup_linux)(fproc_t *p, void *frame, uint64_t handler,
-                              uint64_t restorer, uint32_t sig,
-                              uint32_t flags, uint64_t mask);
+    int (*signal_setup_linux)(fproc_t *p, fthread_t *t, void *frame,
+                              uint64_t handler, uint64_t restorer,
+                              uint32_t sig, uint32_t flags, uint64_t mask);
     uint64_t (*signal_restore)(void *frame, const void *saved);
 };
 
@@ -454,6 +446,7 @@ int finte_user_copy_out(fflow_t *f, uint64_t uva, const void *src, size_t len);
 void finte_user_fault(uint64_t vec, uint64_t rip, uint64_t cr2);
 int finte_proc_page_fault(fproc_t *p, uint64_t va, int write);
 void finte_process_signal_check(fproc_t *p, void *frame);
+fthread_t *finte_proc_current_thread(fflow_t *f);
 int finte_proc_signal_pending(const fproc_t *p);
 void finte_proc_timer_tick(void);
 void finte_proc_cpu_tick(uint64_t ns, int user);

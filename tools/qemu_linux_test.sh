@@ -34,6 +34,8 @@ trap 'kill "$UDP_SERVER" 2>/dev/null || true' EXIT
     sleep 2
     echo 'linux musl_pthread.elf'
     sleep 6
+    echo 'linux linux-sigthread.elf'
+    sleep 4
     echo 'linux musl_fork.elf'
     sleep 6
     echo 'linux musl_siginfo.elf'
@@ -68,6 +70,7 @@ if grep -q "file=31 size=103 read0=H map0=H argc=1 arg0=musl_hello.elf" "$LOG" &
    grep -q "pie=1" "$LOG" &&
    [ "$(grep -o 'stack=0x[0-9a-f]*' "$LOG" | sort -u | wc -l)" -ge 2 ] &&
    grep -q "pthread value=42 ret=42" "$LOG" &&
+   grep -q "\[linux-sigthread\] perthread=1 OK" "$LOG" &&
    grep -q "fork child=" "$LOG" &&
    grep -q "fork/signal: OK" "$LOG" &&
    grep -q "siginfo sig=10 info=1 alt=1 mask=1 restored=1" "$LOG" &&

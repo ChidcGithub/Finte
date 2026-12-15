@@ -388,8 +388,9 @@ A Windows process is holding the directory. Close QEMU/editors or remove
   descriptions, dup/dup2/fcntl(F_DUPFD), demand-paged anonymous and
   file-backed private mmap, mincore, MADV_PAGEOUT and raw-block swap,
   copy-on-write fork with fd inheritance, blocking waitpid with status/reaping,
-  exec preserving non-CLOEXEC fds, SIGUSR1 delivery, signal masks/pending
-  sets/default actions, SIGSTOP/SIGCONT job control with waitpid
+  exec preserving non-CLOEXEC fds, SIGUSR1 delivery, per-Thread signal
+  masks/altstacks with process-wide pending sets/default actions,
+  SIGSTOP/SIGCONT job control with waitpid
   WUNTRACED/WCONTINUED, process groups with setpgid/getpgrp and group
   kill/waitpid, SIGALRM and CPU-time interval timers,
   user-to-user cap transfer, service registry, ET_DYN shared-object load,

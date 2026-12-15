@@ -713,6 +713,13 @@ $(BUILD)/linux-negative.elf: tools/linux_negative.c
 	  -fno-stack-protector -nostdlib -static -no-pie \
 	  -Wl,-e,_start -o $@ $<
 
+$(BUILD)/linux-sigthread.elf: tools/linux_sigthread.c
+	@mkdir -p $(BUILD)
+	$(CC) -m64 -march=x86-64 -mtune=generic -mno-avx -mno-avx2 \
+	  -std=c11 -O2 -ffunction-sections -fdata-sections -ffreestanding \
+	  -fno-builtin -fno-pic -fno-pie -fno-stack-protector -nostdlib \
+	  -static -no-pie -Wl,--gc-sections,-e,_start -o $@ $<
+
 # One lfc1 image carries the dynamic test and the musl interpreter/libc. The
 # kernel uses it through the mounted disk path for PT_INTERP loading. The same
 # volume carries the permission-test files with explicit owner metadata.
@@ -814,14 +821,16 @@ $(BUILD)/initrd-linux.bin: $(wildcard src/ramdisk/*) $(BUILD)/musl_hello.elf \
                            $(BUILD)/musl_pthread.elf $(BUILD)/musl_exec.elf \
                            $(BUILD)/musl_stack.elf \
                            $(BUILD)/musl_suid_driver.elf \
-                           $(BUILD)/linux-negative.elf tools/mkinitrd.py
+                           $(BUILD)/linux-negative.elf \
+                           $(BUILD)/linux-sigthread.elf tools/mkinitrd.py
 	$(PYTHON) tools/mkinitrd.py --dir src/ramdisk --out $@ \
 	  --extra musl_hello.elf=$(BUILD)/musl_hello.elf \
 	  --extra musl_pthread.elf=$(BUILD)/musl_pthread.elf \
 	  --extra musl_exec.elf=$(BUILD)/musl_exec.elf \
 	  --extra musl_suid_driver.elf=$(BUILD)/musl_suid_driver.elf \
 	  --extra musl_stack.elf=$(BUILD)/musl_stack.elf \
-	  --extra linux_negative.elf=$(BUILD)/linux-negative.elf
+	  --extra linux_negative.elf=$(BUILD)/linux-negative.elf \
+	  --extra linux-sigthread.elf=$(BUILD)/linux-sigthread.elf
 
 $(BUILD)/finte-linux.img: $(BUILD)/boot.bin $(BUILD)/stage2.bin \
                           $(BUILD)/kernel64.bin $(BUILD)/initrd-linux.bin \

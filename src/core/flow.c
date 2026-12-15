@@ -135,6 +135,10 @@ void finte_thread_release(fthread_t *t)
         hal_ctx_destroy(t->ctx);
         t->ctx = NULL;
     }
+    if (t->sig_frame) {
+        hal_pages_free(t->sig_frame, 4096);
+        t->sig_frame = NULL;
+    }
     finte_memset(t, 0, sizeof(*t));
     t->state = FINTE_THREAD_FREE;
 }
@@ -504,7 +508,7 @@ static fret_t flow_thread_create_impl(fhandle_t flow, const char *name,
                                       uint32_t priority, uint32_t cpu,
                                       int user_thread, uint64_t user_entry,
                                       uint64_t user_arg, uint64_t user_stack,
-                                      uint32_t *out_id)
+                                      uint32_t sig_mask, uint32_t *out_id)
 {
     (void)name;
     if (!entry) {
@@ -564,6 +568,7 @@ static fret_t flow_thread_create_impl(fhandle_t flow, const char *name,
         t->user_entry = user_entry;
         t->user_arg = user_arg;
         t->user_stack = user_stack;
+        t->sig_blocked = sig_mask;
     }
     if (priority < 2) {
         t->priority = priority;
@@ -607,17 +612,18 @@ fret_t finte_flow_thread_create(fhandle_t flow, const char *name,
                                 uint32_t *out_id)
 {
     return flow_thread_create_impl(flow, name, entry, arg, priority, cpu, 0,
-                                   0, 0, 0, out_id);
+                                   0, 0, 0, 0, out_id);
 }
 
 fret_t finte_flow_thread_create_user(fhandle_t flow, fthread_entry_t entry,
                                      uint64_t user_entry, uint64_t user_arg,
                                      uint64_t user_stack, uint32_t priority,
-                                     uint32_t cpu, uint32_t *out_id)
+                                     uint32_t cpu, uint32_t sig_mask,
+                                     uint32_t *out_id)
 {
     return flow_thread_create_impl(flow, "user-thread", entry, NULL, priority,
                                    cpu, 1, user_entry, user_arg, user_stack,
-                                   out_id);
+                                   sig_mask, out_id);
 }
 
 fret_t finte_flow_thread_join(fhandle_t flow, uint32_t thread_id,

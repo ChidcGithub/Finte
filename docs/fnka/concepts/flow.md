@@ -294,9 +294,10 @@ Native multi-Thread Flows are the target model for Finte-native programs.
 
 - Native Thread/Flow/Flow-group ring-3 verbs are exposed (`223-229`,
   `231-238`) with `<thread.h>` wrappers; Threads remain Flow-scoped IDs and
-  Flow/Group handles are explicit capabilities. Per-Thread TLS base is
-  implemented (`THREAD_SET_TLS`/`GET_TLS`); per-Thread signal masks and
-  dedicated Thread capabilities are deferred.
+  Flow/Group handles are explicit capabilities. Per-Thread TLS base
+  (`THREAD_SET_TLS`/`GET_TLS`) and per-Thread signal masks/altstack/saved
+  handler frames are implemented (actions and pending sets remain
+  Flow/process-wide); dedicated Thread capabilities remain deferred.
 - Per-Thread capability restrictions are deferred; all Threads currently use
   the Flow's capability table.
 - Linux compatibility threads remain separate compatibility Flows until they

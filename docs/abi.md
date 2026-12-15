@@ -384,7 +384,13 @@ Flow's address space, file table and capability table; creating a Thread grants
 no authority. Each Thread has an independent user TLS base (`THREAD_SET_TLS`
 239 / `THREAD_GET_TLS` 256; x86_64 IA32_FS_BASE / arm64 TPIDR_EL0) restored by
 the scheduler on every Thread switch; a new Thread starts with TLS base 0 and
-`thread_set_tls()` rejects non-user/out-of-range bases. Native user process
+`thread_set_tls()` rejects non-user/out-of-range bases. Signal state is also
+per Thread: `SIGPROCMASK` (41) reads/updates the calling Thread's blocked mask
+and returns the old mask; `THREAD_CREATE` inherits the creator's blocked mask;
+`SIGRETURN` (13) restores the calling Thread's saved trap frame and mask, and
+signal delivery checks the current Thread's mask. Handlers and pending signals
+remain process/Flow-wide; Linux-compatibility `sigaltstack` state is per
+compatibility Thread. Native user process
 Flows are created in Parallel mode so Threads can execute concurrently on SMP.
 Process `exit` (`60`) and fatal user faults cancel all sibling Threads before
 Flow finalization; `THREAD_EXIT` exits only the calling Thread. Suspension
@@ -397,11 +403,12 @@ Native ring-3 additions for Thread/Flow/Flow-group control:
 - syscalls `223`-`229` (`FLOW_GROUP_*`), `231`-`238` (`THREAD_*`,
   `FLOW_SELF_CAP`, `FLOW_INFO_CAP`, `FLOW_SUSPEND_CAP`, `FLOW_RESUME_CAP`,
   `FLOW_TERMINATE_CAP`) and `239`/`256` (`THREAD_SET_TLS`/`THREAD_GET_TLS`)
-  expose the core Thread and Flow lifecycle plus per-Thread TLS base with
-  capability/user-range checks; userlib wrappers live in `<thread.h>` and the
-  ABI probe checks Flow self-cap/info. The `thread.elf` test in the x86/arm64
-  process ABI suite covers Thread create/join/exit codes, per-Thread TLS base
-  isolation across switches, process exit and fatal fault sibling
+  expose the core Thread and Flow lifecycle plus per-Thread TLS base and
+  signal state with capability/user-range checks; userlib wrappers live in
+  `<thread.h>` and the ABI probe checks Flow self-cap/info. The `thread.elf`
+  test in the x86/arm64 process ABI suite covers Thread create/join/exit
+  codes, per-Thread TLS base isolation, blocked signal-mask inheritance and
+  delivery isolation across switches, process exit and fatal fault sibling
   cancellation, Flow suspend/resume/terminate and Flow Groups over a
   transferred child Flow capability;
 - syscall `15` (`SERVICE_REG`) accepts an optional `a3` client-rights mask so a
