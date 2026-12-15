@@ -251,10 +251,57 @@ static void test_cap_grant(void)
         proc_c.pid = 903;
         proc_c.flow = pc;
         CHECK(finte_service_register(&proc_a, "scoped", 1) == 0);
-        CHECK(finte_service_lookup(&proc_b, "scoped") >= 0);
+        int scoped_lk = finte_service_lookup(&proc_b, "scoped");
+        CHECK(scoped_lk >= 0);
+        if (scoped_lk >= 0) {
+            CHECK_OK(fx_cap_drop(pb, (uint16_t)scoped_lk));
+        }
         CHECK(finte_service_lookup(&proc_c, "scoped") < 0);
+        CHECK(finte_cap_install(pb, svc_ch,
+                                FINTE_R_SEND | FINTE_R_GRANT) == 1);
+        CHECK(finte_service_register(&proc_b, "scoped", 1) ==
+              FINTE_ERR_STATE);
+        CHECK(finte_service_unregister(&proc_b, "scoped") ==
+              FINTE_ERR_NOENT);
+        fservice_audit_t au;
+        finte_service_audit_get(&au);
+        CHECK(au.registers >= 1 && au.lookups >= 1 &&
+              au.lookup_denied >= 1);
         finte_service_owner_exit(proc_a.pid);
         CHECK(finte_service_count() == 0);
+
+        /* Endpoint-backed service fails closed once the peer endpoint dies. */
+        fhandle_t ea = FINTE_HANDLE_NONE;
+        fhandle_t eb = FINTE_HANDLE_NONE;
+        CHECK(finte_endpoint_create_pair("svc-ep", 1, &ea, &eb) == 0);
+        fflow_t *pe = flow_with_handle("svc-ep-a", NULL, 1024);
+        fflow_t *ce = flow_with_handle("svc-ep-b", NULL, 1024);
+        fflow_t *peer = flow_with_handle("svc-ep-peer", NULL, 1024);
+        CHECK(ea && eb && pe && ce && peer);
+        if (ea && eb && pe && ce && peer) {
+            CHECK(finte_cap_install(pe, nsa, FINTE_R_READ) == 0);
+            CHECK(finte_cap_install(pe, ea,
+                                    FINTE_R_SEND | FINTE_R_GRANT) == 1);
+            CHECK(finte_cap_install(ce, nsa, FINTE_R_READ) == 0);
+            CHECK(finte_cap_install(peer, eb, FINTE_R_RECV) == 0);
+            fproc_t proc_e = {0};
+            proc_e.pid = 904;
+            proc_e.flow = pe;
+            CHECK(finte_service_register_rights(&proc_e, "ep", 1,
+                                                FINTE_R_SEND) == 0);
+            int lk = finte_service_lookup(&proc_b, "ep");
+            CHECK(lk >= 0);
+            if (lk >= 0) {
+                CHECK_OK(fx_cap_drop(pb, (uint16_t)lk));
+            }
+            CHECK_OK(fx_cap_drop(peer, 0));
+            CHECK(finte_endpoint_is_live(ea) == 0);
+            CHECK(finte_service_lookup(&proc_b, "ep") < 0);
+            finte_service_owner_exit(proc_e.pid);
+            CHECK(finte_service_count() == 0);
+            CHECK_OK(fx_cap_drop(pe, 1));
+            CHECK_OK(fx_cap_drop(pe, 0));
+        }
     }
 }
 
@@ -293,6 +340,29 @@ static void test_channel_fifo(void)
     CHECK_ERR(fx_try_send(tx, 0, 999, &ch, sizeof(ch)), FINTE_ERR_AGAIN);
 }
 
+static volatile int g_ep_blocked_ready;
+static volatile int g_ep_blocked_status;
+
+static void ep_blocked_prog(fflow_t *f)
+{
+    g_ep_blocked_ready = 1;
+    fmsg_t m;
+    fret_t r = fx_recv(f, 0, &m);
+    g_ep_blocked_status = r.status;
+}
+
+static const fprogram_t p_ep_blocked = { "ep-blocked", ep_blocked_prog, 1024 };
+
+static void ep_closer_prog(fflow_t *f)
+{
+    for (int i = 0; i < 100 && !g_ep_blocked_ready; i++) {
+        fx_yield(f);
+    }
+    (void)fx_chan_close(f, 0);
+}
+
+static const fprogram_t p_ep_closer = { "ep-closer", ep_closer_prog, 4096 };
+
 static void test_channel_close(void)
 {
     fhandle_t ch = finte_channel_create("close", 4);
@@ -320,6 +390,92 @@ static void test_channel_close(void)
     CHECK_ERR(fx_try_recv(owner, 0, &m), FINTE_ERR_EOF);
     CHECK_ERR(fx_try_send(owner, 0, 3, &v, sizeof(v)), FINTE_ERR_STATE);
     CHECK_OK(fx_chan_close(owner, 0));
+
+    /* Paired endpoints: independent authority, drain on close, peer-death
+     * notification, and queued capability release on channel destruction. */
+    fhandle_t ea = FINTE_HANDLE_NONE;
+    fhandle_t eb = FINTE_HANDLE_NONE;
+    CHECK(finte_endpoint_create_pair("endpoints", 4, &ea, &eb) == 0);
+    fflow_t *fa = flow_with_handle("ep-a", NULL, 1024);
+    fflow_t *fb = flow_with_handle("ep-b", NULL, 1024);
+    CHECK(ea && eb && fa && fb);
+    if (ea && eb && fa && fb) {
+        CHECK(finte_cap_install(fa, ea, FINTE_R_SEND | FINTE_R_RECV |
+                                          FINTE_R_CONTROL) == 0);
+        CHECK(finte_cap_install(fb, eb, FINTE_R_SEND | FINTE_R_RECV |
+                                          FINTE_R_CONTROL) == 0);
+        CHECK_OK(fx_send(fa, 0, 11, "ep", 2));
+        fmsg_t em;
+        CHECK_OK(fx_try_recv(fb, 0, &em));
+        CHECK(em.tag == 11 && em.len == 2);
+        CHECK_OK(fx_send(fa, 0, 12, "q", 1));
+        CHECK_OK(fx_chan_close(fa, 0));
+        fchan_info_t ei;
+        CHECK_OK(fx_chan_info(fb, 0, &ei));
+        CHECK((ei.flags & FCHAN_INFO_ENDPOINT) != 0);
+        CHECK((ei.flags & FCHAN_INFO_PEER_CLOSED) != 0);
+        CHECK_ERR(fx_send(fb, 0, 13, "x", 1), FINTE_ERR_STATE);
+        CHECK_OK(fx_try_recv(fb, 0, &em));
+        CHECK(em.tag == 12);
+        CHECK_ERR(fx_try_recv(fb, 0, &em), FINTE_ERR_EOF);
+        CHECK_OK(fx_cap_drop(fa, 0));
+        CHECK_OK(fx_cap_drop(fb, 0));
+    }
+
+    fhandle_t qa = FINTE_HANDLE_NONE;
+    fhandle_t qb = FINTE_HANDLE_NONE;
+    CHECK(finte_endpoint_create_pair("ep-death", 2, &qa, &qb) == 0);
+    fflow_t *qa_flow = flow_with_handle("ep-qa", NULL, 1024);
+    fflow_t *qb_flow = flow_with_handle("ep-qb", NULL, 1024);
+    fhandle_t qfile = finte_file_create("queued-cap", "cap", 3);
+    CHECK(qa && qb && qa_flow && qb_flow && qfile);
+    if (qa && qb && qa_flow && qb_flow && qfile) {
+        CHECK(finte_cap_install(qa_flow, qa,
+                                FINTE_R_SEND | FINTE_R_RECV |
+                                    FINTE_R_CONTROL) == 0);
+        CHECK(finte_cap_install(qb_flow, qb,
+                                FINTE_R_SEND | FINTE_R_RECV |
+                                    FINTE_R_CONTROL) == 0);
+        int fcap = finte_cap_install(qa_flow, qfile,
+                                     FINTE_R_READ | FINTE_R_GRANT);
+        CHECK(fcap == 1);
+        fmsg_t qm;
+        finte_memset(&qm, 0, sizeof(qm));
+        qm.cap_count = 1;
+        qm.caps[0] = (uint16_t)fcap;
+        CHECK_OK(fx_send_msg(qa_flow, 0, &qm, 0));
+        CHECK(finte_node_refs(qfile) == 2);
+        CHECK_OK(fx_cap_drop(qa_flow, (uint16_t)fcap));
+        CHECK(finte_node_refs(qfile) == 1);
+        CHECK_OK(fx_cap_drop(qb_flow, 0)); /* peer owner death */
+        fchan_info_t qi;
+        CHECK_OK(fx_chan_info(qa_flow, 0, &qi));
+        CHECK((qi.flags & FCHAN_INFO_PEER_DEAD) != 0);
+        CHECK_ERR(fx_send(qa_flow, 0, 14, "x", 1), FINTE_ERR_STATE);
+        CHECK_OK(fx_cap_drop(qa_flow, 0));
+        CHECK(finte_node_refs(qfile) == 0);
+        CHECK(finte_node_type(qfile) == FINTE_NODE_FREE);
+    }
+
+    /* Closing the peer endpoint wakes a blocked receiver with EOF. */
+    g_ep_blocked_ready = 0;
+    g_ep_blocked_status = 1;
+    fhandle_t ca = FINTE_HANDLE_NONE;
+    fhandle_t cb = FINTE_HANDLE_NONE;
+    CHECK(finte_endpoint_create_pair("ep-wake", 1, &ca, &cb) == 0);
+    fflow_t *rf = flow_with_handle("ep-recv", &p_ep_blocked, 1024);
+    fflow_t *cf = flow_with_handle("ep-close", &p_ep_closer, 4096);
+    CHECK(ca && cb && rf && cf);
+    if (ca && cb && rf && cf) {
+        CHECK(finte_cap_install(rf, ca, FINTE_R_RECV) == 0);
+        CHECK(finte_cap_install(cf, cb,
+                                FINTE_R_SEND | FINTE_R_CONTROL) == 0);
+        CHECK_OK(finte_flow_start(finte_flow_handle(rf)));
+        CHECK_OK(finte_flow_start(finte_flow_handle(cf)));
+        finte_run();
+        CHECK(finte_run_status() == FINTE_OK);
+        CHECK(g_ep_blocked_status == FINTE_ERR_EOF);
+    }
 }
 
 static void test_channel_caps(void)
@@ -359,6 +515,15 @@ static void test_channel_caps(void)
     finte_memset(buf, 0, sizeof(buf));
     CHECK_OK(fx_file_read(tx, (uint16_t)file_cap, 0, buf, sizeof(payload) - 1));
     CHECK(finte_memcmp(buf, payload, sizeof(payload) - 1) == 0);
+
+    /* Attaching a capability without FINTE_R_GRANT is denied. */
+    int no_grant = finte_cap_install(tx, file, FINTE_R_READ);
+    CHECK(no_grant == 2);
+    fmsg_t deny;
+    finte_memset(&deny, 0, sizeof(deny));
+    deny.cap_count = 1;
+    deny.caps[0] = (uint16_t)no_grant;
+    CHECK_ERR(fx_send_msg(tx, 0, &deny, 0), FINTE_ERR_PERM);
 }
 
 static void test_arena(void)

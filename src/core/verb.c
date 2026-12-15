@@ -144,31 +144,7 @@ static fret_t verb_chan_info(fflow_t *f, const uint64_t args[6])
     if (!out) {
         return finte_ret(FINTE_ERR_FAULT, 0);
     }
-    fcap_t c;
-    int rc = finte_cap_check(f, (uint16_t)args[0], 0, &c);
-    if (rc < 0) {
-        return finte_ret(rc, 0);
-    }
-    fnode_t *n = finte_node_get(c.handle);
-    if (!n || n->type != FINTE_NODE_CHANNEL) {
-        return finte_ret(FINTE_ERR_TYPE, 0);
-    }
-    fchan_t *ch = &finte_core.channels[n->index];
-    finte_memset(out, 0, sizeof(*out));
-    out->handle = c.handle;
-    out->capacity = ch->capacity;
-    out->count = ch->count;
-    out->closed = ch->closed;
-    out->sent = ch->sent;
-    out->received = ch->received;
-    for (fthread_t *w = ch->wait_send; w; w = w->wait_next) {
-        out->waiting_send++;
-    }
-    for (fthread_t *w = ch->wait_recv; w; w = w->wait_next) {
-        out->waiting_recv++;
-    }
-    finte_strlcpy(out->name, ch->name, sizeof(out->name));
-    return finte_ret_ok(0);
+    return finte_chan_info_cap(f, (uint16_t)args[0], out);
 }
 
 static fret_t verb_chan_close(fflow_t *f, const uint64_t args[6])

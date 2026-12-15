@@ -5244,6 +5244,44 @@ static uint64_t sys_exec_args(fproc_t *p, uint64_t path_uva,
                               uint64_t path_len, uint64_t argv_uva,
                               uint64_t argc, void *frame);
 
+static int proc_has_readable_namespace(fflow_t *f)
+{
+    if (!f) {
+        return 0;
+    }
+    for (uint32_t i = 0; i < FINTE_MAX_CAPS; i++) {
+        fcap_t *c = &f->caps[i];
+        if (!finte_handle_valid(c->handle) ||
+            (c->rights & FINTE_R_READ) == 0) {
+            continue;
+        }
+        fnode_t *n = finte_node_get(c->handle);
+        if (n && c->epoch == n->epoch &&
+            n->type == FINTE_NODE_NAMESPACE) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static uint64_t proc_ipc_send_common(fproc_t *p, fflow_t *f, uint16_t cap,
+                                     uint64_t buf, uint64_t len,
+                                     uint32_t tag)
+{
+    if (!p || !f || len > FINTE_MSG_DATA) {
+        return (uint64_t)-1;
+    }
+    fmsg_t msg;
+    finte_memset(&msg, 0, sizeof(msg));
+    msg.tag = tag;
+    msg.len = (uint16_t)len;
+    if (finte_user_copy_in(f, msg.data, buf, (size_t)len) != 0) {
+        return (uint64_t)-1;
+    }
+    fret_t r = finte_chan_send(f, cap, &msg, 0);
+    return finte_failed(r) ? (uint64_t)-1 : len;
+}
+
 uint64_t finte_proc_syscall(fproc_t *p, uint64_t nr, uint64_t a0,
                             uint64_t a1, uint64_t a2, uint64_t a3,
                             uint64_t a4, uint64_t a5, void *frame)
@@ -5525,17 +5563,11 @@ uint64_t finte_proc_syscall(fproc_t *p, uint64_t nr, uint64_t a0,
         return 0;
     }
     if (nr == FPROC_SYS_IPC_SEND) {
-        if (!p || !f || a2 > FINTE_MSG_DATA) {
-            return (uint64_t)-1;
-        }
-        fmsg_t msg;
-        finte_memset(&msg, 0, sizeof(msg));
-        msg.len = (uint16_t)a2;
-        if (finte_user_copy_in(f, msg.data, a1, (size_t)a2) != 0) {
-            return (uint64_t)-1;
-        }
-        fret_t r = finte_chan_send(f, (uint16_t)a0, &msg, 0);
-        return finte_failed(r) ? (uint64_t)-1 : a2;
+        return proc_ipc_send_common(p, f, (uint16_t)a0, a1, a2, 0);
+    }
+    if (nr == FPROC_SYS_IPC_SEND_TAG) {
+        return proc_ipc_send_common(p, f, (uint16_t)a0, a1, a2,
+                                    (uint32_t)a3);
     }
     if (nr == FPROC_SYS_IPC_SEND_CAP) {
         if (!p || !f) {
@@ -5543,6 +5575,7 @@ uint64_t finte_proc_syscall(fproc_t *p, uint64_t nr, uint64_t a0,
         }
         fmsg_t msg;
         finte_memset(&msg, 0, sizeof(msg));
+        msg.tag = (uint32_t)a2;
         msg.cap_count = 1;
         msg.caps[0] = (uint16_t)a1;
         msg.len = 0;
@@ -5570,6 +5603,33 @@ uint64_t finte_proc_syscall(fproc_t *p, uint64_t nr, uint64_t a0,
         }
         return n;
     }
+    if (nr == FPROC_SYS_IPC_RECV_TAG) {
+        if (!p || !f) {
+            return (uint64_t)-1;
+        }
+        fmsg_t msg;
+        fret_t r = finte_chan_recv(f, (uint16_t)a0, &msg, 0);
+        if (finte_failed(r)) {
+            return (uint64_t)-1;
+        }
+        if (msg.cap_count > 0) {
+            for (uint8_t i = 0; i < msg.cap_count; i++) {
+                (void)finte_cap_drop_index(f, msg.caps[i]);
+            }
+            return (uint64_t)-1;
+        }
+        uint64_t n = msg.len;
+        if (n > a2) {
+            n = a2;
+        }
+        if (n && finte_user_copy_out(f, a1, msg.data, (size_t)n) != 0) {
+            return (uint64_t)-1;
+        }
+        if (a3 && proc_copy_out(p, a3, &msg.tag, sizeof(msg.tag)) != 0) {
+            return (uint64_t)-1;
+        }
+        return n;
+    }
     if (nr == FPROC_SYS_IPC_RECV_CAP) {
         if (!p || !f) {
             return (uint64_t)-1;
@@ -5579,32 +5639,20 @@ uint64_t finte_proc_syscall(fproc_t *p, uint64_t nr, uint64_t a0,
         if (finte_failed(r) || msg.cap_count == 0) {
             return (uint64_t)-1;
         }
+        if (a1 && proc_copy_out(p, a1, &msg.tag, sizeof(msg.tag)) != 0) {
+            (void)finte_cap_drop_index(f, msg.caps[0]);
+            return (uint64_t)-1;
+        }
         return msg.caps[0];
     }
     if (nr == FPROC_SYS_CHAN_CREATE) {
-        if (!p || !f) {
+        if (!p || !f || !proc_has_readable_namespace(f)) {
             return (uint64_t)-1;
         }
         /* Creating an endpoint is an IPC-namespace operation: require a
          * readable namespace capability, then install full local rights on
          * the caller's Flow. Forked children inherit the capability and can
          * narrow rights via CAP_MASK_TYPE / CAP_DROP before serving. */
-        int allowed = 0;
-        for (uint32_t i = 0; i < FINTE_MAX_CAPS; i++) {
-            fcap_t *c = &f->caps[i];
-            if (!finte_handle_valid(c->handle) ||
-                (c->rights & FINTE_R_READ) == 0) {
-                continue;
-            }
-            fnode_t *n = finte_node_get(c->handle);
-            if (n && n->type == FINTE_NODE_NAMESPACE) {
-                allowed = 1;
-                break;
-            }
-        }
-        if (!allowed) {
-            return (uint64_t)-1;
-        }
         uint32_t rights = a0 ? (uint32_t)a0
                              : (FINTE_R_SEND | FINTE_R_RECV |
                                 FINTE_R_GRANT | FINTE_R_CONTROL);
@@ -5622,6 +5670,70 @@ uint64_t finte_proc_syscall(fproc_t *p, uint64_t nr, uint64_t a0,
             return (uint64_t)-1;
         }
         return (uint64_t)slot;
+    }
+    if (nr == FPROC_SYS_CHAN_ENDPOINT_CREATE) {
+        if (!p || !p->space || !f || !proc_has_readable_namespace(f)) {
+            return (uint64_t)-1;
+        }
+        uint32_t ra = a0 ? (uint32_t)a0 : FPROC_ENDPOINT_RIGHTS;
+        uint32_t rb = a1 ? (uint32_t)a1 : FPROC_ENDPOINT_RIGHTS;
+        if ((ra & ~(uint32_t)FPROC_ENDPOINT_RIGHTS) != 0 ||
+            (rb & ~(uint32_t)FPROC_ENDPOINT_RIGHTS) != 0) {
+            return (uint64_t)-1;
+        }
+        uint32_t capacity = a2 ? (uint32_t)a2 : 4u;
+        if (capacity > FINTE_CHAN_CAP) {
+            capacity = FINTE_CHAN_CAP;
+        }
+        if (!a3) {
+            return (uint64_t)-1;
+        }
+        fhandle_t ha = FINTE_HANDLE_NONE;
+        fhandle_t hb = FINTE_HANDLE_NONE;
+        if (finte_endpoint_create_pair("user-endpoint", (uint16_t)capacity,
+                                       &ha, &hb) != 0) {
+            return (uint64_t)-1;
+        }
+        int sa = finte_cap_install(f, ha, ra);
+        if (sa < 0) {
+            finte_node_unref(ha);
+            finte_node_unref(hb);
+            return (uint64_t)-1;
+        }
+        int sb = finte_cap_install(f, hb, rb);
+        if (sb < 0) {
+            (void)finte_cap_drop_index(f, (uint16_t)sa);
+            finte_node_unref(hb);
+            return (uint64_t)-1;
+        }
+        int pair[2] = { sa, sb };
+        if (proc_copy_out(p, a3, pair, sizeof(pair)) != 0) {
+            (void)finte_cap_drop_index(f, (uint16_t)sa);
+            (void)finte_cap_drop_index(f, (uint16_t)sb);
+            return (uint64_t)-1;
+        }
+        return 0;
+    }
+    if (nr == FPROC_SYS_CHAN_INFO) {
+        if (!p || !p->space || !f) {
+            return (uint64_t)-1;
+        }
+        fchan_info_t info;
+        fret_t r = finte_chan_info_cap(f, (uint16_t)a0, &info);
+        if (finte_failed(r)) {
+            return (uint64_t)-1;
+        }
+        if (proc_copy_out(p, a1, &info, sizeof(info)) != 0) {
+            return (uint64_t)-1;
+        }
+        return 0;
+    }
+    if (nr == FPROC_SYS_CHAN_CLOSE) {
+        if (!p || !f) {
+            return (uint64_t)-1;
+        }
+        fret_t r = finte_chan_close(f, (uint16_t)a0);
+        return finte_failed(r) ? (uint64_t)-1 : 0;
     }
     if (nr == FPROC_SYS_FS_NS_ROOT) {
         if (!p || !p->space || !f || a1 == 0 || a2 == 0) {
@@ -5789,6 +5901,17 @@ uint64_t finte_proc_syscall(fproc_t *p, uint64_t nr, uint64_t a0,
                        : (uint64_t)-1;
         }
         return (uint64_t)-1;
+    }
+    if (nr == FPROC_SYS_SERVICE_AUDIT) {
+        if (!p || !p->space) {
+            return (uint64_t)-1;
+        }
+        fservice_audit_t au;
+        finte_service_audit_get(&au);
+        if (proc_copy_out(p, a0, &au, sizeof(au)) != 0) {
+            return (uint64_t)-1;
+        }
+        return 0;
     }
     if (nr == FPROC_SYS_SHM_ADDR) {
         return p ? FPROC_SHARED_VA : 0;
@@ -6886,12 +7009,20 @@ static int proc_service_test(void)
     if (provider && client && provider->flow && client->flow) {
         /* Two channels keep request and reply directions apart, so a fast
          * client cannot consume its own request on an SMP boot. Register the
-         * provider before either flow starts so lookup is deterministic. */
-        ok = finte_cap_install(provider->flow, rep,
+         * provider before either flow starts so lookup is deterministic.
+         * Both processes share the same readable namespace scope. */
+        fhandle_t ns = finte_namespace_create_at("svc-root", "/");
+        ok = finte_handle_valid(ns) &&
+             finte_cap_install(provider->flow, rep,
                                FINTE_R_SEND | FINTE_R_RECV |
                                    FINTE_R_GRANT) == 1 &&
+             finte_cap_install(provider->flow, ns, FINTE_R_READ) == 2 &&
+             finte_cap_install(client->flow, ns, FINTE_R_READ) == 1 &&
              finte_service_register(provider, "echo", 0) == 0 &&
              finte_service_register(provider, "echo-reply", 1) == 0;
+        if (!ok && finte_handle_valid(ns)) {
+            finte_node_unref(ns);
+        }
         if (ok && finte_proc_start(provider) == 0 &&
             finte_proc_start(client) == 0) {
             finte_run();

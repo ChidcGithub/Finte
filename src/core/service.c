@@ -14,6 +14,7 @@ typedef struct fservice {
 } fservice_t;
 
 static fservice_t g_services[FSERVICE_MAX];
+static fservice_audit_t g_service_audit;
 static volatile int g_service_lock;
 
 static uint64_t service_lock(void)
@@ -41,7 +42,8 @@ static fhandle_t service_scope(fproc_t *p)
             continue;
         }
         fnode_t *n = finte_node_get(c->handle);
-        if (n && n->type == FINTE_NODE_NAMESPACE) {
+        if (n && c->epoch == n->epoch &&
+            n->type == FINTE_NODE_NAMESPACE) {
             return c->handle;
         }
     }
@@ -73,6 +75,16 @@ uint32_t finte_service_count(void)
     return n;
 }
 
+void finte_service_audit_get(fservice_audit_t *out)
+{
+    if (!out) {
+        return;
+    }
+    uint64_t flags = service_lock();
+    *out = g_service_audit;
+    service_unlock(flags);
+}
+
 int finte_service_register_rights(fproc_t *p, const char *name, uint16_t cap,
                                   uint32_t client_rights)
 {
@@ -85,6 +97,16 @@ int finte_service_register_rights(fproc_t *p, const char *name, uint16_t cap,
     if (rc < 0) {
         return rc;
     }
+    fnode_t *cn = finte_node_get(c.handle);
+    if (!cn ||
+        (cn->type != FINTE_NODE_CHANNEL &&
+         cn->type != FINTE_NODE_ENDPOINT)) {
+        return FINTE_ERR_TYPE;
+    }
+    if (cn->type == FINTE_NODE_ENDPOINT &&
+        !finte_endpoint_is_live(c.handle)) {
+        return FINTE_ERR_STATE;
+    }
     uint32_t rights = c.rights;
     if (client_rights != 0) {
         if ((client_rights & ~c.rights) != 0) {
@@ -93,6 +115,9 @@ int finte_service_register_rights(fproc_t *p, const char *name, uint16_t cap,
         rights = client_rights;
     }
     fhandle_t scope = service_scope(p);
+    if (!finte_handle_valid(scope)) {
+        return FINTE_ERR_PERM;
+    }
     uint64_t flags = service_lock();
     int slot = service_find(name, scope);
     if (slot >= 0) {
@@ -104,6 +129,7 @@ int finte_service_register_rights(fproc_t *p, const char *name, uint16_t cap,
         g_services[slot].handle = c.handle;
         g_services[slot].rights = rights;
         finte_node_ref(c.handle);
+        g_service_audit.updates++;
         service_unlock(flags);
         finte_node_unref(old);
         return 0;
@@ -117,6 +143,7 @@ int finte_service_register_rights(fproc_t *p, const char *name, uint16_t cap,
             g_services[i].rights = rights;
             g_services[i].owner = p->pid;
             finte_node_ref(c.handle);
+            g_service_audit.registers++;
             service_unlock(flags);
             return 0;
         }
@@ -136,16 +163,36 @@ int finte_service_lookup(fproc_t *p, const char *name)
         return FINTE_ERR_INVAL;
     }
     fhandle_t scope = service_scope(p);
+    if (!finte_handle_valid(scope)) {
+        uint64_t flags = service_lock();
+        g_service_audit.lookup_denied++;
+        service_unlock(flags);
+        return FINTE_ERR_PERM;
+    }
     uint64_t flags = service_lock();
     int slot = service_find(name, scope);
     if (slot < 0) {
+        g_service_audit.lookup_denied++;
         service_unlock(flags);
         return FINTE_ERR_NOENT;
     }
     fhandle_t h = g_services[slot].handle;
     uint32_t rights = g_services[slot].rights;
+    if (!finte_endpoint_is_live(h)) {
+        g_service_audit.lookup_denied++;
+        service_unlock(flags);
+        return FINTE_ERR_NOENT;
+    }
     service_unlock(flags);
-    return finte_cap_install(p->flow, h, rights);
+    int out = finte_cap_install(p->flow, h, rights);
+    flags = service_lock();
+    if (out >= 0) {
+        g_service_audit.lookups++;
+    } else {
+        g_service_audit.lookup_denied++;
+    }
+    service_unlock(flags);
+    return out;
 }
 
 int finte_service_unregister(fproc_t *p, const char *name)
@@ -154,6 +201,9 @@ int finte_service_unregister(fproc_t *p, const char *name)
         return FINTE_ERR_INVAL;
     }
     fhandle_t scope = service_scope(p);
+    if (!finte_handle_valid(scope)) {
+        return FINTE_ERR_PERM;
+    }
     uint64_t flags = service_lock();
     int slot = service_find(name, scope);
     if (slot < 0 || g_services[slot].owner != p->pid) {
@@ -162,6 +212,7 @@ int finte_service_unregister(fproc_t *p, const char *name)
     }
     fhandle_t old = g_services[slot].handle;
     finte_memset(&g_services[slot], 0, sizeof(g_services[slot]));
+    g_service_audit.unregisters++;
     service_unlock(flags);
     finte_node_unref(old);
     return 0;
@@ -176,6 +227,7 @@ void finte_service_owner_exit(uint32_t pid)
         if (g_services[i].used && g_services[i].owner == pid) {
             old[n++] = g_services[i].handle;
             finte_memset(&g_services[i], 0, sizeof(g_services[i]));
+            g_service_audit.owner_exits++;
         }
     }
     service_unlock(flags);

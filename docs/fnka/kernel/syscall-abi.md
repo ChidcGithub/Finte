@@ -91,7 +91,12 @@ The native syscall numbers are defined in `src/include/finte/process.h` and
 | 200/201/202 | monotonic time, sleep (ns, capped at 5 s), yield |
 | 210/211 | IPC send/recv |
 | 212/213 | IPC send/recv capability attachment |
-| 214 | `CHAN_CREATE` channel endpoint creation (requires readable namespace) |
+| 214 | `CHAN_CREATE` raw channel capability creation (requires readable namespace) |
+| 215/216 | `IPC_SEND_TAG`/`IPC_RECV_TAG` tagged message send/receive (32-bit correlation tag) |
+| 217 | `CHAN_INFO` queue stats + endpoint/peer-close/peer-death flags |
+| 218 | `CHAN_ENDPOINT_CREATE` paired endpoint channel with explicit rights (`int[2]` slots) |
+| 219 | `CHAN_CLOSE` close raw Channel or one endpoint (requires `CONTROL`) |
+| 221 | `SERVICE_AUDIT` copy service registration/lookup/denial counters to user space |
 | 220/230 | shared-memory address, arena map |
 | 250 | `FS_NS_ROOT` read namespace view root (service holds namespace cap) |
 | 251 | `FS_OPEN` open normalized backend path into object-bound file capability |
@@ -118,8 +123,22 @@ explicit policy, and `init` gets read-only namespace + write-only console plus
 cap 2 device-manager capability (CONTROL|GRANT) for delegating device resource
 grants to a user-space driver host.
 The user-space init/service supervisor (`src/user/init.c`) uses syscalls 15/16/
-17/34/35/214 plus fork/exec/waitpid/kill to start services with narrowed
-capability bundles and supervise their lifecycle.
+17/34/35/215/216/217/218/219 plus fork/exec/waitpid/kill to create paired
+endpoint channels, exchange tagged RPC request/replies, observe peer death and
+supervise services with narrowed capability bundles. Service registration and
+lookup require a readable namespace capability scope (otherwise
+`FINTE_ERR_PERM`), and lookup checks endpoint liveness so a dead service peer
+fails closed before unregistration.
+
+Syscall 221 (`SERVICE_AUDIT`) takes one user output pointer and copies
+`{registers, updates, unregisters, lookups, lookup_denied, owner_exits}`.
+
+Syscall 218 (`CHAN_ENDPOINT_CREATE`) arguments: `rights_a`, `rights_b`
+(non-zero subset of `SEND|RECV|CONTROL|GRANT`, zero defaults to all four),
+`capacity`, and a user pointer to `int pair[2]`. It installs `pair[0]` and
+`pair[1]` in the caller Flow. Endpoint 215/216 data messages are capped at
+`FINTE_MSG_DATA` (32) bytes; `IPC_RECV_CAP` (213) takes an optional tag-out
+pointer in `a1`, and `IPC_SEND_CAP` (212) takes an optional tag in `a2`.
 
 ## 3. Current ABI properties
 

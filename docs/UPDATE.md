@@ -2,6 +2,31 @@
 
 Short notes only. GitHub releases carry the per-commit changes.
 
+## 2026-12-16 — IPC endpoints, tags and service discovery lifecycle (Phase 4 T4.4)
+- Added `FINTE_NODE_ENDPOINT` paired endpoint objects wrapping a Channel with
+  independent `SEND`/`RECV`/`CONTROL`/`GRANT` capability rights, non-owning
+  peer links, explicit close and peer-death flags, waiter wakeups and
+  deterministic queued-capability release on final Channel destruction.
+- Added native syscalls 215-219 (`IPC_SEND_TAG`/`IPC_RECV_TAG`, `CHAN_INFO`,
+  `CHAN_ENDPOINT_CREATE`, `CHAN_CLOSE`) and optional tag plumbing on existing
+  cap send/recv (212/213); added userlib `ipc_send_tag`/`ipc_recv_tag`,
+  `cap_send_tag`/`cap_recv_tag`, `channel_create_pair`, `channel_close`,
+  `chan_info`.
+- Migrated init/supervisor to paired endpoint request/reply channels (server
+  caps lack `GRANT`/`CONTROL`), and updated echo/fs/driver RPC services plus
+  init helpers to use and verify sequence tags, including tagged capability
+  replies; init endpoint close/peer-death/tag selftests run on x86_64 and
+  arm64 init boots.
+- Hardened service discovery: readable namespace scope required, Channel/
+  Endpoint type + `GRANT` check, endpoint liveness fail-closed lookup, owner-
+  only replacement/unregister rules and `finte_service_audit_get()` counters;
+  provider death releases server endpoints so lookup fails before supervisor
+  cleanup; queued caps released with Channel release.
+- Added host/kernel self-check coverage (29 host tests, 9 sections/422 checks),
+  updated qemu_init_test markers, docs/ABI/service/channel/security/status
+  contracts, and kept x86 BIOS kernel image under `0x60000` with `-Os` rules
+  for channel/service objects.
+
 ## 2026-12-15 — User-space driver host and device manager (Phase 4 T4.3)
 - Added `FINTE_NODE_DEVICE`/`FINTE_NODE_DEVMGR` object types and explicit
   device resource rights (`MMIO`, `IRQ`, `DMA`, `QUEUE`, `RESET`, `POWER`)
@@ -85,7 +110,7 @@ Short notes only. GitHub releases carry the per-commit changes.
   membership, suspend/resume, and deterministic two-phase group termination.
 - Extended `fflow_info_t` / `FLOW_INFO` with mode, thread counts and
   suspended/terminating flags; updated shell state names and docs.
-- Tests: 29 host tests; 9-section/398-check kernel self-check on x86_64 and
+- Tests: 29 host tests; 9-section/422-check kernel self-check on x86_64 and
   arm64; arm64 4-CPU `arm64 smp flow: serial=OK parallel=OK fuel=OK status=OK
   max=4 cpus=f`; all existing ABI, BIOS/UEFI, user-shell, Linux/pthread,
   a.out and account tests remain green.

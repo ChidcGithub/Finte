@@ -1,8 +1,10 @@
 # Channel contract
 
-> **Status:** Partial — a fixed-capacity message queue exists with blocking and
-> non-blocking operations. Send and receive authority are rights on one object,
-> not separate endpoints. Message capabilities are copied/shared, not moved.
+> **Status:** Partial/implemented core — fixed-capacity message queues with
+> blocking/non-blocking operations, paired endpoint objects with independent
+> send/recv/control capability rights, 32-bit message tags for request/reply
+> correlation, explicit close/peer-death notification and queued-capability
+> release exist. Capability attachments are copied/shared, not moved.
 >
 > **Normative for:** Channel endpoints, message layout, queue behavior,
 > blocking, close/EOF, capability attachment and ownership.
@@ -33,6 +35,9 @@
    a lock-free ring in v0.1. Cross-architecture ordering guarantees follow the
    lock and the platform memory model.
 
+T4.4 implements additive paired endpoint objects and message tags while
+preserving the raw Channel capability behavior above for existing callers.
+
 ## 1. Definition
 
 A **Channel** is a capability-controlled communication mechanism between
@@ -56,20 +61,29 @@ authority to the Arena, not the bulk bytes.
 | `name` | Diagnostic name |
 
 `finte_channel_create(name, capacity)` clamps capacity to `1..FINTE_CHAN_CAP`
-(32) and allocates a node.
+(32) and allocates a node. `finte_endpoint_create_pair(name, capacity, &a,
+&b)` creates one underlying Channel plus two paired `FINTE_NODE_ENDPOINT`
+objects. Each `fendpoint_t` records `channel`, non-owning `peer`, `self`,
+`closed`, `peer_closed` and `peer_dead`; endpoint nodes hold references to the
+Channel, so the Channel (and any queued messages/capabilities) is released
+only when the last endpoint/raw-channel reference disappears.
 
-### Current endpoint model
+### Endpoint model
 
-There is one Channel object. A Flow obtains a capability for it with any subset
-of rights:
+Raw Channel capabilities and paired endpoint capabilities are both supported:
 
 - `FINTE_R_SEND` — may send;
 - `FINTE_R_RECV` — may receive;
-- `FINTE_R_CONTROL` — may close.
+- `FINTE_R_CONTROL` — may close;
+- `FINTE_R_GRANT` — may register/transfer the endpoint capability.
 
-A sender and receiver may hold different capabilities for the same object, but
-there is no separate send-endpoint or receive-endpoint object. Revoking a
-sender's capability does not revoke a receiver's capability.
+A raw Channel capability exposes the legacy object-wide behavior. A paired
+endpoint capability carries an explicit per-side rights subset (the cap's
+allowed-rights mask is `SEND|RECV|CONTROL|GRANT`) and resolves to the shared
+Channel only while the endpoint is open. Endpoint capabilities are created via
+syscall 218 (`CHAN_ENDPOINT_CREATE`) after a readable namespace capability
+check; the caller receives two capability slots for the paired endpoints.
+Closing or dropping one endpoint never widens the other's authority.
 
 ## 3. Message layout
 
@@ -93,19 +107,27 @@ typedef struct fmsg {
   selected by the verb/helper wrapper.
 - `caps[]` are **capability-table indices in the sender's table**, not raw
   node handles.
+- `tag` is a 32-bit correlation identifier. Native syscalls 215
+  (`IPC_SEND_TAG`) and 216 (`IPC_RECV_TAG`) expose tagged data messages, and
+  syscalls 212/213 (`IPC_SEND_CAP`/`IPC_RECV_CAP`) optionally carry/read a tag
+  (`a2` on send, tag-out pointer on receive). `ipc_send`/`ipc_recv` default the
+  tag to zero; services that support correlation echo the request tag.
 
 ## 4. Send semantics
 
 `finte_chan_send(f, cap, msg, flags)`:
 
 1. Validates the message length and attachment count.
-2. Checks `FINTE_R_SEND` on the Channel capability.
-3. Resolves every attached capability with `rights = 0` (any valid cap).
+2. Checks `FINTE_R_SEND` on the Channel/endpoint capability.
+3. Resolves every attached capability with `FINTE_R_GRANT` (authorization is
+   required; a read-only or non-grantable capability is rejected with
+   `FINTE_ERR_PERM` before blocking).
 4. If the queue is full:
    - non-blocking returns `FINTE_ERR_AGAIN`;
    - blocking calls `finte_flow_block(f, ch, 1)`.
-5. If the Channel is closed, returns `FINTE_ERR_STATE`.
-6. Copies the message into the ring.
+5. If the Channel/raw channel is closed or the endpoint/peer is closed/dead,
+   returns `FINTE_ERR_STATE`.
+6. Copies the message (including its `tag`) into the ring.
 7. Takes a node reference for each attached capability and stores a copy of
    the capability entry.
 8. Advances the tail, updates counters and wakes one receive waiter.
@@ -119,9 +141,11 @@ move or transfer.
 
 1. Checks `FINTE_R_RECV`.
 2. If the queue is empty:
-   - a closed Channel returns `FINTE_ERR_EOF`;
+   - a closed Channel or closed/peer-closed/peer-dead endpoint returns
+     `FINTE_ERR_EOF`;
    - non-blocking returns `FINTE_ERR_AGAIN`;
-   - blocking calls `finte_flow_block(f, ch, 0)`.
+   - blocking calls `finte_flow_block(f, ch, 0)` and rechecks state on wake.
+   Queued messages are drained before EOF even after peer close/death.
 3. Checks that the receiver has enough free capability slots for the
    attachments. If not, returns `FINTE_ERR_NOMEM` and leaves the message
    queued.
@@ -136,23 +160,35 @@ local indices.
 
 ## 6. Close and peer termination
 
-`finte_chan_close(f, cap)` requires `FINTE_R_CONTROL` on the Channel. It:
+`finte_chan_close(f, cap)` requires `FINTE_R_CONTROL` on the capability:
 
-- sets `closed = 1`;
-- wakes all send and receive waiters;
-- leaves already-queued messages in the ring.
+- **Raw Channel**: sets the object-wide `closed = 1`, wakes all send/receive
+  waiters, and leaves already-queued messages in the ring (legacy full-close).
+- **Endpoint**: marks that endpoint `closed`, marks the live peer
+  `peer_closed` (unless the peer is already closed), and wakes all Channel
+  send/receive waiters. The peer drains queued messages, then receives EOF;
+  sends from either side fail with `FINTE_ERR_STATE`.
 
-After close:
+When an endpoint node's last capability reference is dropped (Flow/process
+exit, `CAP_DROP`, or service teardown) without an explicit close,
+`finte_endpoint_release()` marks the peer `peer_dead` and wakes waiters. A
+stale device-style capability on a dead/reclaimed endpoint never revives
+authority: the endpoint node stays referenced only by live caps and the peer
+handle is generation-checked.
 
-- a send returns `FINTE_ERR_STATE`;
-- a receive drains remaining messages, then returns `FINTE_ERR_EOF`.
+`CHAN_INFO` (syscall 217) exposes `closed` and `flags`
+(`FCHAN_INFO_ENDPOINT`, `FCHAN_INFO_PEER_CLOSED`, `FCHAN_INFO_PEER_DEAD`) so
+clients can distinguish clean close from peer death while still draining
+queued messages. Service lookup checks endpoint liveness and fails closed once
+the service-side peer has died, even before supervisor unregistration.
 
-When the Channel node is destroyed, `finte_chan_release_queue()` releases all
-attached capability references for queued messages.
-
-If a Flow exits, its capability table is dropped. The Channel remains alive
-while other node references exist. Queued messages and their attachments are
-owned by the Channel, not by the exiting sender.
+When the underlying Channel node is destroyed (all endpoint/raw-channel
+references gone), `finte_chan_release_queue()` wakes/detaches waiters and
+releases all attached capability references for queued messages; no dangling
+queued caps remain. If a Flow exits, its capability table is dropped; the
+Channel remains alive while other node/capability references exist. Queued
+messages and their attachments are owned by the Channel, not by the exiting
+sender.
 
 ## 7. Blocking and wakes
 
@@ -167,28 +203,30 @@ owned by the Channel, not by the exiting sender.
 There is no fairness guarantee beyond FIFO insertion order and no priority
 inheritance.
 
-## 8. Target endpoint model
+## 8. Endpoint model status
 
-The target contract separates endpoint authority:
+The implemented core model separates endpoint authority with paired endpoint
+objects around one Channel:
 
 ```text
 Channel object
- ├── send endpoint capability(ies)
- └── receive endpoint capability(ies)
+ ├── endpoint A capability(ies)  (explicit rights subset)
+ └── endpoint B capability(ies)  (explicit rights subset, peer of A)
 ```
 
-Rules:
+Rules now enforced:
 
-- Sending requires send-endpoint authority; receiving requires receive-endpoint
-  authority.
-- Neither side automatically receives full control over the Channel.
-- Closing or revoking one endpoint does not silently grant authority to the
-  other.
-- Endpoint lifetime and peer-termination behavior are explicit.
-- A capability attachment may be a copy, a move, or a reference; the operation
-  must say which.
-
-This is a security-model change, not a rename of the current rights.
+- Sending requires an endpoint/Channel cap with `SEND`; receiving requires
+  `RECV`; closing requires `CONTROL` on that endpoint/Channel.
+- Neither endpoint automatically receives full control over the Channel;
+  service bundles give server endpoints only `RECV`/`SEND` and keep `GRANT`
+  on the supervisor's client-facing endpoints.
+- Closing or revoking one endpoint never grants authority to the other; it
+  marks the peer closed/dead and wakes waiters.
+- Endpoint lifetime and peer-termination behavior are explicit and testable
+  through `CHAN_INFO` flags and EOF/STATE results.
+- Capability attachments remain copy/share and require `FINTE_R_GRANT`;
+  move semantics remain future work.
 
 ## 9. Invariants
 
@@ -203,29 +241,39 @@ This is a security-model change, not a rename of the current rights.
 
 ## 10. Current limitations
 
-- No separate send/receive endpoint objects.
+- Paired endpoints wrap one bidirectional Channel rather than separate
+  unidirectional send/receive Channel objects; raw Channel capabilities remain
+  for legacy callers.
 - No move/transfer semantics for attached capabilities.
-- No priority or deadline wake policy.
-- No per-message timeout.
-- No user-to-user Channel creation ABI beyond the current verbs.
+- No priority or deadline wake policy; no per-message timeout.
+- No preemptive endpoint revocation while the owning Flow remains alive beyond
+  explicit close/cap-drop/revoke; no separate endpoint health/restart policy.
 - No formal memory-ordering contract beyond the global core lock.
-- Close is one-shot; there is no half-close.
+- Endpoint close is one-shot; raw Channel close remains full-close.
 
 ## 11. Remaining open questions (post-v0.1)
 
 - Move/transfer semantics for attached capabilities.
-- Separate send/receive endpoint objects and the v0.2 ABI change.
-- Half-close and peer-termination behavior.
-- Timeout and priority wake policy.
-- How endpoint revocation affects queued messages and in-flight operations.
+- Whether separate unidirectional Channel objects should replace paired
+  endpoints in a future ABI.
+- Timeout/priority wake policy and backpressure beyond the 32-message ring.
+- Preemptive endpoint revocation and queued-message interaction with in-flight
+  operations.
 - Cross-architecture memory ordering if the ring becomes lock-free.
-- Backpressure policy for capacities beyond the current 32-message ring.
 - Reference semantics for payloads larger than the inline message.
 
 ## 12. Test evidence
 
-- `src/tests/test_main.c`: send/receive, blocking, close, capability attachment.
-- `src/core/selftest.c`: Channel behavior in the core suite.
+- `src/tests/test_main.c`: send/receive, blocking, raw close, capability
+  attachment grant denial, paired endpoint close/peer-death, blocked receiver
+  wake on peer close, queued-capability release on channel destruction, and
+  endpoint-backed service fail-closed lookup plus service audit counters.
+- `src/core/selftest.c`: Channel and paired endpoint lifecycle/peer-death
+  checks in the shared 9-section suite (422 checks on x86_64 and arm64).
 - `ipc.elf` / `procs`: cross-process message passing and capability transfer.
 - `demo`: producer/transform/sink pipeline.
-- No test yet for endpoint revocation or move semantics.
+- `make init-test` / `make driver-test`: init/supervisor uses paired endpoint
+  channels and tagged RPC; verifies `endpoint close=OK`,
+  `endpoint peer-death=OK`, `endpoint tags/caps=OK`, `service peer-death=OK`,
+  tagged echo/fs/driver replies and service restart/cleanup.
+- No test yet for move semantics or a standalone unidirectional endpoint ABI.

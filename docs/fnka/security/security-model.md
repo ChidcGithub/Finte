@@ -114,6 +114,17 @@ map arbitrary physical memory or program arbitrary device registers.
 - **No ambient path namespace in the core.** Paths are resolved by a helper
   layer through a resource-bound namespace capability, not by the core object
   table.
+- **Endpoint-scoped IPC and fail-closed discovery.** Paired
+  `FINTE_NODE_ENDPOINT` capabilities carry independent `SEND`/`RECV`/`CONTROL`
+  authority and are released with node refs: explicit close marks the peer
+  closed, abnormal release marks it dead and wakes blocked callers; queued
+  messages/caps drain or release deterministically. Service registration/
+  lookup requires a readable namespace capability scope, only Channel/Endpoint
+  types with `GRANT`, and checks endpoint liveness so dead service peers fail
+  closed before unregistration. Service replacement is owner-only and audit
+  counters track registrations/updates/lookups/denials/owner exits. Tagged
+  messages (`IPC_SEND_TAG`/`IPC_RECV_TAG`, tagged cap replies) allow
+  request/reply correlation.
 - **Explicit device resource authority.** Devices are `FINTE_NODE_DEVICE`
   objects managed through a `FINTE_NODE_DEVMGR` capability (CONTROL for
   enumeration/claim). `DEV_CLAIM` takes an explicit subset of
@@ -132,6 +143,10 @@ map arbitrary physical memory or program arbitrary device registers.
 - No transitive capability revocation or revocation domains; `CAP_REVOKE` is
   node-wide.
 - No capability move semantics; attachments/grant copy with `FINTE_R_GRANT`.
+  Paired endpoints wrap one bidirectional Channel; separate unidirectional
+  endpoint objects and preemptive endpoint revocation while the owner remains
+  alive are future work. IPC tags are carried data, not authentication; a
+  trusted service still relies on its endpoint capability and namespace scope.
 - Per-object masks are validated on install, but the capability ABI still
   uses the provisional v0.1 rights vocabulary.
 - x86 VT-d protects selected kernel DMA devices (PCnet/AHCI/NVMe/xHCI) and

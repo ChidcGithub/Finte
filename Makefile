@@ -276,6 +276,14 @@ $(BUILD)/kobj/src/core/pathsvc.o: src/core/pathsvc.c $(HEADERS) $(VERSION_HEADER
 	@mkdir -p $(dir $@)
 	$(CC) $(KCFLAGS) -Os -c $< -o $@
 
+$(BUILD)/kobj/src/core/channel.o: src/core/channel.c $(HEADERS) $(VERSION_HEADER)
+	@mkdir -p $(dir $@)
+	$(CC) $(KCFLAGS) -Os -c $< -o $@
+
+$(BUILD)/kobj/src/core/service.o: src/core/service.c $(HEADERS) $(VERSION_HEADER)
+	@mkdir -p $(dir $@)
+	$(CC) $(KCFLAGS) -Os -c $< -o $@
+
 $(BUILD)/kobj/asm/%.o: %.S
 	@mkdir -p $(dir $@)
 	$(CC) -m64 -c $< -o $@

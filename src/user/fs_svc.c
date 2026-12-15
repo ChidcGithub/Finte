@@ -86,10 +86,12 @@ int main(int argc, char **argv)
 
     (void)cap_mask_type(CAP_TYPE_NAMESPACE, CAP_RIGHT_READ);
     (void)cap_mask_type(CAP_TYPE_CHANNEL, CAP_RIGHT_SEND | CAP_RIGHT_RECV);
+    (void)cap_mask_type(CAP_TYPE_ENDPOINT, CAP_RIGHT_SEND | CAP_RIGHT_RECV);
 
     for (;;) {
         char reqbuf[32];
-        long n = ipc_recv(req, reqbuf, sizeof(reqbuf));
+        unsigned tag = 0;
+        long n = ipc_recv_tag(req, reqbuf, sizeof(reqbuf), &tag);
         if (n < 0) {
             return 0;
         }
@@ -107,10 +109,10 @@ int main(int argc, char **argv)
                 cap = fs_open_cap(0, full, flags);
             }
             if (cap >= 0) {
-                (void)cap_send(rep, cap);
+                (void)cap_send_tag(rep, cap, tag);
                 (void)cap_drop(cap);
             } else {
-                (void)ipc_send(rep, "ERR", 3);
+                (void)ipc_send_tag(rep, "ERR", 3, tag);
             }
             continue;
         }
@@ -120,9 +122,9 @@ int main(int argc, char **argv)
             fs_stat_t st;
             if (normalize_path(root, path, full, sizeof(full)) == 0 &&
                 fs_stat_cap(0, full, &st) == 0) {
-                (void)ipc_send(rep, &st, sizeof(st));
+                (void)ipc_send_tag(rep, &st, sizeof(st), tag);
             } else {
-                (void)ipc_send(rep, "ERR", 3);
+                (void)ipc_send_tag(rep, "ERR", 3, tag);
             }
             continue;
         }
@@ -141,7 +143,7 @@ int main(int argc, char **argv)
                 memcpy(reply, "DENIED", 6);
                 rlen = 6;
             }
-            (void)ipc_send(rep, reply, (size_t)rlen);
+            (void)ipc_send_tag(rep, reply, (size_t)rlen, tag);
             continue;
         } else {
             char path[32];
@@ -158,11 +160,11 @@ int main(int argc, char **argv)
                 }
                 (void)cap_drop(cap);
                 if (got >= 0) {
-                    (void)ipc_send(rep, reply, (size_t)got);
+                    (void)ipc_send_tag(rep, reply, (size_t)got, tag);
                     continue;
                 }
             }
-            (void)ipc_send(rep, "ERR", 3);
+            (void)ipc_send_tag(rep, "ERR", 3, tag);
         }
     }
 }

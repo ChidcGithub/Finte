@@ -201,4 +201,4 @@ different call and IPC mechanisms.
   kill/restart recovery (`restart #1 OK`), no shell prompt.
 - `make iommu-test`: VT-d mapped/unmapped DMA self-test regression.
 - Host/core self-check: device registry/register/info/rights checks on x86_64
-  and arm64 (9 sections / 398 checks).
+  and arm64 (9 sections / 422 checks).

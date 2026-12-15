@@ -89,12 +89,16 @@ typedef struct fflow_info {
 #define FINTE_FLOW_INFO_SUSPENDED 0x01u
 #define FINTE_FLOW_INFO_TERMINATING 0x02u
 
+#define FCHAN_INFO_ENDPOINT 0x01u
+#define FCHAN_INFO_PEER_CLOSED 0x02u
+#define FCHAN_INFO_PEER_DEAD 0x04u
+
 typedef struct fchan_info {
     uint64_t handle;
     uint32_t capacity;
     uint32_t count;
     uint32_t closed;
-    uint32_t pad;
+    uint32_t flags;
     uint64_t sent;
     uint64_t received;
     uint64_t waiting_send;
@@ -102,6 +106,7 @@ typedef struct fchan_info {
     char name[FINTE_NAME_MAX];
 } fchan_info_t;
 
+fret_t finte_chan_info_cap(fflow_t *f, uint16_t cap, fchan_info_t *out);
 fret_t finte_syscall(fflow_t *f, uint32_t nr, const uint64_t args[6]);
 
 fret_t fx_send(fflow_t *f, uint16_t cap, uint32_t tag,

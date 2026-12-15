@@ -159,5 +159,5 @@ user-space service.
   `driver edu0 iommu=OK`, `resources granted OK`, `resources released OK`,
   `driver edu0 restart #1 OK`, `[init] PASS`, no shell.
 - Host/core self-check: device registry register/info/invalid-register checks
-  on x86_64 and arm64 (9 sections / 398 checks).
+  on x86_64 and arm64 (9 sections / 422 checks).
 - No hotplug or surprise-removal test yet.

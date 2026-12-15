@@ -211,10 +211,11 @@ int main(int argc, char **argv)
     run_probe(req, rep, devmgr, device, result, sizeof(result));
     for (;;) {
         char msg[32];
-        long n = ipc_recv(req, msg, sizeof(msg));
+        unsigned tag = 0;
+        long n = ipc_recv_tag(req, msg, sizeof(msg), &tag);
         if (n < 0) {
             return 0;
         }
-        (void)ipc_send(rep, result, strlen(result));
+        (void)ipc_send_tag(rep, result, strlen(result), tag);
     }
 }

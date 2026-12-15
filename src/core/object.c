@@ -199,6 +199,13 @@ static void release_devmgr(fnode_t *n)
     finte_core.devmgr = FINTE_HANDLE_NONE;
 }
 
+static void release_endpoint(fnode_t *n)
+{
+    if (n->index < FINTE_MAX_ENDPOINTS) {
+        finte_endpoint_release(&finte_core.endpoints[n->index]);
+    }
+}
+
 /* Indexed by FINTE_NODE_*; console and free nodes need no cleanup. */
 static void (*const release_ops[])(fnode_t *) = {
     [FINTE_NODE_CHANNEL] = release_channel,
@@ -210,6 +217,7 @@ static void (*const release_ops[])(fnode_t *) = {
     [FINTE_NODE_FLOW_GROUP] = release_flow_group,
     [FINTE_NODE_DEVICE] = release_device,
     [FINTE_NODE_DEVMGR] = release_devmgr,
+    [FINTE_NODE_ENDPOINT] = release_endpoint,
 };
 
 void finte_node_release(fnode_t *n)

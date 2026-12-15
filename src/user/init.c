@@ -37,6 +37,7 @@ struct service {
 static struct service g_services[INIT_MAX_SERVICES];
 static int g_service_count;
 static int g_selftest;
+static unsigned g_rpc_seq = 1;
 
 static void fmt_uint(unsigned v, char *out)
 {
@@ -178,17 +179,25 @@ static void service_reply_name(const char *name, char *out, size_t cap)
 
 static int spawn_service(struct service *s)
 {
-    int req = channel_create();
-    int rep = req >= 0 ? channel_create() : -1;
     char reply_name[24];
     service_reply_name(s->name, reply_name, sizeof(reply_name));
-    if (req < 0 || rep < 0) {
-        if (req >= 0) {
-            (void)cap_drop(req);
-        }
-        if (rep >= 0) {
-            (void)cap_drop(rep);
-        }
+
+    /* Two paired endpoint channels: the supervisor keeps the client-facing
+     * endpoint for registration/lookup and passes the server-facing peer
+     * endpoint to the child. Service process death releases the server
+     * endpoint, so clients observe peer death even before unregistration. */
+    int req = -1;
+    int rep = -1;
+    int srv_req = -1;
+    int srv_rep = -1;
+    if (channel_create_pair(CAP_RIGHT_SEND | CAP_RIGHT_GRANT,
+                            CAP_RIGHT_RECV, 4, &req, &srv_req) != 0) {
+        return -1;
+    }
+    if (channel_create_pair(CAP_RIGHT_RECV | CAP_RIGHT_GRANT,
+                            CAP_RIGHT_SEND, 4, &rep, &srv_rep) != 0) {
+        (void)cap_drop(req);
+        (void)cap_drop(srv_req);
         return -1;
     }
     if (service_register_rights(s->name, req, CAP_RIGHT_SEND) != 0 ||
@@ -197,6 +206,8 @@ static int spawn_service(struct service *s)
         (void)service_unregister(reply_name);
         (void)cap_drop(req);
         (void)cap_drop(rep);
+        (void)cap_drop(srv_req);
+        (void)cap_drop(srv_rep);
         return -1;
     }
     int pid = fork();
@@ -205,15 +216,18 @@ static int spawn_service(struct service *s)
         (void)service_unregister(reply_name);
         (void)cap_drop(req);
         (void)cap_drop(rep);
+        (void)cap_drop(srv_req);
+        (void)cap_drop(srv_rep);
         return -1;
     }
     if (pid == 0) {
         /* Service bundle: keep cap 0 (read-only namespace, needed for exec
-         * and for filesystem services) and the request/reply channel caps.
+         * and for filesystem services) and the server-side endpoint caps.
          * Driver services additionally receive the device-manager capability
-         * (cap 2) explicitly; all other services drop it. */
+         * (cap 2) explicitly; all other capabilities (including the
+         * supervisor's client-side endpoints) are dropped. */
         for (int i = 0; i < CAP_MAX_SLOTS; i++) {
-            if (i == 0 || i == req || i == rep) {
+            if (i == 0 || i == srv_req || i == srv_rep) {
                 continue;
             }
             if (s->is_driver && i == INIT_DEVMGR_CAP) {
@@ -224,10 +238,12 @@ static int spawn_service(struct service *s)
         (void)cap_mask_type(CAP_TYPE_NAMESPACE, CAP_RIGHT_READ);
         (void)cap_mask_type(CAP_TYPE_CHANNEL,
                             CAP_RIGHT_SEND | CAP_RIGHT_RECV);
+        (void)cap_mask_type(CAP_TYPE_ENDPOINT,
+                            CAP_RIGHT_SEND | CAP_RIGHT_RECV);
         char reqbuf[12];
         char repbuf[12];
-        fmt_uint((unsigned)req, reqbuf);
-        fmt_uint((unsigned)rep, repbuf);
+        fmt_uint((unsigned)srv_req, reqbuf);
+        fmt_uint((unsigned)srv_rep, repbuf);
         char *argv[6];
         argv[0] = s->program;
         argv[1] = reqbuf;
@@ -247,6 +263,10 @@ static int spawn_service(struct service *s)
         }
         _exit(127);
     }
+    /* Only the child owns the server endpoint; the parent registration keeps
+     * the client-facing endpoint alive. */
+    (void)cap_drop(srv_req);
+    (void)cap_drop(srv_rep);
     s->pid = pid;
     s->req_cap = req;
     s->rep_cap = rep;
@@ -327,15 +347,17 @@ static int rpc_call(const char *name, const void *req, long reqlen,
         }
         return -1;
     }
-    long sent = ipc_send(req_slot, req, (size_t)reqlen);
+    unsigned tag = ++g_rpc_seq;
+    long sent = ipc_send_tag(req_slot, req, (size_t)reqlen, tag);
     (void)cap_drop(req_slot);
     if (sent != reqlen) {
         (void)cap_drop(rep_slot);
         return -1;
     }
-    long n = ipc_recv(rep_slot, reply, (size_t)cap);
+    unsigned rtag = 0;
+    long n = ipc_recv_tag(rep_slot, reply, (size_t)cap, &rtag);
     (void)cap_drop(rep_slot);
-    if (n < 0) {
+    if (n < 0 || rtag != tag) {
         return -1;
     }
     if (outlen) {
@@ -400,14 +422,16 @@ static int fs_open_rpc(const char *name, char mode, const char *path)
         }
         return -1;
     }
-    long sent = ipc_send(req_slot, req, (size_t)reqlen);
+    unsigned tag = ++g_rpc_seq;
+    long sent = ipc_send_tag(req_slot, req, (size_t)reqlen, tag);
     (void)cap_drop(req_slot);
-    int file_cap = -1;
-    if (sent == reqlen) {
-        file_cap = cap_recv(rep_slot);
-    } else {
-        /* Service error replies are data messages; still consume the reply. */
-        file_cap = cap_recv(rep_slot);
+    unsigned rtag = 0;
+    int file_cap = cap_recv_tag(rep_slot, &rtag);
+    if (sent != reqlen || rtag != tag) {
+        if (file_cap >= 0) {
+            (void)cap_drop(file_cap);
+        }
+        file_cap = -1;
     }
     (void)cap_drop(rep_slot);
     return file_cap;
@@ -436,13 +460,15 @@ static int fs_stat_rpc(const char *name, const char *path, fs_stat_t *out)
         }
         return -1;
     }
-    long sent = ipc_send(req_slot, req, (size_t)(2u + plen));
+    unsigned tag = ++g_rpc_seq;
+    long sent = ipc_send_tag(req_slot, req, (size_t)(2u + plen), tag);
     (void)cap_drop(req_slot);
+    unsigned rtag = 0;
     long n = sent == (long)(2u + plen)
-                 ? ipc_recv(rep_slot, out, sizeof(*out))
+                 ? ipc_recv_tag(rep_slot, out, sizeof(*out), &rtag)
                  : -1;
     (void)cap_drop(rep_slot);
-    return n == (long)sizeof(*out) ? 0 : -1;
+    return n == (long)sizeof(*out) && rtag == tag ? 0 : -1;
 }
 
 static int run_auth_probe(void)
@@ -467,6 +493,10 @@ static int run_auth_probe(void)
         if (channel_create() >= 0) {
             ok = 0;
         }
+        if (channel_create_pair(CAP_RIGHT_SEND, CAP_RIGHT_RECV, 2,
+                                NULL, NULL) >= 0) {
+            ok = 0;
+        }
         if (write(1, "x", 1) >= 0) {
             ok = 0;
         }
@@ -475,6 +505,88 @@ static int run_auth_probe(void)
     int status = -1;
     int r = waitpid(pid, &status, 0);
     return r == pid && status == 0 ? 0 : -1;
+}
+
+static int run_endpoint_selftest(void)
+{
+    int ok = 1;
+    int a = -1;
+    int b = -1;
+    if (channel_create_pair(CAP_RIGHT_SEND | CAP_RIGHT_RECV | CAP_RIGHT_CONTROL,
+                            CAP_RIGHT_SEND | CAP_RIGHT_RECV | CAP_RIGHT_CONTROL,
+                            4, &a, &b) != 0) {
+        return -1;
+    }
+    chan_info_t ci;
+    char buf[8];
+    unsigned tag = 0;
+    if (ipc_send_tag(b, "hi", 2, 9) != 2 || channel_close(b) != 0 ||
+        chan_info(a, &ci) != 0 ||
+        (ci.flags & FCHAN_INFO_ENDPOINT) == 0 ||
+        (ci.flags & FCHAN_INFO_PEER_CLOSED) == 0 ||
+        ipc_recv_tag(a, buf, sizeof(buf), &tag) != 2 || tag != 9 ||
+        memcmp(buf, "hi", 2) != 0 ||
+        ipc_recv_tag(a, buf, sizeof(buf), &tag) >= 0 ||
+        ipc_send_tag(a, "x", 1, 10) >= 0) {
+        ok = 0;
+    }
+    (void)cap_drop(a);
+    (void)cap_drop(b);
+    if (ok) {
+        printf("[init] endpoint close=OK\n");
+    } else {
+        printf("[init] FAIL endpoint close\n");
+    }
+
+    int p[2] = { -1, -1 };
+    int peer_ok = 1;
+    if (channel_create_pair(CAP_RIGHT_SEND | CAP_RIGHT_RECV | CAP_RIGHT_CONTROL,
+                            CAP_RIGHT_SEND | CAP_RIGHT_RECV | CAP_RIGHT_CONTROL,
+                            4, &p[0], &p[1]) != 0) {
+        return -1;
+    }
+    int pid = fork();
+    if (pid == 0) {
+        for (int i = 0; i < CAP_MAX_SLOTS; i++) {
+            if (i != p[1]) {
+                (void)cap_drop(i);
+            }
+        }
+        (void)ipc_send_tag(p[1], "bye", 3, 42);
+        _exit(0);
+    }
+    if (pid < 0) {
+        (void)cap_drop(p[0]);
+        (void)cap_drop(p[1]);
+        return -1;
+    }
+    (void)cap_drop(p[1]);
+    int status = -1;
+    int r = waitpid(pid, &status, 0);
+    if (r != pid || status != 0) {
+        peer_ok = 0;
+    }
+    unsigned rtag = 0;
+    char pbuf[8];
+    long n = ipc_recv_tag(p[0], pbuf, sizeof(pbuf), &rtag);
+    if (n != 3 || rtag != 42 || memcmp(pbuf, "bye", 3) != 0) {
+        peer_ok = 0;
+    }
+    if (ipc_recv_tag(p[0], pbuf, sizeof(pbuf), &rtag) >= 0) {
+        peer_ok = 0;
+    }
+    if (chan_info(p[0], &ci) != 0 ||
+        (ci.flags & FCHAN_INFO_PEER_DEAD) == 0 ||
+        ipc_send_tag(p[0], "x", 1, 43) >= 0) {
+        peer_ok = 0;
+    }
+    (void)cap_drop(p[0]);
+    if (peer_ok) {
+        printf("[init] endpoint peer-death=OK\n");
+    } else {
+        printf("[init] FAIL endpoint peer-death\n");
+    }
+    return ok && peer_ok ? 0 : -1;
 }
 
 static void supervise_loop(void)
@@ -619,6 +731,21 @@ static int selftest_run(void)
         failed = 1;
     }
 
+    if (run_endpoint_selftest() == 0) {
+        printf("[init] endpoint tags/caps=OK\n");
+    } else {
+        printf("[init] FAIL endpoint selftest\n");
+        failed = 1;
+    }
+    service_audit_t au;
+    if (service_audit(&au) == 0 && au.registers >= 2 &&
+        au.lookups > 0 && au.lookup_denied > 0) {
+        printf("[init] service audit=OK\n");
+    } else {
+        printf("[init] FAIL service audit\n");
+        failed = 1;
+    }
+
     /* Filesystem service: obtain an object-bound file capability, prove the
      * namespace escape/write denials, and prove the file capability survives
      * a service crash/restart while new requests use fresh endpoints. */
@@ -664,6 +791,14 @@ static int selftest_run(void)
     (void)kill(old_fs_pid, SIGKILL);
     reap_child(old_fs_pid);
     fs->pid = 0;
+    int dead_lookup = service_lookup("fs");
+    if (dead_lookup >= 0) {
+        (void)cap_drop(dead_lookup);
+        printf("[init] FAIL service peer-death lookup\n");
+        failed = 1;
+    } else {
+        printf("[init] service peer-death=OK\n");
+    }
     if (service_unregister("fs") != 0 ||
         service_unregister("fs.reply") != 0) {
         printf("[init] FAIL fs unregister\n");

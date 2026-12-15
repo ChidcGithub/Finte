@@ -125,7 +125,7 @@ IRQ line, 4 DMA pages max); other device classes remain kernel-resident in
 this stage and arm64 has no SMMU/IOMMU equivalent yet (documented limitation).
 
 `src/user/drvhost.c` (`drvhost.elf`) is the first isolated user-space driver
-host/driver. It holds the device-manager cap and narrowed channel endpoints,
+host/driver. It holds the device-manager cap and narrowed endpoint capabilities,
 drops filesystem namespace authority after exec, claims `edu0`, maps MMIO,
 allocates 2 DMA pages and an 8-entry queue page, binds/acks IRQ, and drives the
 edu DMA engine entirely from ring 3: the device copies a pattern from the
@@ -144,6 +144,40 @@ image directly into init (no kernel shell), with policy
 `driver edu0 resources granted OK`, `driver edu0 resources released OK`,
 `driver edu0 restart #1 OK`, `[init] PASS`, `[boot] init SUCCESS`.
 
+## Channel endpoints, tags and peer death
+
+T4.4 adds paired endpoint objects and request/reply correlation while keeping
+raw Channel capabilities compatible:
+
+| Syscall | Arguments | Result |
+| ---: | --- | --- |
+| 215 `IPC_SEND_TAG` | `cap`, `buf*`, `len`, `tag` | sends a message carrying a 32-bit tag; returns length |
+| 216 `IPC_RECV_TAG` | `cap`, `buf*`, `len`, `tag_out*` | receives a data message and writes its tag; EOF/dead peer returns `-1` |
+| 217 `CHAN_INFO` | `cap`, `out*` | fills `chan_info_t` (queue counts, closed, endpoint flags) |
+| 218 `CHAN_ENDPOINT_CREATE` | `rights_a`, `rights_b`, `capacity`, `out_pair*` | creates a paired-endpoint channel, installing two Flow cap slots |
+| 219 `CHAN_CLOSE` | `cap` | closes raw Channel or one endpoint (requires `CONTROL`) |
+| 221 `SERVICE_AUDIT` | `out*` | copies service registration/update/lookup/denial/owner-exit counters |
+
+Syscall 218 requires a readable namespace capability and installs endpoint
+capabilities with explicit rights (`0` defaults to
+`SEND|RECV|CONTROL|GRANT`). Each `FINTE_NODE_ENDPOINT` wraps the same
+underlying Channel, holds a channel reference and has a non-owning peer link.
+Rights live on each endpoint capability, so server bundles can receive only
+`RECV`/`SEND` while supervisors retain `GRANT` on client-facing endpoints.
+`CHAN_CLOSE` on an endpoint marks its peer `peer_closed`; releasing the last
+capability reference to an endpoint (process exit, `CAP_DROP`, teardown)
+marks the peer `peer_dead`. Both wake blocked send/receive waiters: queued
+messages remain drainable, then receive returns EOF and send returns `-1`.
+`CHAN_INFO` exposes `FCHAN_INFO_ENDPOINT`, `FCHAN_INFO_PEER_CLOSED` and
+`FCHAN_INFO_PEER_DEAD`. When all endpoint/raw Channel references are gone, the
+Channel releases queued messages and their attached capability references, so
+no dangling queued caps survive.
+
+Message correlation: `ipc_send_tag`/`ipc_recv_tag` carry a 32-bit
+`fmsg_t.tag`; `cap_send_tag`/`cap_recv_tag` use the optional tag arguments of
+syscalls 212/213 for capability replies. The init supervisor, echo, filesystem
+and driver services echo request tags on replies and reject mismatched tags.
+
 ## Passing capabilities
 
 Capabilities travel by value inside a channel message:
@@ -154,14 +188,19 @@ Capabilities travel by value inside a channel message:
 - `cap_recv(channel_cap)` blocks until a capability arrives and installs it in
   the receiving Flow table with the sender's rights and flags preserved.
 - The existing raw ABI syscalls are `SYS_IPC_SEND_CAP` (212) and
-  `SYS_IPC_RECV_CAP` (213); `service.h` exposes the native wrappers.
+  `SYS_IPC_RECV_CAP` (213); `service.h` exposes the native wrappers
+  (`cap_send_tag`/`cap_recv_tag` include the tag argument).
+- Endpoint capabilities are ordinary Flow capabilities with allowed rights
+  `SEND|RECV|CONTROL|GRANT` and can be attached/granted like channels when the
+  sender holds `FINTE_R_GRANT`.
 
-The kernel checks the channel's rights (`FINTE_R_SEND` / `FINTE_R_RECV`),
-requires each attached capability to carry `FINTE_R_GRANT` (transfer/derivation
-authority), and refcounts the transferred node; capability transfer cannot
-increase rights. `cap_mask_type()` can narrow rights on all capabilities of a
-type, and `CAP_REVOKE` (verb 23) advances the object's revocation epoch so other
-copies become stale while the caller's `CONTROL` capability remains current.
+The kernel checks the channel/endpoint rights (`FINTE_R_SEND` /
+`FINTE_R_RECV`), requires each attached capability to carry `FINTE_R_GRANT`
+(transfer/derivation authority) before blocking or enqueueing, and refcounts
+the transferred node; capability transfer cannot increase rights.
+`cap_mask_type()` can narrow rights on all capabilities of a type, and
+`CAP_REVOKE` (verb 23) advances the object's revocation epoch so other copies
+become stale while the caller's `CONTROL` capability remains current.
 Transitive revocation domains and individual untransitive revocation are still
 future work.
 
@@ -169,42 +208,59 @@ future work.
 
 A service is a named capability endpoint owned by a process:
 
-1. **Provider setup.** The provider obtains an endpoint capability (a channel
-   capability granted by its launcher or created with syscall 214
-   `CHAN_CREATE`, which requires a readable namespace capability) and calls
-   `service_register("name", cap)` or
-   `service_register_rights("name", cap, client_rights)`. A supervisor that
-   owns the IPC namespace may register the endpoint on behalf of a supervised
-   service while keeping `GRANT`/`CONTROL` local and exposing only narrowed
-   `client_rights` to clients.
-2. **Registration.** Registration requires `FINTE_R_GRANT` on the endpoint
-   capability. The registry stores the node handle, client-visible rights,
-   namespace scope and owner PID. With `service_register_rights`, requested
-   client rights must be a subset of the endpoint's rights (otherwise
-   `FINTE_ERR_PERM`); the legacy `service_register` uses the full rights.
-   Re-registering the same name by the same owner updates the endpoint; another
-   owner cannot overwrite it. `service_unregister()` removes it.
-3. **Lookup.** A client calls `service_lookup("name")`, which matches the
-   caller's namespace scope and installs a fresh capability slot in the client
-   Flow with the registered client-visible rights (so a request/reply channel
-   pair can expose `SEND`-only on the request endpoint and `RECV`-only on the
-   reply endpoint, with no `GRANT`/`CONTROL`). The client never receives a raw
-   object handle or path. A process in a different namespace or with no
-   namespace capability cannot discover the service.
-4. **Request/reply.** The client sends data or capabilities through the
-   endpoint and may receive a capability on a reply channel. A provider can
+1. **Provider setup.** The provider (or a supervising owner acting on its
+   behalf) obtains an endpoint capability: either a raw Channel capability
+   from syscall 214 `CHAN_CREATE`, or one side of a paired endpoint pair from
+   syscall 218 `CHAN_ENDPOINT_CREATE`. Both require a readable namespace
+   capability. Init creates two pairs (request and reply) per service, keeps
+   the client-facing endpoint capabilities (request `SEND|GRANT`, reply
+   `RECV|GRANT`) for registration/lookup, and gives the child only the
+   server-facing peer endpoints (request `RECV`, reply `SEND`). This removes
+   ambient channel authority from the service bundle.
+2. **Registration.** Registration requires `FINTE_R_GRANT` on a Channel or
+   Endpoint capability and a readable namespace scope (no namespace returns
+   `FINTE_ERR_PERM`). `FINTE_NODE_ENDPOINT` registrations must be live (peer
+   not closed/dead). The registry stores the node handle, client-visible
+   rights, namespace scope and owner PID. With `service_register_rights`,
+   requested client rights must be a subset of the endpoint's rights
+   (otherwise `FINTE_ERR_PERM`); the legacy `service_register` uses the full
+   rights. Re-registering the same name by the same owner updates the endpoint;
+   another owner cannot overwrite it (`FINTE_ERR_STATE`).
+   `service_unregister()` removes it; non-owners get `FINTE_ERR_NOENT`.
+3. **Lookup and audit.** A client calls `service_lookup("name")`, which
+   matches the caller's namespace scope, checks endpoint/Channel liveness, and
+   installs a fresh capability slot in the client Flow with the registered
+   client-visible rights (request endpoint `SEND`-only, reply endpoint
+   `RECV`-only, no `GRANT`/`CONTROL`). A process in a different namespace or
+   with no namespace capability cannot discover the service. If the service
+   peer died, lookup fails closed (`-1`) even before the supervisor
+   unregisters the name. Audit counters (`registers`, `updates`,
+   `unregisters`, `lookups`, `lookup_denied`, `owner_exits`) are exposed in
+   the kernel via `finte_service_audit_get()` and to ring 3 via syscall 221
+   (`service_audit()`); host tests and the init selftest check them.
+4. **Request/reply.** Clients send tagged data/capability requests through
+   the request endpoint and read tagged replies through the reply endpoint;
+   tag mismatch or EOF fails the RPC. Raw byte replies and capability replies
+   (`cap_send_tag`/`cap_recv_tag`) preserve the request tag. A provider can
    expose several names for request and reply directions.
-5. **Lifecycle.** When the owning process exits, all its registered names are
-   removed, registered channel endpoints are closed, and node references are
-   released before the process is reaped. Lookup fails with `-1` after
-   teardown, and clients cannot obtain stale capabilities.
+5. **Lifecycle.** When the owning process exits (before reap), all its
+   registered names are removed, registered handles are closed (an endpoint
+   close marks its peer `peer_dead`), and node references are released. A
+   service child exiting releases its server endpoints immediately, marking
+   client-facing endpoints `peer_dead` and waking blocked callers; when the
+   supervisor unregisters/drops client endpoints, the underlying Channel is
+   released and queued capabilities are released with it. Lookup fails with
+   `-1` after teardown, and clients cannot obtain stale capabilities.
 
 The native library wraps these calls in `src/user/lib/include/service.h`:
 `service_register`, `service_lookup`, `service_unregister`, `ipc_send`,
-`ipc_recv`, `cap_send` and `cap_recv`. The ABI test suite covers registration,
+`ipc_recv`, `ipc_send_tag`, `ipc_recv_tag`, `cap_send`, `cap_recv`,
+`cap_send_tag`, `cap_recv_tag`, `channel_create`, `channel_create_pair`,
+`channel_close` and `chan_info`. The ABI test suite covers registration,
 lookup, transfer, reply, fork/exec capability inheritance and owner-exit
 cleanup through `svc.elf`, `svc_client.elf`, `cap.elf`, `capexec.elf` and the
-kernel service lifecycle test.
+kernel service lifecycle test; endpoint-backed service fail-closed lookup and
+audit counters are covered by host tests and the init/driver QEMU selftests.
 
 ## Inheritance
 
@@ -311,44 +367,53 @@ service echo echo_svc.elf 2
 service fs fs_svc.elf 1
 ```
 
-Each `service <name> <program> <restart-limit>` entry creates a request channel
-and a reply channel for the service. Init registers `<name>` with client
-`SEND` rights and `<name>.reply` with client `RECV` rights in its own
-namespace/service scope (retaining full endpoint rights locally). It forks a
-service child, drops all capabilities from the child except the read-only
-namespace capability (needed for exec/read-only filesystem work) and the two
-channel capabilities, masks namespace rights to read-only and channel rights
-to `SEND|RECV`, and execs the program. Programs receive the two local channel
-cap indices as `argv[1]`/`argv[2]`. Service processes therefore have no
-console capability, no `GRANT`/`CONTROL` endpoint authority and only the
-authority their role needs:
+Each `service <name> <program> <restart-limit>` entry creates two paired
+endpoint channels: a request pair and a reply pair. Init registers `<name>`
+with client `SEND` rights and `<name>.reply` with client `RECV` rights in its
+own namespace/service scope using the client-facing endpoints (retaining
+`GRANT` locally). It forks a service child, drops all capabilities from the
+child except the read-only namespace capability (needed for exec/read-only
+filesystem work) and the two server-facing endpoint capabilities (request
+`RECV`, reply `SEND`), masks namespace rights to read-only and endpoint rights
+to `SEND|RECV`, and execs the program. Programs receive the two server
+endpoint cap indices as `argv[1]`/`argv[2]`. Service processes therefore have
+no console capability, no client-facing endpoint copies, no `GRANT`/`CONTROL`
+authority and only the authority their role needs:
 
 - `echo_svc.elf` drops the namespace capability after exec, keeps only its
-  narrowed channel endpoints, and answers `ping`/echo requests; its sandbox
-  checks confirm `open` and console writes fail.
-- `fs_svc.elf` keeps the read-only namespace capability and serves file-read
-  requests over its channels; write/create requests are denied by the
+  narrowed endpoint capabilities, echoes request tags, and answers `ping`/echo
+  requests; its sandbox checks confirm `open` and console writes fail.
+- `fs_svc.elf` keeps the read-only namespace capability and serves tagged
+  file-stat/read/stat/file-capability requests over its endpoints (tagged cap
+  replies via `cap_send_tag`); write/create requests are denied by the
   read-only namespace rights.
 
 Lifecycle behavior:
 
 - **Start:** every policy service is spawned and logged
   (`[init] <name> service started pid=N`); service registry entries are owned
-  by init so killing/restarting a child does not leave stale entries.
+  by init so killing/restarting a child does not leave stale entries. The
+  child owns only the server-facing endpoint peer; init retains the
+  client-facing endpoints for registration/lookup.
 - **Supervision:** in `mode supervise`, init polls `waitpid(..., WNOHANG)` for
-  child exits, unregisters/drops both endpoint capabilities of the dead child,
-  and restarts it up to `restart-limit`, logging restarts or limit exhaustion.
+  child exits, unregisters/drops both client-facing endpoint capabilities of
+  the dead child, and restarts it up to `restart-limit`, logging restarts or
+  limit exhaustion.
 - **Kill/restart/stop:** `SIGKILL` aborts blocked Channel/IPC waits so a
-  blocked service terminates promptly; init reaps it, unregisters both endpoint
-  names, drops its channel capabilities (closing the old endpoint) and spawns
-  a fresh service with new channels. `sigterm`/kill authority stays
+  blocked service terminates promptly; reaping releases the child endpoint
+  refs, marking the supervisor/client endpoint peer `peer_dead` and waking
+  blocked clients. Init unregisters both names, drops client endpoint
+  capabilities (releasing the underlying Channels/queued caps) and spawns a
+  fresh service with new endpoint pairs. Service lookup already fails closed
+  on peer death before unregistration. `sigterm`/kill authority stays
   parent/child based (init is the service parent); no extra ambient signal
   capability is granted.
 - **Authorization denials:** selftest starts a forked probe that drops every
-  capability and confirms path open, service lookup, channel creation and
-  console write all fail; init also confirms a looked-up client endpoint lacks
-  `GRANT` (capability transfer denied), and that echo cannot read files or
-  write console while fs cannot create/write files.
+  capability and confirms path open, service lookup, channel creation,
+  endpoint-pair creation and console write all fail; init also confirms a
+  looked-up client endpoint lacks `GRANT` (capability transfer denied), and
+  that echo cannot read files or write console while fs cannot create/write
+  files.
 - **Logging and diagnostics:** init logs lifecycle transitions, policy mode
   and denial/selftest results on the console capability; it does not need
   console input.
@@ -358,13 +423,17 @@ dedicated `make init-test` image contains a `boot-init` initrd marker; the
 kernel then launches `init.elf` as the normal startup path (no kernel shell),
 and powers off after init reports success. Failure falls back to the recovery
 shell. Arm64 direct boot runs `init.elf` with the same init role and policy,
-including the FS service file-capability/stat/denial/failure-recovery selftest.
+including the FS service file-capability/stat/denial/failure-recovery and
+endpoint close/peer-death/tag selftests.
 
-`service_register_rights()` and `channel_create()` are available through
+`service_register_rights()`, `channel_create()`, `channel_create_pair()`,
+`channel_close()`, `chan_info()`, `ipc_send_tag()`/`ipc_recv_tag()` and
+`cap_send_tag()`/`cap_recv_tag()` are available through
 `src/user/lib/include/service.h`. `make init-test` boots the dedicated image
 and checks bootstrap read-only enforcement, service RPC, authorization denials,
-kill/restart recovery, stop cleanup, `[init] PASS` and that no kernel shell
-banner/prompt appeared.
+endpoint close/peer-death/tag checks, service audit counters, service
+peer-death fail-closed lookup, kill/restart recovery, stop cleanup,
+`[init] PASS` and that no kernel shell banner/prompt appeared.
 
 ## Shell and tooling independence
 

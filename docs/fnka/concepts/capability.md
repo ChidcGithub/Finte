@@ -32,6 +32,7 @@
    | Namespace | `READ`, `WRITE`, `CONTROL`, `GRANT` |
    | Device | `MMIO`, `IRQ`, `DMA`, `QUEUE`, `RESET`, `POWER`, `CONTROL`, `GRANT` |
    | Device manager | `CONTROL`, `GRANT` |
+   | Endpoint | `SEND`, `RECV`, `CONTROL`, `GRANT` |
 
    Device resource rights (`MMIO`, `IRQ`, `DMA`, `QUEUE`, `RESET`, `POWER`)
    are an additive extension of the frozen v0.1 vocabulary for T4.3; existing
@@ -355,5 +356,10 @@ Target behavior must define:
 - `make driver-test`: restricted MMIO-only claim maps MMIO but is denied DMA,
   queue and IRQ operations; full claim exercises all resource rights, and
   owner-exit release clears grants before restart.
+- Endpoint capabilities: `make init-test`/`make driver-test` exercise paired
+  endpoint rights (server caps lack `GRANT`/`CONTROL`; client lookup caps are
+  narrowed), peer-death/close invalidation, and transfer denial when
+  `FINTE_R_GRANT` is absent; host/kernel tests cover endpoint release and
+  queued-capability cleanup.
 - No test yet for transitive revocation, move semantics or a full revocation
   domain.

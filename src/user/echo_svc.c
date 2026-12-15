@@ -17,10 +17,12 @@ int main(int argc, char **argv)
      * exec the echo service drops it and narrows both channel endpoints. */
     (void)cap_drop(0);
     (void)cap_mask_type(CAP_TYPE_CHANNEL, CAP_RIGHT_SEND | CAP_RIGHT_RECV);
+    (void)cap_mask_type(CAP_TYPE_ENDPOINT, CAP_RIGHT_SEND | CAP_RIGHT_RECV);
 
     for (;;) {
         char reqbuf[32];
-        long n = ipc_recv(req, reqbuf, sizeof(reqbuf));
+        unsigned tag = 0;
+        long n = ipc_recv_tag(req, reqbuf, sizeof(reqbuf), &tag);
         if (n < 0) {
             return 0;
         }
@@ -39,6 +41,6 @@ int main(int argc, char **argv)
             long w = write(1, "x", 1);
             reply = w < 0 ? "DENIED" : "LEAK";
         }
-        (void)ipc_send(rep, reply, strlen(reply));
+        (void)ipc_send_tag(rep, reply, strlen(reply), tag);
     }
 }

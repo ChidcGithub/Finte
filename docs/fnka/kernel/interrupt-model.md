@@ -144,6 +144,6 @@ own controller discovery and configuration:
 - arm64 `make arm64-test` / `make arm64-uefi-test`: exception vectors, GICv2,
   PPI 30 timer ticks, SGI IPIs, 4-CPU PSCI startup, per-CPU flow hits, EL0
   `svc #0` syscalls, the IPC/time/preemption `procs` demo and the expected
-  user-fault kill, in addition to the 398 core checks.
+  user-fault kill, in addition to the 422 core checks.
 - `make arm64-disk-test` / `make arm64-uefi-disk-test`: polled virtio-mmio
   block I/O with lfc1/ext4/NTFS.

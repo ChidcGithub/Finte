@@ -377,6 +377,53 @@ static void st_channels(void)
         ST(fx_try_send(cf, 0, 3, &cv, sizeof(cv)).status == FINTE_ERR_STATE);
     }
 
+    fhandle_t ea = FINTE_HANDLE_NONE;
+    fhandle_t eb = FINTE_HANDLE_NONE;
+    ST(finte_endpoint_create_pair("st-ep", 2, &ea, &eb) == 0);
+    fflow_t *efa = finte_flow_lookup(
+        finte_flow_create("st-ep-a", NULL, 1024, FINTE_PERSONA_NATIVE));
+    fflow_t *efb = finte_flow_lookup(
+        finte_flow_create("st-ep-b", NULL, 1024, FINTE_PERSONA_NATIVE));
+    ST(ea && eb && efa && efb);
+    if (ea && eb && efa && efb) {
+        ST(finte_cap_install(efa, ea, FINTE_R_SEND | FINTE_R_RECV |
+                                        FINTE_R_CONTROL) == 0);
+        ST(finte_cap_install(efb, eb, FINTE_R_SEND | FINTE_R_RECV |
+                                        FINTE_R_CONTROL) == 0);
+        ST(fx_send(efa, 0, 21, "e", 1).status == FINTE_OK);
+        fmsg_t em;
+        ST(fx_try_recv(efb, 0, &em).status == FINTE_OK);
+        ST(em.tag == 21);
+        ST(fx_chan_close(efa, 0).status == FINTE_OK);
+        fchan_info_t ei;
+        ST(fx_chan_info(efb, 0, &ei).status == FINTE_OK);
+        ST((ei.flags & FCHAN_INFO_ENDPOINT) != 0);
+        ST((ei.flags & FCHAN_INFO_PEER_CLOSED) != 0);
+        ST(fx_try_send(efb, 0, 22, "x", 1).status == FINTE_ERR_STATE);
+        ST(fx_try_recv(efb, 0, &em).status == FINTE_ERR_EOF);
+        ST(fx_cap_drop(efa, 0).status == FINTE_OK);
+        ST(fx_cap_drop(efb, 0).status == FINTE_OK);
+    }
+
+    fhandle_t da = FINTE_HANDLE_NONE;
+    fhandle_t db = FINTE_HANDLE_NONE;
+    ST(finte_endpoint_create_pair("st-epd", 2, &da, &db) == 0);
+    fflow_t *dfa = finte_flow_lookup(
+        finte_flow_create("st-epd-a", NULL, 1024, FINTE_PERSONA_NATIVE));
+    fflow_t *dfb = finte_flow_lookup(
+        finte_flow_create("st-epd-b", NULL, 1024, FINTE_PERSONA_NATIVE));
+    ST(da && db && dfa && dfb);
+    if (da && db && dfa && dfb) {
+        ST(finte_cap_install(dfa, da, FINTE_R_SEND | FINTE_R_RECV) == 0);
+        ST(finte_cap_install(dfb, db, FINTE_R_SEND | FINTE_R_RECV) == 0);
+        ST(fx_cap_drop(dfb, 0).status == FINTE_OK);
+        fchan_info_t di;
+        ST(fx_chan_info(dfa, 0, &di).status == FINTE_OK);
+        ST((di.flags & FCHAN_INFO_PEER_DEAD) != 0);
+        ST(fx_try_send(dfa, 0, 23, "x", 1).status == FINTE_ERR_STATE);
+        ST(fx_cap_drop(dfa, 0).status == FINTE_OK);
+    }
+
     fhandle_t ch2 = finte_channel_create("st-block", 2);
     fflow_t *p = finte_flow_lookup(
         finte_flow_create("st-p", &st_p_produce, 4096, FINTE_PERSONA_NATIVE));

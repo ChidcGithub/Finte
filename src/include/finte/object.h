@@ -271,6 +271,17 @@ struct fnamespace {
 #define FINTE_MAX_NAMESPACES 16
 #define FINTE_MAX_DEVICES 16
 #define FINTE_DEVICE_NAME_MAX 24
+#define FINTE_MAX_ENDPOINTS 64
+
+typedef struct fendpoint {
+    uint8_t in_use;
+    uint8_t closed;       /* local endpoint closed */
+    uint8_t peer_closed;  /* peer explicitly closed */
+    uint8_t peer_dead;    /* peer dropped/released without close */
+    fhandle_t channel;    /* underlying channel (endpoint holds one ref) */
+    fhandle_t peer;       /* non-owning peer endpoint handle */
+    fhandle_t self;
+} fendpoint_t;
 
 typedef enum {
     FINTE_DEVICE_FREE = 0,
@@ -317,6 +328,7 @@ typedef struct finte_core {
     fflow_t flows[FINTE_MAX_FLOWS];
     fthread_t threads[FINTE_MAX_THREADS];
     fchan_t channels[FINTE_MAX_CHANNELS];
+    fendpoint_t endpoints[FINTE_MAX_ENDPOINTS];
     farena_t arenas[FINTE_MAX_ARENAS];
     ffile_t files[FINTE_MAX_FILES];
     fdir_t dirs[FINTE_MAX_DIRS];
@@ -341,6 +353,13 @@ int finte_is_initialized(void);
 /* Node factories. Each returns a handle; caps are how authority is obtained. */
 fhandle_t finte_console_create(const char *name);
 fhandle_t finte_channel_create(const char *name, uint16_t capacity);
+/* Create a paired endpoint view over one new channel. out_a/out_b are
+ * returned with zero owned references, like finte_channel_create; endpoint
+ * nodes hold references to the underlying channel. */
+int finte_endpoint_create_pair(const char *name, uint16_t capacity,
+                               fhandle_t *out_a, fhandle_t *out_b);
+void finte_endpoint_release(fendpoint_t *ep);
+int finte_endpoint_is_live(fhandle_t h);
 fhandle_t finte_arena_create(const char *name, size_t bytes);
 fhandle_t finte_file_create(const char *name, const void *data, size_t size);
 fhandle_t finte_dir_create(const char *name);

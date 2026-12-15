@@ -184,9 +184,10 @@ Do not claim cross-architecture parity until the corresponding tests exist.
   open-file descriptions, mmap, file-backed mmap, COW fork, waitpid, exec,
   signal masks/sigset, job control, process groups, SIGALRM timers, cap
   transfer, service registry, ET_DYN load, churn, blocked-flow abort),
-  user-space init/service supervisor checks (`[init] PASS`, `arm64 user:
+  user-space init/service supervisor checks (`[init] PASS`, including paired
+  endpoint close/peer-death/tag and service fail-closed checks, `arm64 user:
   init.elf PASS`), 4-CPU Serial/Parallel/shared-Fuel Flow checks (`arm64 smp
-  flow: serial=OK parallel=OK fuel=OK status=OK max=4 cpus=f`) and 398 core
+  flow: serial=OK parallel=OK fuel=OK status=OK max=4 cpus=f`) and 422 core
   checks (9 sections), PASS.
 - `make arm64-uefi-test`: AAVMF ISO, boot protocol v1, PMM, MMU, GICv2, timer
   ticks, 4 CPUs, `hits=2/2/2/2`, `init.elf`, `procs` and the full ABI suite,

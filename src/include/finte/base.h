@@ -174,7 +174,8 @@ typedef enum {
     FINTE_NODE_NAMESPACE = 7,
     FINTE_NODE_FLOW_GROUP = 8,
     FINTE_NODE_DEVICE = 9,
-    FINTE_NODE_DEVMGR = 10
+    FINTE_NODE_DEVMGR = 10,
+    FINTE_NODE_ENDPOINT = 11
 } fnode_type_t;
 
 /* Messages are deliberately small and fixed-size. Bulk data moves by passing

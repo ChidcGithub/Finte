@@ -29,6 +29,11 @@ for pat in \
     '\[init\] fs write-denial=OK' \
     '\[init\] service grant-denial=OK' \
     '\[init\] auth probe=OK' \
+    '\[init\] endpoint close=OK' \
+    '\[init\] endpoint peer-death=OK' \
+    '\[init\] endpoint tags/caps=OK' \
+    '\[init\] service audit=OK' \
+    '\[init\] service peer-death=OK' \
     '\[init\] fs cap RPC OK' \
     '\[init\] fs cap-readonly=OK' \
     '\[init\] fs escape-denial=OK' \

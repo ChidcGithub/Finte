@@ -241,9 +241,22 @@ Native ring-3 additions for the user-space init/service manager:
 - syscall `15` (`SERVICE_REG`) accepts an optional `a3` client-rights mask so a
   supervisor can register a channel endpoint exposing only `SEND`/`RECV` to
   lookup callers while retaining `GRANT` locally (`service_register_rights`);
-- syscall `214` (`CHAN_CREATE`) creates a channel endpoint capability for a
+- syscall `214` (`CHAN_CREATE`) creates a raw channel capability for a
   process holding a readable namespace capability (default rights
   `SEND|RECV|GRANT|CONTROL`, bounded capacity);
+- syscalls `215`/`216` (`IPC_SEND_TAG`/`IPC_RECV_TAG`) send/receive a tagged
+  message (32-bit tag; `IPC_SEND_CAP`/`IPC_RECV_CAP` also carry/read an
+  optional tag) for request/reply correlation;
+- syscall `218` (`CHAN_ENDPOINT_CREATE`) creates a paired endpoint channel
+  (two `FINTE_NODE_ENDPOINT` capabilities with explicit rights and an output
+  `int pair[2]`); syscall `217` (`CHAN_INFO`) reports queue counts and
+  endpoint flags (`FCHAN_INFO_ENDPOINT`, `FCHAN_INFO_PEER_CLOSED`,
+  `FCHAN_INFO_PEER_DEAD`); syscall `219` (`CHAN_CLOSE`) closes a raw Channel
+  or one endpoint (peer observes close; endpoint release without close reports
+  peer death). Service lookup requires a readable namespace scope and fails
+  closed for dead endpoints; syscall `221` (`SERVICE_AUDIT`) copies the
+  service register/update/unregister/lookup/denial/owner-exit counters to
+  user space (`service_audit()`);
 - filesystem service primitives `250` (`FS_NS_ROOT`), `251` (`FS_OPEN`),
   `252` (`FS_STAT`) and `253` (`FD_FROM_CAP`): a ring-3 filesystem service
   holds a namespace capability, normalizes paths itself, and obtains

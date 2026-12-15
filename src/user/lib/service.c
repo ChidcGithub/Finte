@@ -10,6 +10,12 @@
 #define SYS_IPC_SEND_CAP  212
 #define SYS_IPC_RECV_CAP  213
 #define SYS_CHAN_CREATE   214
+#define SYS_IPC_SEND_TAG  215
+#define SYS_IPC_RECV_TAG  216
+#define SYS_CHAN_INFO     217
+#define SYS_CHAN_ENDPOINT_CREATE 218
+#define SYS_CHAN_CLOSE    219
+#define SYS_SERVICE_AUDIT 221
 #define SYS_FS_NS_ROOT    250
 #define SYS_FS_OPEN       251
 #define SYS_FS_STAT       252
@@ -41,6 +47,39 @@ int channel_create_rights(unsigned rights, unsigned capacity)
 int channel_create(void)
 {
     return channel_create_rights(0, 0);
+}
+
+int channel_create_pair(unsigned rights_a, unsigned rights_b,
+                        unsigned capacity, int *first, int *second)
+{
+    int pair[2] = { -1, -1 };
+    long r = fuser_syscall6(SYS_CHAN_ENDPOINT_CREATE, (long)rights_a,
+                            (long)rights_b, (long)capacity, (long)pair, 0, 0);
+    if (r < 0) {
+        return -1;
+    }
+    if (first) {
+        *first = pair[0];
+    }
+    if (second) {
+        *second = pair[1];
+    }
+    return 0;
+}
+
+int channel_close(int cap)
+{
+    long r = fuser_syscall(SYS_CHAN_CLOSE, cap, 0, 0);
+    return r < 0 ? -1 : (int)r;
+}
+
+int chan_info(int cap, chan_info_t *out)
+{
+    if (!out) {
+        return -1;
+    }
+    long r = fuser_syscall(SYS_CHAN_INFO, cap, (long)out, 0);
+    return r < 0 ? -1 : (int)r;
 }
 
 int fs_ns_root(int ns_cap, char *buf, size_t len)
@@ -103,12 +142,30 @@ int service_unregister(const char *name)
     return (int)fuser_syscall(SYS_SERVICE_UNREG, (long)name, len, 0);
 }
 
+int service_audit(service_audit_t *out)
+{
+    if (!out) {
+        return -1;
+    }
+    long r = fuser_syscall(SYS_SERVICE_AUDIT, (long)out, 0, 0);
+    return r < 0 ? -1 : (int)r;
+}
+
 long ipc_send(int cap, const void *buf, size_t len)
 {
     if (!buf && len) {
         return -1;
     }
     return fuser_syscall(SYS_IPC_SEND, cap, (long)buf, (long)len);
+}
+
+long ipc_send_tag(int cap, const void *buf, size_t len, unsigned tag)
+{
+    if (!buf && len) {
+        return -1;
+    }
+    return fuser_syscall6(SYS_IPC_SEND_TAG, cap, (long)buf, (long)len,
+                          (long)tag, 0, 0);
 }
 
 long ipc_recv(int cap, void *buf, size_t len)
@@ -119,15 +176,36 @@ long ipc_recv(int cap, void *buf, size_t len)
     return fuser_syscall(SYS_IPC_RECV, cap, (long)buf, (long)len);
 }
 
+long ipc_recv_tag(int cap, void *buf, size_t len, unsigned *tag)
+{
+    if (!buf && len) {
+        return -1;
+    }
+    return fuser_syscall6(SYS_IPC_RECV_TAG, cap, (long)buf, (long)len,
+                          (long)tag, 0, 0);
+}
+
 int cap_send(int channel_cap, int cap)
 {
-    long r = fuser_syscall(SYS_IPC_SEND_CAP, channel_cap, cap, 0);
+    return cap_send_tag(channel_cap, cap, 0);
+}
+
+int cap_send_tag(int channel_cap, int cap, unsigned tag)
+{
+    long r = fuser_syscall6(SYS_IPC_SEND_CAP, channel_cap, cap, (long)tag,
+                            0, 0, 0);
     return r < 0 ? -1 : 0;
 }
 
 int cap_recv(int channel_cap)
 {
-    return (int)fuser_syscall(SYS_IPC_RECV_CAP, channel_cap, 0, 0);
+    return cap_recv_tag(channel_cap, 0);
+}
+
+int cap_recv_tag(int channel_cap, unsigned *tag)
+{
+    return (int)fuser_syscall6(SYS_IPC_RECV_CAP, channel_cap, (long)tag,
+                               0, 0, 0, 0);
 }
 
 int cap_drop(int cap)

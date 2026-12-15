@@ -39,6 +39,9 @@ static uint32_t cap_allowed_rights(uint16_t type)
         return FINTE_R_DEVICE_RES | FINTE_R_CONTROL | FINTE_R_GRANT;
     case FINTE_NODE_DEVMGR:
         return FINTE_R_CONTROL | FINTE_R_GRANT;
+    case FINTE_NODE_ENDPOINT:
+        return FINTE_R_SEND | FINTE_R_RECV | FINTE_R_CONTROL |
+               FINTE_R_GRANT;
     default:
         return FINTE_R_ALL;
     }

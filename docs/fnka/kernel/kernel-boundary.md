@@ -196,3 +196,7 @@ services, not the interrupt controller, timer or boot console.
   device rights, restricted-rights denial, DMA confinement/fault and
   kill/restart resource release/reclaim; no hardware user-space IRQ delivery
   test yet.
+- `make init-test`/host/kernel/arm64 init: paired endpoint capabilities,
+  independent close/peer-death notification, tagged request/reply correlation,
+  namespace-scoped fail-closed service lookup, owner replacement rules, audit
+  counters and queued-capability release on Channel destruction.
