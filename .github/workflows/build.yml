@@ -126,6 +126,10 @@ jobs:
         run: make capacity-test
       - name: Run x86 process ABI test
         run: make abi-test
+      - name: Run user-space shell pipeline test
+        run: make usersh-test
+      - name: Run Linux 1.0 a.out test
+        run: make aout-test
       - name: Run polled NVMe test
         run: make nvme-test
       - name: Run NVMe test through VT-d

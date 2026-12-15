@@ -1495,12 +1495,20 @@ static void cmd_linux(const sh_ctx_t *ctx)
 {
     const char *name = sh_arg(ctx, 1);
     if (!name || !*name) {
-        sh_puts("usage: linux <elf>  (static-pie Linux binary in the ramdisk)\n");
+        sh_puts("usage: linux <file> [args...]\n");
         return;
     }
     sh_sync();
-    int rc = finte_usermode_linux_run_as(name, finte_account_uid(),
+    int rc;
+    if (ctx->argc > 2) {
+        rc = finte_usermode_linux_run_args_as(name, finte_account_uid(),
+                                              finte_account_gid(),
+                                              ctx->argc - 1,
+                                              &ctx->argv[1]);
+    } else {
+        rc = finte_usermode_linux_run_as(name, finte_account_uid(),
                                          finte_account_gid());
+    }
     if (rc != 0) {
         sh_printf("linux: %s\n", finte_disk_error(rc));
         return;
@@ -2431,6 +2439,20 @@ void finte_shell_run(const fboot_info_t *bi)
     g_sh_flow = &shell_flow;
     finte_account_reset();
     finte_strlcpy(g_cwd, "/", sizeof(g_cwd));
+
+    if (finte_initrd_find("usersh") >= 0) {
+        int mrc = finte_disk_mount("hd1p1", "/", 0);
+        if (mrc != 0) {
+            sh_printf("[usersh] root mount failed: %s\n",
+                      finte_disk_error(mrc));
+        }
+        sh_puts("[usersh] starting sh.elf in ring 3\n");
+        char *shargv[] = { (char *)"sh", NULL };
+        int urc = finte_usermode_run_args_as("sh.elf", 0, 0, 1, shargv);
+        (void)finte_disk_sync();
+        sh_printf("[usersh] sh exited (%s)\n", finte_disk_error(urc));
+        sh_puts("falling back to kernel shell\n");
+    }
 
     for (;;) {
         int n = sh_readline(SH_CYAN "finte>" SH_RESET " ", line, sizeof(line));

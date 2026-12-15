@@ -2,6 +2,24 @@
 
 Short notes only. GitHub releases carry the per-commit changes.
 
+## 2026-12-15 — User-space shell, pipes and Linux 1.0 a.out
+- Added shared byte-stream pipes, `dup`/`dup2`/`fcntl`, native console
+  input, relative path resolution to a mounted root, `sync`, and
+  `exec_args(path, argv, argc)` to the native ABI.
+- Added the native `src/user/sh.c` shell with pipelines and `<`/`>`
+  redirection; `wc` and `ucat` now read stdin when no path is given.
+- `make usersh-test` boots straight into `sh.elf` and runs
+  `ucat hello.txt | wc > counts.txt` on an lfc1 root, then verifies the
+  persisted result on a second boot.
+- Added Linux 1.0 i386 `a.out` support: OMAGIC/ZMAGIC/QMAGIC loading, compat
+  mode entry, the historical `int 0x80` ABI and `create_tables()` stack,
+  fixed-address a.out shared libraries via `uselib`, and 32-bit page-table
+  windows for text, libraries and stack.
+- `make aout-test` runs unmodified 1994 SLS 1.05 `echo`, `cal` and `hexdump`
+  with their original `ld.so` and `libc.so.4.5.23`, plus generated QMAGIC
+  probes covering timer preemption in compatibility mode.
+- Added `--cat PATH` to `tools/lfc1ck.py` for inspecting persisted files.
+
 ## 2026-12-06 — Native user library
 - Added `build/libfinte.a` for the native ABI: freestanding string functions,
   `printf`/`snprintf`, a first-fit `malloc`/`free`/`calloc`/`realloc`,

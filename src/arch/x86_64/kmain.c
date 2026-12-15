@@ -51,6 +51,9 @@ static void pmm_boot_reserve(const fboot_info_t *bi)
     if (pmm_init(bi, 0x1000000ull, 0x40000000ull) != 0) {
         return;
     }
+    /* Keep 16-64 MiB free of kernel allocations: 32-bit compatibility
+     * processes map their fixed a.out text, data and shared libraries there. */
+    (void)pmm_reserve(0x01000000ull, 0x03000000ull);
     uint64_t kbase = FINTE_KERNEL_BASE;
     uint64_t kend = (uint64_t)(uintptr_t)__kernel_end;
     if (kend > kbase) {

@@ -97,6 +97,22 @@ def parse_dir(img, start, size, depth, ranges, errors, version):
     return d
 
 
+def find_entry(root, path):
+    parts = [p for p in path.split("/") if p]
+    cur = root
+    for part in parts:
+        nxt = None
+        for child in cur.entries:
+            name = child.name.decode("utf-8", "replace")
+            if name == part:
+                nxt = child
+                break
+        if nxt is None:
+            return None
+        cur = nxt
+    return cur
+
+
 def check_ranges(ranges, errors):
     ranges = sorted(ranges)
     for (a_start, a_end, a_name), (b_start, b_end, b_name) in zip(
@@ -111,6 +127,8 @@ def main():
     ap.add_argument("--list", action="store_true")
     ap.add_argument("--compact", metavar="OUT",
                     help="write a compacted copy to OUT")
+    ap.add_argument("--cat", metavar="PATH",
+                    help="write a file's bytes to stdout")
     args = ap.parse_args()
 
     with open(args.image, "rb") as f:
@@ -197,6 +215,13 @@ def main():
             if size == 0 or target < rd32(sb, 24) or \
                     target * SECTOR + size > journal_start * SECTOR:
                 errors.append("lfc1 data journal target is outside the data area")
+    if args.cat and root is not None:
+        ent = find_entry(root, args.cat)
+        if ent is None or ent.is_dir:
+            print(f"lfc1ck: no such file: {args.cat}", file=sys.stderr)
+            return 1
+        sys.stdout.buffer.write(ent.data)
+        return 1 if errors else 0
     if args.list and root is not None:
         mklfc1.print_tree(root)
     if errors:

@@ -18,7 +18,8 @@ typedef struct x86_as {
     uint64_t *pml4;
     uint64_t *pdpt;
     uint64_t *user_pd;
-    uint64_t *low_pd;
+    uint64_t *low_pd;     /* PDPT[0], 0..1 GiB */
+    uint64_t *compat_pd[2]; /* PDPT[1..2], 1..3 GiB for 32-bit processes */
 } x86_as_t;
 
 static uint64_t g_kernel_pd[4][512] __attribute__((aligned(4096)));
@@ -27,6 +28,8 @@ static uint64_t g_kernel_cr3;
 static int g_nxe_ready[FINTE_MAX_CPUS];
 
 extern void um_enter(uint64_t rip, uint64_t rsp, uint64_t flags)
+    __attribute__((noreturn));
+extern void um_enter_compat(uint64_t rip, uint64_t rsp, uint64_t flags)
     __attribute__((noreturn));
 extern void um_enter_frame(void *frame, uint64_t kstack_top)
     __attribute__((noreturn));
@@ -92,7 +95,58 @@ static uint64_t *proc_pte(faddr_space_t *as, uint64_t va, int create)
     x86_as_t *a = (x86_as_t *)as->arch;
     uint32_t pdi = (uint32_t)((va >> 21) & 0x1FFu);
     if (va < FPROC_USER_BASE) {
-        if (va < FPROC_LOW_USER_BASE || va >= FPROC_LOW_USER_LIMIT) {
+        /* 32-bit Linux personality layout: keep the kernel's 1 GiB identity
+         * map visible for usable RAM, and overlay the ranges old binaries use
+         * for text/data, a.out shared libraries (1-3 GiB) and the stack. */
+        if (va >= 0x40000000ull && va < 0xC0000000ull) {
+            uint32_t idx = (uint32_t)(va >> 30); /* 1 or 2 */
+            uint64_t **slot = &a->compat_pd[idx - 1u];
+            if (!*slot) {
+                if (!create) {
+                    return NULL;
+                }
+                *slot = (uint64_t *)finte_as_alloc_page(as);
+                if (!*slot) {
+                    return NULL;
+                }
+                finte_memcpy(*slot, g_kernel_pd[idx], 4096);
+                a->pdpt[idx] = ptr_phys(*slot) | PTE_P | PTE_RW | PTE_US;
+            }
+            uint64_t *pd = *slot;
+            uint64_t pde = pd[pdi];
+            if (pde & PTE_PS) {
+                if (!create) {
+                    return NULL;
+                }
+                uint64_t *pt = (uint64_t *)finte_as_alloc_page(as);
+                if (!pt) {
+                    return NULL;
+                }
+                uint64_t base = pde & PTE_ADDR;
+                uint64_t flags = pde & (PTE_P | PTE_RW | PTE_PWT | PTE_PCD |
+                                       PTE_NX);
+                for (uint32_t i = 0; i < 512; i++) {
+                    pt[i] = (base + (uint64_t)i * 4096u) | flags;
+                }
+                pd[pdi] = ptr_phys(pt) | PTE_P | PTE_RW | PTE_US;
+                pde = pd[pdi];
+            }
+            if ((pde & PTE_P) == 0) {
+                if (!create) {
+                    return NULL;
+                }
+                uint64_t *pt = (uint64_t *)finte_as_alloc_page(as);
+                if (!pt) {
+                    return NULL;
+                }
+                finte_memset(pt, 0, 4096);
+                pd[pdi] = ptr_phys(pt) | PTE_P | PTE_RW | PTE_US;
+                pde = pd[pdi];
+            }
+            uint64_t *pt = (uint64_t *)(uintptr_t)(pde & PTE_ADDR);
+            return &pt[(va >> 12) & 0x1FFu];
+        }
+        if (va >= FPROC_COMPAT_USER_LIMIT) {
             return NULL;
         }
         if (!a->low_pd) {
@@ -247,22 +301,26 @@ static int x86_space_clone(faddr_space_t *dst, faddr_space_t *src)
             }
         }
     }
-    if (sa->low_pd) {
-        x86_as_t *da = (x86_as_t *)dst->arch;
-        da->low_pd = (uint64_t *)finte_as_alloc_page(dst);
-        if (!da->low_pd) {
+    x86_as_t *da = (x86_as_t *)dst->arch;
+    for (int pdidx = 0; pdidx < 3; pdidx++) {
+        uint64_t *src_pd = pdidx == 0 ? sa->low_pd
+                                      : sa->compat_pd[pdidx - 1];
+        if (!src_pd) {
+            continue;
+        }
+        uint64_t *dst_pd = (uint64_t *)finte_as_alloc_page(dst);
+        if (!dst_pd) {
             return -1;
         }
-        /* The low page directory covers the kernel's 1 GiB identity map.
-         * Only the 4-16 MiB ET_EXEC window contains user pages; share every
-         * supervisor table outside it instead of duplicating hundreds of
-         * kernel page tables on each fork. */
-        finte_memcpy(da->low_pd, sa->low_pd, 4096);
-        da->pdpt[0] = ptr_phys(da->low_pd) | PTE_P | PTE_RW | PTE_US;
-        uint32_t first = (uint32_t)(FPROC_LOW_USER_BASE >> 21);
-        uint32_t last = (uint32_t)((FPROC_LOW_USER_LIMIT - 1u) >> 21);
-        for (uint32_t pdi = first; pdi <= last; pdi++) {
-            uint64_t pde = sa->low_pd[pdi];
+        if (pdidx == 0) {
+            da->low_pd = dst_pd;
+        } else {
+            da->compat_pd[pdidx - 1] = dst_pd;
+        }
+        finte_memcpy(dst_pd, src_pd, 4096);
+        da->pdpt[pdidx] = ptr_phys(dst_pd) | PTE_P | PTE_RW | PTE_US;
+        for (uint32_t pdi = 0; pdi < 512; pdi++) {
+            uint64_t pde = src_pd[pdi];
             if ((pde & PTE_P) == 0 || (pde & PTE_PS)) {
                 continue;
             }
@@ -272,7 +330,7 @@ static int x86_space_clone(faddr_space_t *dst, faddr_space_t *src)
                 return -1;
             }
             finte_memset(dpt, 0, 4096);
-            da->low_pd[pdi] = ptr_phys(dpt) | PTE_P | PTE_RW | PTE_US;
+            dst_pd[pdi] = ptr_phys(dpt) | PTE_P | PTE_RW | PTE_US;
             for (uint32_t i = 0; i < 512; i++) {
                 uint64_t pte = pt[i];
                 if ((pte & PTE_P) == 0) {
@@ -282,7 +340,8 @@ static int x86_space_clone(faddr_space_t *dst, faddr_space_t *src)
                     dpt[i] = pte;
                     continue;
                 }
-                uint64_t va = (uint64_t)pdi * 0x200000ull +
+                uint64_t va = ((uint64_t)pdidx << 30) +
+                              (uint64_t)pdi * 0x200000ull +
                               (uint64_t)i * 4096ull;
                 uint64_t pa = pte & PTE_ADDR;
                 uint32_t pte_prot = prot_from_pte(pte);
@@ -405,6 +464,11 @@ static void x86_enter_user(uint64_t entry, uint64_t usp, uint64_t kstack_top)
     ensure_nxe();
     usermode_prepare_cpu(hal_cpu_self()->id);
     hal_user_bind_stack((void *)(uintptr_t)kstack_top);
+    fflow_t *f = finte_flow_current();
+    fproc_t *p = (f && f->user) ? (fproc_t *)f->user : NULL;
+    if (p && p->abi32) {
+        um_enter_compat(entry & 0xFFFFFFFFu, usp & 0xFFFFFFFFu, 0x202u);
+    }
     um_enter(entry, usp, 0x202u);
 }
 

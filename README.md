@@ -27,7 +27,8 @@ Finte is a from-scratch x86_64/arm64 system core and a small CLI OS. It has its 
 - **Disk manager** with MBR/GPT partitions, ATA PIO (BIOS), AHCI (UEFI; firmware Block I/O only if `fw_services`), writable **lfc1 v5** with mode/uid/gid/mtime metadata, a data redo record and incremental sync, writable **ext4** for extent volumes with a clean journal, writable **FAT32**, and writable **NTFS** files (resident and allocated non-resident data). An 8-entry read cache, superblock-last sync, host `lfc1ck.py` validation/compaction, and capability-backed file handles.
 - **Networking**: PCI configuration space discovery of the AMD PCnet-PCI NIC, a polled Ethernet driver, ARP, IPv4, ICMP echo, a DHCP client, DNS A-record resolution, IPv6 link-local addressing, NDP neighbor solicitation/advertisement, and TCP/UDP sockets over both families, including TCP listeners and loopback delivery. The shell's `net` command prints the MAC/address, runs DHCP or configures a static IPv4 address, sets the resolver, resolves host names, resolves ARP, pings, and runs a TCP exchange. Native `socket`/`bind`/`connect`/`sendto`/`recvfrom`/`recvmsg`/`poll` syscalls expose TCP and UDP to user programs; the Linux persona also has `listen`/`accept`/`accept4` and AF_INET6, so a musl program can run IPv4 or IPv6 loopback servers. `netuser` and `netudp` run ring-3 clients (`user net.elf`, `user udp.c`). `make net-test` obtains a QEMU DHCP lease, then runs both clients against host loopback peers; `make linux-test` runs musl IPv4 TCP, IPv6 TCP/UDP and `getaddrinfo` checks; `make net-iommu-test` runs the same exchange with the NIC behind a VT-d second-level domain.
 - **Static and dynamic Linux userspace**: the `linux` shell command runs real static-pie musl binaries and dynamically linked musl binaries in a private ring-3 address space with a Linux initial stack/auxv, `syscall` entry, FS-based TLS, `clone(CLONE_VM)` threads and a scheduler-backed `futex` wait/wake queue. `openat`/`read`/`fstat` and file-backed `mmap` work against initrd and disk files; `execve` replaces the image, standard non-PIE ET_EXEC images load at `0x400000`, and `PT_INTERP` loads `/lib/ld-musl-x86_64.so.1` from the mounted disk, the musl loader opens/maps `/lib/libfoo.so` through the file-backed syscalls and finds `/opt/finte/lib/libbar.so` through `/etc/ld-musl-x86_64.path`, and the initial stack top is randomized over a 16 MiB window. `make linux-test` validates a musl hello (TLS/malloc/clock/getrandom/file mmap), an `execve` transition, dynamic, shared-library and non-PIE+configured-path musl programs, a `pthread_create`/`pthread_join`, a `fork`/`wait4`/`SIGUSR1` exchange, `SA_SIGINFO`/`sigaltstack`, a two-waiter `FUTEX_WAIT`/`FUTEX_WAKE` contention test, and a musl `getaddrinfo`/UDP exchange. This is separate from the older capability-flow `compat` persona.
-- **Native user library**: `build/libfinte.a` provides freestanding string, formatted-output, malloc/free, file and syscall wrappers plus a `crt0` that calls `main(argc, argv)`. It is linked into the native x86_64 and arm64 ABI programs; `src/user/libc.c` exercises it in the `abi` suite and reports `libc=OK`. The `wc <path>` shell command runs the native `wc.elf` app, which counts lines, words and bytes through the library. See [docs/userlib.md](docs/userlib.md).
+- **Linux 1.0 i386 a.out binaries**: `linux <file> [args...]` detects OMAGIC/ZMAGIC/QMAGIC `a.out` images and enters 32-bit compatibility mode through `int 0x80` with the Linux 1.0 syscall numbers and stack layout. `uselib` loads fixed-address a.out shared libraries, so unmodified 1994 SLS 1.05 binaries (`echo`, `cal`, `hexdump`) run with their original `ld.so` and `libc.so.4.5.23`. `make aout-test` checks those binaries plus generated QMAGIC probes, including timer preemption in compatibility mode. The same `linux` command still handles x86_64 static/dynamic musl ELF binaries. See [docs/compat.md](docs/compat.md).
+- **Native user library and user-space shell**: `build/libfinte.a` provides freestanding string, formatted-output, malloc/free, file, pipe, process and syscall wrappers plus a `crt0` that calls `main(argc, argv)`. It is linked into the native x86_64 and arm64 ABI programs; `src/user/libc.c` exercises it in the `abi` suite and reports `libc=OK`. The native `wc` and `ucat` apps read files or stdin; `src/user/sh.c` is a user-space shell with pipelines, redirection, `fork`/`exec_args`/`waitpid`, `sync` and `exit`. `make usersh-test` boots straight into `sh.elf`, runs `ucat hello.txt | wc > counts.txt`, syncs, and proves the file survives a reboot (`wc: stdin lines=3 words=18 bytes=103`). See [docs/userlib.md](docs/userlib.md).
 - **Shell** with `cd`/`pwd`, `write`, `mkdir`, `rm`, `touch`, `cp`, `mv`, `head`, `tail`, `wc`, `hexdump`, `tree`, `df`, `sync`, history, arrows, home/end/delete and tab completion, in addition to the diagnostic commands.
 - **Accounts and sessions**: `/etc/passwd` and `/etc/shadow` (SHA-256 passwords), `login`/`logout`/`id`/`whoami`, per-session uid/gid, home-directory selection, and owner/group/other checks on shell file operations. New files and directories inherit the session owner on lfc1/ext4; FAT/NTFS do not store POSIX ownership. `make account-test` boots a two-user lfc1 image and proves that neither user can read, list or write the other's home.
 - **Timer preemption**: PIT at 100 Hz on the x86 BSP, calibrated LAPIC timers on x86 APs, and the AArch64 generic timer through GICv2 PPI 30. Flows run with interrupts enabled; the scheduler and verb dispatcher run with them off. The `preempt` command proves two non-yielding flows make progress.
@@ -100,6 +101,8 @@ make install-test   # installer dry-run, write and boot-area backup
 make capacity-test  # 2000 files, 12 MiB file, 82 KiB dir, fragmentation
 make linux-test     # musl hello/execve/pthread + getaddrinfo/UDP in QEMU
 make linux-fixtures # rebuild those fixtures with musl-gcc (optional)
+make usersh-test    # boot native sh.elf, pipe ucat|wc > counts.txt, verify reboot
+make aout-test      # original 1994 SLS 1.05 a.out binaries + libc/ld.so
 make qemu-disk-test      # BIOS + ATA PIO + three filesystems
 make qemu-uefi-disk-test # UEFI + AHCI + three filesystems
 make qemu-uefi-disk-iommu-test # same AHCI disk test with VT-d enabled
@@ -510,7 +513,15 @@ on bare metal.
 Futex waiters block in a scheduler queue and `FUTEX_WAKE` removes and wakes
 matching waiters. The capability-flow persona continues to run as a kernel
 flow with a read-only RAMFS, while the ELF path uses a private ring-3 address
-space. See [docs/compat.md](docs/compat.md) for the exact table and limits.
+space.
+
+The same `linux` command also runs Linux 1.0 i386 `a.out` binaries in
+compatibility mode: OMAGIC, ZMAGIC and QMAGIC images, the Linux 1.0
+`int 0x80` ABI and stack layout, and `uselib` a.out shared libraries at their
+fixed addresses. `make aout-test` runs unmodified 1994 SLS 1.05 `echo`, `cal`
+and `hexdump` with the original `/lib/ld.so` and `/lib/libc.so.4.5.23`.
+Compat signals, `readdir`, `select` and `execve` of a.out images remain
+limits. See [docs/compat.md](docs/compat.md) for the exact table and limits.
 
 ## Performance
 
@@ -761,7 +772,7 @@ run-gui.ps1          windowed QEMU launcher for Windows (BIOS/UEFI)
 - [Disk manager](docs/disk.md) — block devices, MBR/GPT, NTFS/ext4/lfc1, and the lfc1 format.
 - [Architecture](docs/architecture.md) — objects, flows, scheduling, boot path, design trade-offs.
 - [ABI](docs/abi.md) — handles, capabilities, verbs, messages, errors.
-- [Native user library](docs/userlib.md) — strings, stdio, malloc, file wrappers, crt0 and limits.
+- [Native user library](docs/userlib.md) — strings, stdio, malloc, pipes, process wrappers, crt0 and limits.
 - [Linux persona](docs/compat.md) — syscall coverage, semantics, limits.
 - [Performance](docs/performance.md) — methodology, numbers, what is and isn't measured.
 - [Bootloader](docs/bootloader.md) — own BIOS/UEFI boot path, hybrid image, Rufus.

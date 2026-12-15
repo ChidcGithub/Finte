@@ -98,7 +98,7 @@ ARM64_OBJ := $(patsubst %.c,$(BUILD)/arm64/obj/%.o,$(ARM64_SRC)) \
         ext4-write-test ntfs-write-test qemu-ntfs-write-test net-test \
         account-test net-iommu-test fat-test recovery-test sign-loader signed-images \
         update-test iommu-test install-test capacity-test linux-test linux-fixtures \
-        user clean FORCE \
+        user clean FORCE usersh-test aout-test \
         arm64 arm64-test arm64-uefi-test arm64-disk-test arm64-uefi-disk-test \
         abi-test qemu-arm64 images iso vmware nvme-test nvme-iommu-test \
         xhci-test xhci-iommu-test
@@ -332,7 +332,7 @@ $(BUILD)/%.elf: src/user/%.c src/user/syscall.h src/user/user.ld \
                 $(BUILD)/libfinte.a
 	@mkdir -p $(BUILD)
 	$(CC) $(USER_CFLAGS) -c $< -o $(BUILD)/$*.o
-	$(LD) -m elf_x86_64 -s $(if $(filter libc wc ucat,$*),--gc-sections -z max-page-size=0x10) \
+	$(LD) -m elf_x86_64 -s $(if $(filter libc wc ucat sh,$*),--gc-sections -z max-page-size=0x10) \
 	  -T src/user/user.ld -o $@ $(BUILD)/$*.o \
 	  $(BUILD)/libfinte.a
 
@@ -343,6 +343,97 @@ $(BUILD)/finte.img: $(BUILD)/boot.bin $(BUILD)/stage2.bin $(BUILD)/kernel64.bin 
 	  --stage2 $(BUILD)/stage2.bin --kernel $(BUILD)/kernel64.bin \
 	  --ramdisk $(BUILD)/initrd.bin --efi $(BUILD)/uefi/BOOTX64.EFI \
 	  --out $@
+
+# Dedicated image that boots straight into the native user-space sh.elf.
+$(BUILD)/usersh.marker:
+	@mkdir -p $(BUILD)
+	@printf 'sh.elf\n' > $@
+
+$(BUILD)/initrd-usersh.bin: $(wildcard src/ramdisk/*) $(BUILD)/sh.elf \
+                             $(BUILD)/ucat.elf $(BUILD)/wc.elf \
+                             $(BUILD)/usersh.marker tools/mkinitrd.py
+	$(PYTHON) tools/mkinitrd.py --dir src/ramdisk --out $@ \
+	  --extra sh.elf=$(BUILD)/sh.elf \
+	  --extra ucat.elf=$(BUILD)/ucat.elf \
+	  --extra wc.elf=$(BUILD)/wc.elf \
+	  --extra usersh=$(BUILD)/usersh.marker
+
+$(BUILD)/finte-usersh.img: $(BUILD)/boot.bin $(BUILD)/stage2.bin \
+                           $(BUILD)/kernel64.bin $(BUILD)/initrd-usersh.bin \
+                           tools/mkimage.py
+	$(PYTHON) tools/mkimage.py --boot $(BUILD)/boot.bin \
+	  --stage2 $(BUILD)/stage2.bin --kernel $(BUILD)/kernel64.bin \
+	  --ramdisk $(BUILD)/initrd-usersh.bin --esp-size-mb 0 \
+	  --pad-to 16777216 --out $@
+
+$(BUILD)/usersh-root-src/hello.txt: src/ramdisk/hello.txt
+	@mkdir -p $(dir $@)
+	cp $< $@
+
+$(BUILD)/usersh-root.img: $(BUILD)/usersh-root-src/hello.txt \
+                          tools/mk_lfc1_disk.py tools/mklfc1.py
+	$(PYTHON) tools/mk_lfc1_disk.py --source $(BUILD)/usersh-root-src \
+	  --out $@ --label USERSH --size-mb 8
+
+usersh-test: $(BUILD)/finte-usersh.img $(BUILD)/usersh-root.img
+	bash tools/retry.sh bash tools/qemu_usersh_test.sh
+
+# Linux 1.0 a.out compatibility image: original 1994 SLS 1.05 binaries plus
+# the a.out shared runtime and a minimal generated QMAGIC probe.
+AOUT_FIXTURES := tools/fixtures/linux/aout
+
+$(BUILD)/aout_hello.elf: tools/mkaout.py tools/aout_hello.S
+	$(PYTHON) tools/mkaout.py tools/aout_hello.S $@
+
+$(BUILD)/aout_spin.elf: tools/mkaout.py tools/aout_spin.S
+	$(PYTHON) tools/mkaout.py tools/aout_spin.S $@
+
+$(BUILD)/aout-root-src/hello.txt: src/ramdisk/hello.txt
+	@mkdir -p $(dir $@)
+	cp $< $@
+
+$(BUILD)/aout-root-src/aout_hello.elf: $(BUILD)/aout_hello.elf
+	@mkdir -p $(dir $@)
+	cp $< $@
+
+$(BUILD)/aout-root-src/aout_spin.elf: $(BUILD)/aout_spin.elf
+	@mkdir -p $(dir $@)
+	cp $< $@
+
+$(BUILD)/aout-root-src/echo.elf: $(AOUT_FIXTURES)/echo-sls-1.05.gz
+	@mkdir -p $(dir $@)
+	gzip -dc $< > $@
+
+$(BUILD)/aout-root-src/cal.elf: $(AOUT_FIXTURES)/cal-sls-1.05.gz
+	@mkdir -p $(dir $@)
+	gzip -dc $< > $@
+
+$(BUILD)/aout-root-src/hexdump.elf: $(AOUT_FIXTURES)/hexdump-sls-1.05.gz
+	@mkdir -p $(dir $@)
+	gzip -dc $< > $@
+
+$(BUILD)/aout-root-src/lib/ld.so: $(AOUT_FIXTURES)/ld.so-4.5.23.gz
+	@mkdir -p $(dir $@)
+	gzip -dc $< > $@
+
+$(BUILD)/aout-root-src/lib/libc.so.4: $(AOUT_FIXTURES)/libc.so.4.5.23.gz
+	@mkdir -p $(dir $@)
+	gzip -dc $< > $@
+
+$(BUILD)/aout-root.img: $(BUILD)/aout-root-src/hello.txt \
+                        $(BUILD)/aout-root-src/aout_hello.elf \
+                        $(BUILD)/aout-root-src/aout_spin.elf \
+                        $(BUILD)/aout-root-src/echo.elf \
+                        $(BUILD)/aout-root-src/cal.elf \
+                        $(BUILD)/aout-root-src/hexdump.elf \
+                        $(BUILD)/aout-root-src/lib/ld.so \
+                        $(BUILD)/aout-root-src/lib/libc.so.4 \
+                        tools/mk_lfc1_disk.py tools/mklfc1.py
+	$(PYTHON) tools/mk_lfc1_disk.py --source $(BUILD)/aout-root-src \
+	  --out $@ --label AOUT --size-mb 4
+
+aout-test: $(BUILD)/finte-bios.img $(BUILD)/aout-root.img
+	bash tools/retry.sh bash tools/qemu_aout_test.sh
 
 # Linux static-pie validation image. Kept separate from the normal image so a
 # cross-musl toolchain is only needed for this target.

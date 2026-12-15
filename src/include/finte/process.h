@@ -15,8 +15,11 @@
  * maps a private low window starting at 4 MiB for standard ET_EXEC images. */
 #define FPROC_LOW_USER_BASE    0x00400000ull
 #define FPROC_LOW_USER_LIMIT   0x01000000ull
+#define FPROC_COMPAT_USER_LIMIT 0x04000000ull
 #define FPROC_USER_BASE        0x100000000ull
 #define FPROC_STACK_TOP        0x104000000ull
+#define FPROC_COMPAT_STACK_TOP 0xBFFE0000ull
+#define FPROC_COMPAT_STACK_BYTES (64u * 4096u)
 #define FPROC_INTERP_BASE      0x106000000ull
 #define FPROC_SHARED_VA        0x108000000ull
 #define FPROC_ARENA_VA         0x10C000000ull
@@ -55,6 +58,7 @@
 #define FPROC_FD_INITRD        2u
 #define FPROC_FD_FILE          3u
 #define FPROC_FD_SOCKET        4u
+#define FPROC_FD_PIPE          5u
 
 /* Native syscalls. The existing demo numbers stay stable. */
 #define FPROC_SYS_WRITE        1
@@ -75,6 +79,9 @@
 #define FPROC_SYS_SERVICE_UNREG 17
 #define FPROC_SYS_DYNSVC       18
 #define FPROC_SYS_MMAP_FILE    19
+#define FPROC_SYS_EXEC_ARGS    20
+#define FPROC_SYS_PIPE         21
+#define FPROC_SYS_SYNC         22
 #define FPROC_SYS_MINCORE      27
 #define FPROC_SYS_MADVISE      28
 #define FPROC_SYS_DUP          32
@@ -221,6 +228,7 @@ struct fproc {
     uint8_t stop_pending;
     uint8_t stop_acked;
     uint8_t cont_pending;
+    uint8_t abi32; /* x86 compatibility-mode Linux process (a.out) */
     uint64_t timer_expire_ns;   /* absolute; 0 = disarmed */
     uint64_t timer_interval_ns; /* 0 = one-shot */
     uint64_t vtimer_left_ns;    /* ITIMER_VIRTUAL remaining CPU time */
@@ -234,6 +242,7 @@ struct fproc {
     uint64_t mmap_next;
     uint64_t linux_brk;
     uint64_t linux_brk_end;
+    uint64_t linux_end_code;
     uint64_t clear_child_tid;
     uint64_t robust_list;
     fsig_t sigs[FPROC_MAX_SIGNALS];
@@ -324,6 +333,11 @@ uint64_t finte_proc_syscall(fproc_t *p, uint64_t nr, uint64_t a0,
 /* Linux-x86_64 personality entered through the syscall instruction. */
 uint64_t finte_linux_proc_syscall(fproc_t *p, uint64_t nr,
                                   const uint64_t args[6], void *frame);
+/* Linux 1.0-era i386 a.out personality entered through compat int 0x80.
+ * Returns >= 0 or -errno in the 32-bit Linux convention. */
+int64_t finte_linux32_proc_syscall(fproc_t *p, uint32_t nr,
+                                   const uint32_t args[6], void *frame);
+int finte_proc_linux32_uselib(fproc_t *p, const char *path);
 uint64_t finte_proc_linux_clone(fproc_t *p, const uint64_t *parent_frame,
                                 uint64_t flags, uint64_t child_stack,
                                 uint64_t parent_tid, uint64_t child_tid,
@@ -366,6 +380,13 @@ uint64_t finte_proc_mmap_file_at(fproc_t *p, uint64_t fd, uint64_t len,
 int finte_proc_munmap(fproc_t *p, uint64_t addr, uint64_t len);
 int finte_proc_fd_open(fproc_t *p, const char *path, uint32_t flags);
 int finte_proc_fd_close(fproc_t *p, int fd);
+int finte_proc_fd_dup(fproc_t *p, int oldfd);
+int finte_proc_fd_dup2(fproc_t *p, int oldfd, int newfd);
+int finte_proc_fd_fcntl(fproc_t *p, int fd, int cmd, long arg);
+int finte_proc_fd_pipe(fproc_t *p, int fds[2]);
+int finte_proc_fd_readable(fproc_t *p, int fd);
+int finte_proc_fd_writable(fproc_t *p, int fd);
+int finte_proc_fd_is_pipe(fproc_t *p, int fd);
 int64_t finte_proc_fd_seek(fproc_t *p, int fd, int64_t off, int whence);
 int finte_proc_fd_size(fproc_t *p, int fd, uint64_t *size);
 int finte_proc_fd_stat(fproc_t *p, int fd, fdfs_stat_t *out);
@@ -381,6 +402,9 @@ void finte_proc_cpu_tick(uint64_t ns, int user);
 int finte_usermode_run(const char *name);
 int finte_usermode_run_args(const char *name, int argc, char *const argv[]);
 int finte_usermode_linux_run(const char *name);
+int finte_usermode_linux_run_args_as(const char *name, uint32_t uid,
+                                     uint32_t gid, int argc,
+                                     char *const argv[]);
 int finte_usermode_run_as(const char *name, uint32_t uid, uint32_t gid);
 int finte_usermode_run_args_as(const char *name, uint32_t uid, uint32_t gid,
                                int argc, char *const argv[]);

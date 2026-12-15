@@ -9,6 +9,8 @@
 #define O_CREAT  0x4
 #define O_TRUNC  0x8
 
+#define WNOHANG 1
+
 int open(const char *path, int flags);
 long read(int fd, void *buf, size_t len);
 long write(int fd, const void *buf, size_t len);
@@ -17,6 +19,13 @@ long lseek(int fd, long offset, int whence);
 void *mmap(void *addr, size_t len, int prot);
 int munmap(void *addr, size_t len);
 int getpid(void);
+int fork(void);
+int exec_args(const char *path, char *const argv[], int argc);
+int waitpid(int pid, int *status, int options);
+int pipe(int fds[2]);
+int dup(int fd);
+int dup2(int oldfd, int newfd);
+int sync(void);
 void _exit(int code) __attribute__((noreturn));
 
 #endif /* FINTE_USER_UNISTD_H */

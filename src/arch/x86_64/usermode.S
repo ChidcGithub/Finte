@@ -30,6 +30,18 @@ um_enter:
     iretq
 .size um_enter, . - um_enter
 
+.globl um_enter_compat
+.type um_enter_compat, @function
+um_enter_compat:
+    /* rdi = user EIP, rsi = user ESP, rdx = RFLAGS */
+    pushq $0x1B              /* user data selector */
+    pushq %rsi               /* user ESP, zero extended */
+    pushq %rdx               /* RFLAGS */
+    pushq $0x3B              /* 32-bit user CS descriptor */
+    pushq %rdi               /* user EIP */
+    iretq
+.size um_enter_compat, . - um_enter_compat
+
 .globl isr128
 .type isr128, @function
 isr128:

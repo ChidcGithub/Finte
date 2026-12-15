@@ -9,7 +9,14 @@
 #define SYS_MMAP     7
 #define SYS_MUNMAP   8
 #define SYS_WRITE_FD 14
+#define SYS_EXEC_ARGS 20
+#define SYS_PIPE     21
+#define SYS_SYNC     22
+#define SYS_DUP      32
+#define SYS_DUP2     33
 #define SYS_GETPID   39
+#define SYS_WAITPID  40
+#define SYS_FORK     9
 #define SYS_EXIT     60
 
 int open(const char *path, int flags)
@@ -55,6 +62,46 @@ int munmap(void *addr, size_t len)
 int getpid(void)
 {
     return (int)fuser_syscall(SYS_GETPID, 0, 0, 0);
+}
+
+int fork(void)
+{
+    return (int)fuser_syscall(SYS_FORK, 0, 0, 0);
+}
+
+int exec_args(const char *path, char *const argv[], int argc)
+{
+    if (!path) {
+        return -1;
+    }
+    long len = (long)strlen(path);
+    return (int)fuser_syscall6(SYS_EXEC_ARGS, (long)path, len,
+                               (long)argv, argc, 0, 0);
+}
+
+int waitpid(int pid, int *status, int options)
+{
+    return (int)fuser_syscall(SYS_WAITPID, pid, (long)status, options);
+}
+
+int pipe(int fds[2])
+{
+    return (int)fuser_syscall(SYS_PIPE, (long)fds, 0, 0);
+}
+
+int dup(int fd)
+{
+    return (int)fuser_syscall(SYS_DUP, fd, 0, 0);
+}
+
+int dup2(int oldfd, int newfd)
+{
+    return (int)fuser_syscall(SYS_DUP2, oldfd, newfd, 0);
+}
+
+int sync(void)
+{
+    return (int)fuser_syscall(SYS_SYNC, 0, 0, 0);
 }
 
 void _exit(int code)

@@ -3,13 +3,15 @@
 
 int main(int argc, char **argv)
 {
-    if (argc != 2) {
-        fputs("usage: ucat <path>\n", stderr);
+    int from_stdin = argc <= 1;
+    const char *path = from_stdin ? "stdin" : argv[1];
+    if (argc > 2) {
+        fputs("usage: ucat [path]\n", stderr);
         return 1;
     }
-    FILE *file = fopen(argv[1], "rb");
+    FILE *file = from_stdin ? stdin : fopen(path, "rb");
     if (!file) {
-        fprintf(stderr, "ucat: %s: open failed\n", argv[1]);
+        fprintf(stderr, "ucat: %s: open failed\n", path);
         return 1;
     }
     unsigned char buffer[BUFSIZ];
@@ -20,8 +22,9 @@ int main(int argc, char **argv)
         }
     }
     int failed = ferror(file) || ferror(stdout);
-    if (fclose(file) == EOF || fflush(stdout) == EOF || failed) {
-        fprintf(stderr, "ucat: %s: I/O failed\n", argv[1]);
+    if ((!from_stdin && fclose(file) == EOF) || fflush(stdout) == EOF ||
+        failed) {
+        fprintf(stderr, "ucat: %s: I/O failed\n", path);
         return 1;
     }
     return 0;

@@ -127,6 +127,48 @@ baseline `-march=x86-64 -mno-avx` toolchain. Expected evidence:
 `ipv6 getaddrinfo=::1`, `ipv6 loopback: OK`, `futex waiters=2 value=0`, and
 the expected `linux: OK` lines.
 
+## Linux 1.0 i386 a.out path
+
+The `linux <file> [args...]` shell command also runs original Linux 1.0-era
+32-bit `a.out` executables. On x86_64 these execute in hardware compatibility
+mode (CS `0x3B`, DPL3 32-bit code descriptor) in a private address space,
+using the historical Linux 1.0 `int 0x80` register ABI (`eax` syscall number,
+`ebx/ecx/edx/esi/edi/ebp` arguments, negative errno return and carry flag on
+error) and the Linux 1.0 `create_tables()` initial stack layout
+(`argc`, `argv` pointer, `envp` pointer, argv array, envp array).
+
+- **Image formats**: `OMAGIC`, `ZMAGIC` and `QMAGIC` executables are loaded
+  from the initrd or a mounted filesystem. QMAGIC images map file offset 0 at
+  `0x1000`; ZMAGIC text maps at virtual 0 from offset 1024; OMAGIC loads
+  text+data from offset 32 at virtual 0 and zero-fills BSS. The initial
+  stack is near `0xBFFE0000`; compatibility page-table windows cover the
+  0-64 MiB executable/brk area, fixed a.out libraries in 1-3 GiB, and the
+  stack, while keeping the kernel's usable 1 GiB identity map intact. PMM
+  reserves 16-64 MiB for the low compatibility mapping window.
+- **Shared a.out libraries**: `uselib(path)` maps ZMAGIC/QMAGIC libraries at
+  `a_entry & ~0xfff` with text/data/BSS, which is enough for the original
+  1994 `/lib/ld.so` and `/lib/libc.so.4.5.23` pair. The dynamic linker starts
+  at `base + 0x20`, loads `libc.so.4` at `0x60000000`, and the executable
+  continues through libc. The `ld.so`/`libc` addresses and the 3 GiB 32-bit
+  window are mapped per process.
+- **Syscall surface**: `exit`, `fork` frame forwarding, `read`, `write`,
+  `open`/`creat`, `close`, `waitpid`/`wait4`, `lseek`, `brk`, `pipe`,
+  `dup`/`dup2`, `fcntl`, `ioctl(TTY/termios)`, `stat`/`fstat`/`lstat` (old and
+  new 32-bit layouts), `access`, `time`, `times`, `gettimeofday`, `uname`,
+  `getpid`/`getppid`/`getpgrp`, uid/gid queries, `signal`/`sigaction` state,
+  `sync`/`fsync`, and `uselib`.
+- **Limits**: compat signals are not delivered through a 32-bit signal frame,
+  `execve` of a.out images, `readdir`, `select` and old SysV IPC are not
+  implemented yet. The x86_64 ELF path above is unchanged.
+
+`make aout-test` boots the BIOS image with an lfc1 disk holding unmodified
+SLS 1.05 binaries from 1994 (`echo`, `cal`, `hexdump`, with their matching
+`ld.so` and `libc.so.4.5.23`) and a generated QMAGIC probe. Expected evidence:
+`hello from 1994`, `April 1994`, a `hexdump -x` line starting
+`0000000    6548`, `hello from a.out i386`, `a.out spin complete` (timer
+interrupt in compatibility mode), and `linux: OK` after each run. Fixture
+provenance is in `tools/fixtures/linux/aout/README.md`.
+
 ## Enabling the persona
 
 ```c
@@ -273,9 +315,9 @@ The core's `fret_t` status/value split is preserved underneath; the persona flat
   and the shell, and read-only through the new Linux file calls.
 - **No `struct stat` binary compatibility.** The capability persona uses
   Finte's structures, not the exact Linux layout.
-- **x86_64 only for the static path.** The arm64 port still runs the native
-  user ABI and the capability persona; its Linux `svc` syscall path is not
-  wired.
+- **x86_64 only for the Linux ELF and a.out paths.** The arm64 port still runs
+  the native user ABI and the capability persona; its Linux `svc` syscall
+  path and 32-bit compatibility entry are not wired.
 
 ## Security properties
 

@@ -24,7 +24,7 @@ typedef struct __attribute__((packed)) gdtr64 {
     uint64_t base;
 } gdtr64_t;
 
-static uint64_t g_gdt[FINTE_MAX_CPUS][7] __attribute__((aligned(16)));
+static uint64_t g_gdt[FINTE_MAX_CPUS][8] __attribute__((aligned(16)));
 static tss64_t g_tss[FINTE_MAX_CPUS] __attribute__((aligned(16)));
 static uint8_t g_gdt_ready[FINTE_MAX_CPUS];
 
@@ -84,6 +84,7 @@ static void build_gdt(uint32_t cpu)
              (((limit >> 16) & 0xFu) << 48) |
              (((base >> 24) & 0xFFu) << 56);
     gdt[6] = base >> 32;
+    gdt[7] = 0x00CFFA000000FFFFull; /* 32-bit user code, DPL3 (0x3B) */
     tss->iomap_base = sizeof(*tss);
     gdtr64_t gdtr = { sizeof(g_gdt[cpu]) - 1,
                       (uint64_t)(uintptr_t)g_gdt[cpu] };
@@ -129,6 +130,26 @@ void usermode_syscall(uint64_t *regs)
 {
     fflow_t *f = finte_flow_current();
     fproc_t *p = (f && f->user) ? (fproc_t *)f->user : NULL;
+    if (p && p->abi32) {
+        uint32_t args[6] = {
+            (uint32_t)regs[13], /* ebx */
+            (uint32_t)regs[12], /* ecx */
+            (uint32_t)regs[11], /* edx */
+            (uint32_t)regs[10], /* esi */
+            (uint32_t)regs[9],  /* edi */
+            (uint32_t)regs[8],  /* ebp */
+        };
+        int64_t rc = finte_linux32_proc_syscall(p, (uint32_t)regs[14], args,
+                                                regs);
+        regs[14] = (uint32_t)rc;
+        if (rc < 0) {
+            regs[17] |= 1ull; /* carry flag, Linux 1.0 _system_call style */
+        } else {
+            regs[17] &= ~1ull;
+        }
+        finte_process_signal_check(p, regs);
+        return;
+    }
     uint64_t nr = regs[14];
     uint64_t a0 = regs[9];  /* rdi */
     uint64_t a1 = regs[10]; /* rsi */

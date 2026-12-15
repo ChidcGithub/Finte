@@ -79,6 +79,8 @@ make iommu-test     # VT-d second-level mapping; blocked DMA to kernel memory
 make install-test   # installer dry-run, write and boot-area backup
 make capacity-test  # 2000 files, 12 MiB file, big directory, fragmentation
 make linux-test     # hello/execve/pthread/fork+signal + getaddrinfo/UDP
+make usersh-test    # boot native sh.elf, pipe ucat|wc > counts.txt, verify reboot
+make aout-test      # original 1994 SLS 1.05 a.out echo/cal/hexdump binaries
 make linux-fixtures # rebuild those fixtures with musl-gcc (optional)
 make xhci-test      # x86_64 UEFI xHCI USB keyboard + USB storage
 make xhci-iommu-test # same USB HID/storage test with xHCI behind VT-d

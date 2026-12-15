@@ -37,6 +37,7 @@
 #define LX_EPROTONOSUPPORT 93
 #define LX_EADDRINUSE 98
 #define LX_EOPNOTSUPP 95
+#define LX_ENOEXEC  8
 
 #define LX_MAP_FIXED      0x10u
 #define LX_MAP_ANONYMOUS  0x20u
@@ -1295,6 +1296,575 @@ static int64_t lx_access(fflow_t *f, fproc_t *p, const uint64_t args[6])
         bits = perm & 7u;
     }
     return (bits & need) == need ? 0 : lx_err(LX_EACCES);
+}
+
+typedef struct lx32_oldstat {
+    uint16_t dev;
+    uint16_t ino;
+    uint16_t mode;
+    uint16_t nlink;
+    uint16_t uid;
+    uint16_t gid;
+    uint16_t rdev;
+    uint16_t pad;
+    uint32_t size;
+    uint32_t atime;
+    uint32_t mtime;
+    uint32_t ctime;
+} lx32_oldstat_t;
+
+typedef struct lx32_newstat {
+    uint16_t dev;
+    uint16_t pad1;
+    uint32_t ino;
+    uint16_t mode;
+    uint16_t nlink;
+    uint16_t uid;
+    uint16_t gid;
+    uint16_t rdev;
+    uint16_t pad2;
+    uint32_t size;
+    uint32_t blksize;
+    uint32_t blocks;
+    uint32_t atime;
+    uint32_t unused1;
+    uint32_t mtime;
+    uint32_t unused2;
+    uint32_t ctime;
+    uint32_t unused3;
+    uint32_t unused4;
+    uint32_t unused5;
+} lx32_newstat_t;
+
+static void lx32_fill_stat(fproc_t *p, int fd, const char *path,
+                           const fdfs_stat_t *info, uint32_t *type,
+                           uint32_t *perm, uint32_t *uid, uint32_t *gid,
+                           uint64_t *mtime, uint64_t *size)
+{
+    (void)p;
+    (void)path;
+    *size = info->size;
+    *uid = info->uid;
+    *gid = info->gid;
+    *mtime = info->mtime;
+    *perm = info->perm;
+    if (fd >= 0 && fd <= 2) {
+        *type = 0020000u; /* character console */
+        *perm = 0620u;
+    } else if (fd >= 0 && finte_proc_fd_is_pipe(p, fd)) {
+        *type = 0010000u; /* FIFO */
+        *perm = 0600u;
+    } else if (info->mode == FDISK_MODE_DIR) {
+        *type = 0040000u;
+        if (!*perm) {
+            *perm = 0755u;
+        }
+    } else {
+        *type = 0100000u;
+        if (!*perm) {
+            *perm = 0644u;
+        }
+    }
+}
+
+static int lx32_stat_fd(fflow_t *f, fproc_t *p, uint32_t fd, uint32_t uva,
+                        int old_format)
+{
+    fdfs_stat_t info;
+    if (!p || finte_proc_fd_stat(p, (int)fd, &info) != 0) {
+        return -LX_EBADF;
+    }
+    uint32_t type, perm, uid, gid;
+    uint64_t mtime, size;
+    lx32_fill_stat(p, (int)fd, NULL, &info, &type, &perm, &uid, &gid,
+                   &mtime, &size);
+    uint32_t mode = type | (perm & 07777u);
+    if (old_format) {
+        lx32_oldstat_t st;
+        finte_memset(&st, 0, sizeof(st));
+        st.dev = 1;
+        st.ino = (uint16_t)fd + 1u;
+        st.mode = (uint16_t)mode;
+        st.nlink = 1;
+        st.uid = (uint16_t)uid;
+        st.gid = (uint16_t)gid;
+        st.size = (uint32_t)size;
+        st.atime = st.mtime = st.ctime = (uint32_t)mtime;
+        if (lx_copy_out(f, uva, &st, sizeof(st)) != 0) {
+            return -LX_EFAULT;
+        }
+        return 0;
+    }
+    lx32_newstat_t st;
+    finte_memset(&st, 0, sizeof(st));
+    st.dev = 1;
+    st.ino = fd + 1u;
+    st.mode = (uint16_t)mode;
+    st.nlink = 1;
+    st.uid = (uint16_t)uid;
+    st.gid = (uint16_t)gid;
+    st.size = (uint32_t)size;
+    st.blksize = 4096;
+    st.blocks = ((uint32_t)size + 511u) / 512u;
+    st.atime = (uint32_t)mtime;
+    st.mtime = (uint32_t)mtime;
+    st.ctime = (uint32_t)mtime;
+    if (lx_copy_out(f, uva, &st, sizeof(st)) != 0) {
+        return -LX_EFAULT;
+    }
+    return 0;
+}
+
+static int lx32_stat_path(fflow_t *f, fproc_t *p, uint32_t path_uva,
+                          uint32_t st_uva, int old_format)
+{
+    char path[FDISK_PATH_MAX];
+    int rc = lx_copy_path(f, path, sizeof(path), path_uva);
+    if (rc != 0) {
+        return rc;
+    }
+    fdfs_stat_t info;
+    if (finte_proc_path_stat(p, path, &info) != 0) {
+        return -LX_ENOENT;
+    }
+    uint32_t type, perm, uid, gid;
+    uint64_t mtime, size;
+    lx32_fill_stat(p, -1, path, &info, &type, &perm, &uid, &gid, &mtime,
+                   &size);
+    uint32_t mode = type | (perm & 07777u);
+    if (old_format) {
+        lx32_oldstat_t st;
+        finte_memset(&st, 0, sizeof(st));
+        st.dev = 1;
+        st.ino = 1;
+        st.mode = (uint16_t)mode;
+        st.nlink = 1;
+        st.uid = (uint16_t)uid;
+        st.gid = (uint16_t)gid;
+        st.size = (uint32_t)size;
+        st.atime = st.mtime = st.ctime = (uint32_t)mtime;
+        if (lx_copy_out(f, st_uva, &st, sizeof(st)) != 0) {
+            return -LX_EFAULT;
+        }
+        return 0;
+    }
+    lx32_newstat_t st;
+    finte_memset(&st, 0, sizeof(st));
+    st.dev = 1;
+    st.ino = 1;
+    st.mode = (uint16_t)mode;
+    st.nlink = 1;
+    st.uid = (uint16_t)uid;
+    st.gid = (uint16_t)gid;
+    st.size = (uint32_t)size;
+    st.blksize = 4096;
+    st.blocks = ((uint32_t)size + 511u) / 512u;
+    st.atime = (uint32_t)mtime;
+    st.mtime = (uint32_t)mtime;
+    st.ctime = (uint32_t)mtime;
+    if (lx_copy_out(f, st_uva, &st, sizeof(st)) != 0) {
+        return -LX_EFAULT;
+    }
+    return 0;
+}
+
+static int lx32_brk(fproc_t *p, uint32_t requested)
+{
+    if (!p || !p->space) {
+        return -LX_ENOMEM;
+    }
+    uint64_t cur = p->linux_brk;
+    if (requested < p->linux_end_code) {
+        return (int)cur;
+    }
+    if (requested == 0 || requested < p->linux_brk_end) {
+        if (requested == 0 || requested < cur) {
+            uint64_t new_end = ((uint64_t)requested + 4095u) & ~4095ull;
+            if (new_end < p->linux_brk_end) {
+                for (uint64_t va = new_end; va < p->linux_brk_end;
+                     va += 4096u) {
+                    uint64_t pa = 0;
+                    if (finte_as_unmap(p->space, va, &pa) == 0 && pa) {
+                        finte_as_free_page(p->space,
+                                           (void *)(uintptr_t)pa);
+                    }
+                }
+                p->linux_brk_end = new_end;
+            }
+            p->linux_brk = requested;
+            return (int)requested;
+        }
+        p->linux_brk = requested;
+        return (int)requested;
+    }
+    uint64_t start = p->linux_brk_end;
+    uint64_t end = ((uint64_t)requested + 4095u) & ~4095ull;
+    if (end > p->stack_low - 16384u || end < start) {
+        return (int)p->linux_brk;
+    }
+    for (uint64_t va = start; va < end; va += 4096u) {
+        if (finte_as_translate(p->space, va, 0) != 0) {
+            continue;
+        }
+        void *page = finte_as_alloc_page(p->space);
+        if (!page) {
+            return (int)p->linux_brk;
+        }
+        if (finte_as_map(p->space, va, (uint64_t)(uintptr_t)page,
+                         FPROC_PROT_READ | FPROC_PROT_WRITE) != 0) {
+            finte_as_free_page(p->space, page);
+            return (int)p->linux_brk;
+        }
+    }
+    p->linux_brk_end = end;
+    p->linux_brk = requested;
+    return (int)requested;
+}
+
+static int lx32_ioctl(fflow_t *f, uint64_t request, uint64_t uva)
+{
+    if (request == LX_TCGETS || request == 0x5405u) {
+        uint8_t term[36];
+        finte_memset(term, 0, sizeof(term));
+        size_t len = request == LX_TCGETS ? sizeof(term) : 18u;
+        if (uva && lx_copy_out(f, uva, term, len) != 0) {
+            return -LX_EFAULT;
+        }
+        return 0;
+    }
+    if (request == 0x5402u || request == 0x5403u || request == 0x5404u ||
+        request == 0x5406u || request == 0x5407u || request == 0x5408u) {
+        return 0;
+    }
+    if (request == LX_TIOCGWINSZ) {
+        uint16_t ws[4] = {25, 80, 0, 0};
+        if (uva && lx_copy_out(f, uva, ws, sizeof(ws)) != 0) {
+            return -LX_EFAULT;
+        }
+        return 0;
+    }
+    return 0;
+}
+
+int64_t finte_linux32_proc_syscall(fproc_t *p, uint32_t nr,
+                                   const uint32_t args[6], void *frame)
+{
+    fflow_t *f = lx_flow();
+    if (!f || !p) {
+        return lx_err(LX_EINVAL);
+    }
+    switch (nr) {
+    case 1: /* exit */
+        finte_flow_exit(f, (int)(args[0] & 0xFFu));
+        return 0;
+    case 2: { /* fork */
+        if (!frame) {
+            return lx_err(LX_ENOSYS);
+        }
+        uint64_t r = finte_proc_linux_fork(p, (const uint64_t *)frame);
+        return r > 0 && r < 0x80000000ull ? (int64_t)(uint32_t)r
+                                          : (int64_t)r;
+    }
+    case 3: { /* read */
+        int n = finte_proc_fd_read(p, args[0], args[1], args[2]);
+        return n < 0 ? lx_err(LX_EBADF) : n;
+    }
+    case 4: { /* write */
+        int n = finte_proc_fd_write(p, args[0], args[1], args[2]);
+        return n < 0 ? lx_err(LX_EBADF) : n;
+    }
+    case 5: /* open */
+        return lx_openat(f, p, (uint64_t)(int64_t)LX_AT_FDCWD, args[0],
+                         args[1]);
+    case 6: /* close */
+        return finte_proc_fd_close(p, (int)args[0]) == 0 ? 0
+                                                         : lx_err(LX_EBADF);
+    case 7: { /* waitpid */
+        int rc = finte_proc_waitpid(p, (int32_t)args[0], args[1],
+                                    (int)args[2], 1);
+        if (rc < 0) {
+            return lx_err(LX_ECHILD);
+        }
+        return rc;
+    }
+    case 8: /* creat */
+        return lx_openat(f, p, (uint64_t)(int64_t)LX_AT_FDCWD, args[0],
+                         LX_O_CREAT | LX_O_WRONLY | LX_O_TRUNC);
+    case 10: /* unlink */
+        return lx_err(LX_ENOSYS);
+    case 12: /* chdir */
+        return 0;
+    case 13: { /* time */
+        uint32_t sec = (uint32_t)(hal_now_ns() / 1000000000ull);
+        if (args[0] && lx_copy_out(f, args[0], &sec, sizeof(sec)) != 0) {
+            return lx_err(LX_EFAULT);
+        }
+        return sec;
+    }
+    case 19: { /* lseek */
+        int64_t r = finte_proc_fd_seek(p, (int)args[0], (int64_t)(int32_t)args[1],
+                                       (int)args[2]);
+        return r < 0 ? lx_err(LX_EINVAL) : r;
+    }
+    case 20: /* getpid */
+        return p->pid;
+    case 23: { /* setuid */
+        uint32_t v = args[0];
+        if (p->euid == 0) {
+            p->uid = p->euid = p->suid = v;
+        } else if (v == p->uid || v == p->suid) {
+            p->euid = v;
+        } else {
+            return lx_err(LX_EPERM);
+        }
+        return 0;
+    }
+    case 24:
+        return p->uid;
+    case 27: /* alarm */
+        return 0;
+    case 33: { /* access */
+        uint64_t a64[6] = { args[0], args[1], 0, 0, 0, 0 };
+        return lx_access(f, p, a64);
+    }
+    case 34:
+        return 0;
+    case 36: /* sync */
+        return finte_disk_sync() == 0 ? 0 : lx_err(LX_EIO);
+    case 37: /* kill */
+        return finte_proc_kill(p, (int32_t)args[0], args[1]) == 0
+                   ? 0
+                   : lx_err(LX_ESRCH);
+    case 38: /* rename */
+        return lx_err(LX_ENOSYS);
+    case 39: /* mkdir */
+        return lx_err(LX_ENOSYS);
+    case 40: /* rmdir */
+        return lx_err(LX_ENOSYS);
+    case 41: { /* dup */
+        int fd = finte_proc_fd_dup(p, (int)args[0]);
+        return fd < 0 ? lx_err(LX_EBADF) : fd;
+    }
+    case 42: { /* pipe */
+        int fds[2];
+        if (finte_proc_fd_pipe(p, fds) != 0) {
+            return lx_err(LX_EMFILE);
+        }
+        uint32_t out[2] = { (uint32_t)fds[0], (uint32_t)fds[1] };
+        if (lx_copy_out(f, args[0], out, sizeof(out)) != 0) {
+            finte_proc_fd_close(p, fds[0]);
+            finte_proc_fd_close(p, fds[1]);
+            return lx_err(LX_EFAULT);
+        }
+        return 0;
+    }
+    case 43: { /* times */
+        uint32_t tms[4] = {0, 0, 0, 0};
+        if (args[0] && lx_copy_out(f, args[0], tms, sizeof(tms)) != 0) {
+            return lx_err(LX_EFAULT);
+        }
+        return (int64_t)(hal_now_ns() / 10000000ull);
+    }
+    case 45: /* brk */
+        return lx32_brk(p, args[0]);
+    case 46: { /* setgid */
+        uint32_t v = args[0];
+        if (p->euid == 0) {
+            p->gid = p->egid = p->sgid = v;
+        } else if (v == p->gid || v == p->sgid) {
+            p->egid = v;
+        } else {
+            return lx_err(LX_EPERM);
+        }
+        return 0;
+    }
+    case 47:
+        return p->gid;
+    case 48: { /* old signal() */
+        if (args[0] < 1 || args[0] >= FPROC_MAX_SIGNALS ||
+            args[0] == FPROC_SIGKILL || args[0] == FPROC_SIGSTOP) {
+            return lx_err(LX_EINVAL);
+        }
+        uint64_t old = p->sigs[args[0]].handler;
+        p->sigs[args[0]].handler = args[1];
+        p->sigs[args[0]].flags = 0;
+        p->sigs[args[0]].mask = 0;
+        return (int64_t)old;
+    }
+    case 49:
+        return p->euid;
+    case 50:
+        return p->egid;
+    case 54: /* ioctl */
+        return lx32_ioctl(f, args[1], args[2]);
+    case 55: { /* fcntl */
+        int r = finte_proc_fd_fcntl(p, (int)args[0], (int)args[1],
+                                    (long)(int32_t)args[2]);
+        return r < 0 ? lx_err(LX_EBADF) : r;
+    }
+    case 57: /* setpgid */
+        return 0;
+    case 60: /* umask */
+        return 022;
+    case 63: { /* dup2 */
+        int fd = finte_proc_fd_dup2(p, (int)args[0], (int)args[1]);
+        return fd < 0 ? lx_err(LX_EBADF) : fd;
+    }
+    case 64:
+        return p->parent ? p->parent->pid : 0;
+    case 65:
+        return p->pgid;
+    case 66:
+        return p->pid;
+    case 67: /* old sigaction */
+        if (args[0] < 1 || args[0] >= FPROC_MAX_SIGNALS ||
+            args[0] == FPROC_SIGKILL || args[0] == FPROC_SIGSTOP) {
+            return lx_err(LX_EINVAL);
+        }
+        if (args[2]) {
+            uint32_t old[4] = { (uint32_t)p->sigs[args[0]].handler,
+                                (uint32_t)p->sigs[args[0]].mask,
+                                p->sigs[args[0]].flags,
+                                (uint32_t)p->sigs[args[0]].restorer };
+            if (lx_copy_out(f, args[2], old, sizeof(old)) != 0) {
+                return lx_err(LX_EFAULT);
+            }
+        }
+        if (args[1]) {
+            uint32_t act[4];
+            if (lx_copy_in(f, act, args[1], sizeof(act)) != 0) {
+                return lx_err(LX_EFAULT);
+            }
+            p->sigs[args[0]].handler = act[0];
+            p->sigs[args[0]].mask = act[1];
+            p->sigs[args[0]].flags = act[2];
+            p->sigs[args[0]].restorer = act[3];
+        }
+        return 0;
+    case 68:
+    case 69:
+        return 0;
+    case 75: /* setrlimit */
+        return 0;
+    case 76: { /* getrlimit */
+        uint32_t rl[2] = { 256u * 1024u * 1024u, 256u * 1024u * 1024u };
+        if (args[1] && lx_copy_out(f, args[1], rl, sizeof(rl)) != 0) {
+            return lx_err(LX_EFAULT);
+        }
+        return 0;
+    }
+    case 78: { /* gettimeofday */
+        uint64_t ns = hal_now_ns();
+        uint32_t tv[2] = { (uint32_t)(ns / 1000000000ull),
+                           (uint32_t)((ns % 1000000000ull) / 1000ull) };
+        if (args[0] && lx_copy_out(f, args[0], tv, sizeof(tv)) != 0) {
+            return lx_err(LX_EFAULT);
+        }
+        if (args[1]) {
+            uint32_t tz[2] = {0, 0};
+            if (lx_copy_out(f, args[1], tz, sizeof(tz)) != 0) {
+                return lx_err(LX_EFAULT);
+            }
+        }
+        return 0;
+    }
+    case 82: /* old select(buffer of 5 longs) */
+        return lx_err(LX_ENOSYS);
+    case 84: /* old lstat */
+        return lx32_stat_path(f, p, args[0], args[1], 1);
+    case 85: /* readlink */
+        return lx_err(LX_EINVAL);
+    case 86: { /* uselib: load an a.out shared library at its linked base */
+        char path[FDISK_PATH_MAX];
+        int rc = lx_copy_path(f, path, sizeof(path), args[0]);
+        if (rc != 0) {
+            return rc;
+        }
+        int urc = finte_proc_linux32_uselib(p, path);
+        if (urc == 0) {
+            return 0;
+        }
+        return lx_err(urc == FINTE_ERR_NOENT ? LX_ENOENT
+                       : (urc == FINTE_ERR_NOMEM ? LX_ENOMEM : LX_ENOEXEC));
+    }
+    case 89: /* readdir */
+        return lx_err(LX_ENOSYS);
+    case 90: { /* old mmap(struct mmap_arg_struct *) */
+        uint32_t m[6];
+        if (lx_copy_in(f, m, args[0], sizeof(m)) != 0) {
+            return lx_err(LX_EFAULT);
+        }
+        if ((m[3] & 0x20u) == 0) {
+            return lx_err(LX_ENOSYS);
+        }
+        uint32_t prot = m[2] & 7u;
+        uint64_t fprot = FPROC_PROT_READ;
+        if (prot & 2u) {
+            fprot |= FPROC_PROT_WRITE;
+        }
+        if (prot & 4u) {
+            fprot |= FPROC_PROT_EXEC;
+        }
+        uint64_t va = finte_proc_mmap_anon(p, m[0], m[1], fprot);
+        if (!va || va > 0xFFFFFFFFull) {
+            return lx_err(LX_ENOMEM);
+        }
+        return (int64_t)va;
+    }
+    case 91: { /* munmap */
+        return finte_proc_munmap(p, args[0], args[1]) == 0
+                   ? 0
+                   : lx_err(LX_EINVAL);
+    }
+    case 104: /* setitimer */
+        return 0;
+    case 105: /* getitimer */
+        return 0;
+    case 106: /* new stat */
+    case 107: /* new lstat */
+        return lx32_stat_path(f, p, args[0], args[1], 0);
+    case 108: /* new fstat */
+        return lx32_stat_fd(f, p, args[0], args[1], 0);
+    case 18: /* old stat */
+        return lx32_stat_path(f, p, args[0], args[1], 1);
+    case 28: /* old fstat */
+        return lx32_stat_fd(f, p, args[0], args[1], 1);
+    case 114: { /* wait4 */
+        int rc = finte_proc_waitpid(p, (int32_t)args[0], args[1],
+                                    (int)args[2], 1);
+        if (rc < 0) {
+            return lx_err(LX_ECHILD);
+        }
+        if (rc > 0 && args[3]) {
+            uint8_t usage[72];
+            finte_memset(usage, 0, sizeof(usage));
+            if (lx_copy_out(f, args[3], usage, sizeof(usage)) != 0) {
+                return lx_err(LX_EFAULT);
+            }
+        }
+        return rc;
+    }
+    case 118: /* fsync */
+        return finte_disk_sync() == 0 ? 0 : lx_err(LX_EIO);
+    case 122: { /* uname */
+        char u[6 * 65];
+        finte_memset(u, 0, sizeof(u));
+        finte_strlcpy(u, "Linux", 65);
+        finte_strlcpy(u + 65, "finte", 65);
+        finte_strlcpy(u + 130, "1.0.0", 65);
+        finte_strlcpy(u + 195, "#1", 65);
+        finte_strlcpy(u + 260, "i586", 65);
+        finte_strlcpy(u + 325, "(none)", 65);
+        if (args[0] && lx_copy_out(f, args[0], u, sizeof(u)) != 0) {
+            return lx_err(LX_EFAULT);
+        }
+        return 0;
+    }
+    case 125: /* mprotect */
+        return 0;
+    default:
+        return lx_err(LX_ENOSYS);
+    }
 }
 
 uint64_t finte_linux_proc_syscall(fproc_t *p, uint64_t nr,

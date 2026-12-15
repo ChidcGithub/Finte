@@ -1,3 +1,9 @@
+# Linux test fixtures
+
+The `aout/` subdirectory holds the original 1994 SLS 1.05 a.out binaries and
+matching `ld.so`/`libc.so.4.5.23` used by `make aout-test`; see
+`aout/README.md` for provenance.
+
 # Linux musl test fixtures
 
 These stripped ELF64 binaries are the validation payload for `make linux-test`.
