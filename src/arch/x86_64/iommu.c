@@ -325,6 +325,8 @@ static uint64_t *domain_pt(iommu_domain_t *d, uint32_t index)
 {
     for (int i = 0; i < d->pt_count; i++) {
         if (d->pt_index[i] == index) {
+            uint64_t *pd = (uint64_t *)(uintptr_t)d->pd_phys;
+            pd[index] = d->pt_phys[i] | 3u;
             return (uint64_t *)(uintptr_t)d->pt_phys[i];
         }
     }
@@ -341,6 +343,27 @@ static uint64_t *domain_pt(iommu_domain_t *d, uint32_t index)
     uint64_t *pd = (uint64_t *)(uintptr_t)d->pd_phys;
     pd[index] = phys | 3u;
     return (uint64_t *)(uintptr_t)phys;
+}
+
+static void domain_clear(iommu_domain_t *d)
+{
+    if (!d) {
+        return;
+    }
+    if (d->pml4_phys) {
+        finte_memset((void *)(uintptr_t)d->pml4_phys, 0, 4096);
+    }
+    if (d->pdpt_phys) {
+        finte_memset((void *)(uintptr_t)d->pdpt_phys, 0, 4096);
+    }
+    if (d->pd_phys) {
+        finte_memset((void *)(uintptr_t)d->pd_phys, 0, 4096);
+    }
+    for (int i = 0; i < d->pt_count; i++) {
+        if (d->pt_phys[i]) {
+            finte_memset((void *)(uintptr_t)d->pt_phys[i], 0, 4096);
+        }
+    }
 }
 
 static int domain_map(iommu_domain_t *d, uint64_t phys, uint64_t size)
@@ -467,6 +490,99 @@ int finte_iommu_protect(uint8_t bus, uint8_t dev, uint8_t fn,
         }
     }
     return -1;
+}
+
+int finte_iommu_assign_window(uint8_t bus, uint8_t dev, uint8_t fn,
+                              const finte_dma_region_t *regions, size_t count)
+{
+    if (iommu_probe() != 0) {
+        return 1;
+    }
+    if (!regions || count == 0) {
+        finte_iommu_revoke_device(bus, dev, fn);
+        return 0;
+    }
+    iommu_domain_t *d = domain_get(bus, dev, fn);
+    if (!d) {
+        return -1;
+    }
+    domain_clear(d);
+    for (size_t i = 0; i < count; i++) {
+        if (domain_map(d, regions[i].phys, regions[i].size) != 0) {
+            return -1;
+        }
+    }
+    uint64_t *ctx = ctx_table(bus);
+    if (!ctx) {
+        return -1;
+    }
+    ctx_translated(ctx, dev, fn, d->pml4_phys);
+    if (g_io.active) {
+        invalidate_context();
+        invalidate_iotlb();
+        return 0;
+    }
+    set32(0x38, 1u << 31);
+    if (mark_others_pass_through(bus, dev, fn) != 0) {
+        return -1;
+    }
+    set64(0x20, g_io.root_phys);
+    invalidate_context();
+    set32(0x18, 1u << 30); /* SRTP */
+    for (int i = 0; i < 1000000; i++) {
+        if (reg32(0x1C) & (1u << 30)) {
+            break;
+        }
+    }
+    if ((reg32(0x1C) & (1u << 30)) == 0) {
+        return -1;
+    }
+    set32(0x18, 1u << 31); /* TE */
+    for (int i = 0; i < 1000000; i++) {
+        if (reg32(0x1C) & (1u << 31)) {
+            g_io.active = 1;
+            return 0;
+        }
+    }
+    return -1;
+}
+
+void finte_iommu_revoke_device(uint8_t bus, uint8_t dev, uint8_t fn)
+{
+    if (iommu_probe() != 0) {
+        return;
+    }
+    iommu_domain_t *d = domain_find(bus, dev, fn);
+    if (!d) {
+        return;
+    }
+    domain_clear(d);
+    if (g_io.active) {
+        invalidate_context();
+        invalidate_iotlb();
+    }
+}
+
+int finte_iommu_fault_status(uint64_t *addr, uint32_t *reason)
+{
+    if (addr) {
+        *addr = 0;
+    }
+    if (reason) {
+        *reason = 0;
+    }
+    if (iommu_probe() != 0 || !g_io.active) {
+        return -1;
+    }
+    uint64_t lo = reg64(0x220);
+    uint64_t hi = reg64(0x228);
+    if (addr) {
+        *addr = lo & ~0xFFFull;
+    }
+    if (reason) {
+        *reason = (uint32_t)((hi >> 32) & 0xFFu);
+    }
+    return 0;
 }
 
 static int find_edu(uint8_t *bus_out, uint8_t *dev_out, uint8_t *fn_out,

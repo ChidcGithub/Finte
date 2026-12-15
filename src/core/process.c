@@ -3931,6 +3931,7 @@ void finte_proc_on_exit(fproc_t *p)
         return;
     }
     p->resources_released = 1;
+    finte_device_owner_exit(p);
     proc_maps_release(p);
     proc_fds_release(p);
     finte_service_owner_exit(p->pid);
@@ -5704,6 +5705,91 @@ uint64_t finte_proc_syscall(fproc_t *p, uint64_t nr, uint64_t a0,
         }
         return (uint64_t)fd;
     }
+    if (nr >= FPROC_SYS_DEV_COUNT && nr <= FPROC_SYS_DEV_RESET) {
+        if (!p || !p->flow) {
+            return (uint64_t)-1;
+        }
+        if (nr == FPROC_SYS_DEV_COUNT || nr == FPROC_SYS_DEV_INFO ||
+            nr == FPROC_SYS_DEV_CLAIM) {
+            fcap_t mc;
+            if (finte_cap_check(f, (uint16_t)a0, FINTE_R_CONTROL, &mc) <
+                0) {
+                return (uint64_t)-1;
+            }
+            fnode_t *mn = finte_node_get(mc.handle);
+            if (!mn || mn->type != FINTE_NODE_DEVMGR) {
+                return (uint64_t)-1;
+            }
+            if (nr == FPROC_SYS_DEV_COUNT) {
+                return finte_device_count();
+            }
+            if (nr == FPROC_SYS_DEV_INFO) {
+                fdevice_info_t info;
+                if (finte_device_info_get((uint32_t)a1, &info) != 0 ||
+                    proc_copy_out(p, a2, &info, sizeof(info)) != 0) {
+                    return (uint64_t)-1;
+                }
+                return 0;
+            }
+            uint16_t slot = 0;
+            int rc = finte_device_claim(p, (uint16_t)a0, (uint32_t)a1,
+                                        (uint32_t)a2, &slot);
+            return rc == 0 ? (uint64_t)slot : (uint64_t)-1;
+        }
+        if (nr == FPROC_SYS_DEV_MMIO_MAP) {
+            uint64_t va = 0;
+            if (finte_device_mmio_map(p, (uint16_t)a0, &va) != 0) {
+                return (uint64_t)-1;
+            }
+            return va;
+        }
+        if (nr == FPROC_SYS_DEV_DMA_ALLOC) {
+            fdevice_buffer_info_t out;
+            if (finte_device_dma_alloc(p, (uint16_t)a0, (uint32_t)a1,
+                                       &out) != 0 ||
+                proc_copy_out(p, a2, &out, sizeof(out)) != 0) {
+                return (uint64_t)-1;
+            }
+            return 0;
+        }
+        if (nr == FPROC_SYS_DEV_QUEUE_ALLOC) {
+            fdevice_buffer_info_t out;
+            if (finte_device_queue_alloc(p, (uint16_t)a0, (uint32_t)a1,
+                                         &out) != 0 ||
+                proc_copy_out(p, a2, &out, sizeof(out)) != 0) {
+                return (uint64_t)-1;
+            }
+            return 0;
+        }
+        if (nr == FPROC_SYS_DEV_IRQ_BIND) {
+            int rc = finte_device_irq_bind(p, (uint16_t)a0);
+            return rc >= 0 ? (uint64_t)rc : (uint64_t)-1;
+        }
+        if (nr == FPROC_SYS_DEV_IRQ_ACK) {
+            return finte_device_irq_ack(p, (uint16_t)a0) == 0
+                       ? 0
+                       : (uint64_t)-1;
+        }
+        if (nr == FPROC_SYS_DEV_FAULT_INFO) {
+            fdevice_fault_info_t out;
+            if (finte_device_fault_info(p, (uint16_t)a0, &out) != 0 ||
+                proc_copy_out(p, a1, &out, sizeof(out)) != 0) {
+                return (uint64_t)-1;
+            }
+            return 0;
+        }
+        if (nr == FPROC_SYS_DEV_RELEASE) {
+            return finte_device_release(p, (uint16_t)a0) == 0
+                       ? 0
+                       : (uint64_t)-1;
+        }
+        if (nr == FPROC_SYS_DEV_RESET) {
+            return finte_device_reset(p, (uint16_t)a0) == 0
+                       ? 0
+                       : (uint64_t)-1;
+        }
+        return (uint64_t)-1;
+    }
     if (nr == FPROC_SYS_SHM_ADDR) {
         return p ? FPROC_SHARED_VA : 0;
     }
@@ -6494,6 +6580,15 @@ static int usermode_run_common(const char *name, int linux, uint32_t uid,
         proc_grant_console(p, proc_role_console_rights(role)) != 0) {
         finte_proc_destroy(p);
         return FINTE_ERR_NOMEM;
+    }
+    if (role == FPROC_ROLE_INIT) {
+        fhandle_t devmgr = finte_device_manager_handle();
+        if (!finte_handle_valid(devmgr) || !p->flow ||
+            finte_cap_install(p->flow, devmgr,
+                              FINTE_R_CONTROL | FINTE_R_GRANT) < 0) {
+            finte_proc_destroy(p);
+            return FINTE_ERR_NOMEM;
+        }
     }
     p->uid = p->euid = p->suid = uid;
     p->gid = p->egid = p->sgid = gid;

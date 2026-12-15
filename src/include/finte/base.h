@@ -148,7 +148,17 @@ const char *finte_strstatus(int32_t status);
 #define FINTE_R_GRANT   (1u << 5)
 #define FINTE_R_CONTROL (1u << 6)
 #define FINTE_R_SIGNAL  (1u << 7)
-#define FINTE_R_ALL     0xFFu
+/* Device resource grants (T4.3). A device capability carries only the
+ * resource rights explicitly granted by the kernel device manager. */
+#define FINTE_R_MMIO    (1u << 8)
+#define FINTE_R_IRQ     (1u << 9)
+#define FINTE_R_DMA     (1u << 10)
+#define FINTE_R_QUEUE   (1u << 11)
+#define FINTE_R_RESET   (1u << 12)
+#define FINTE_R_POWER   (1u << 13)
+#define FINTE_R_DEVICE_RES (FINTE_R_MMIO | FINTE_R_IRQ | FINTE_R_DMA | \
+                            FINTE_R_QUEUE | FINTE_R_RESET | FINTE_R_POWER)
+#define FINTE_R_ALL     0x3FFFu
 
 /* Node types. The core has no path namespace: directories and names are a
  * persona-level policy, which is why the Linux personality can provide one
@@ -162,7 +172,9 @@ typedef enum {
     FINTE_NODE_FILE = 5,
     FINTE_NODE_DIR = 6,
     FINTE_NODE_NAMESPACE = 7,
-    FINTE_NODE_FLOW_GROUP = 8
+    FINTE_NODE_FLOW_GROUP = 8,
+    FINTE_NODE_DEVICE = 9,
+    FINTE_NODE_DEVMGR = 10
 } fnode_type_t;
 
 /* Messages are deliberately small and fixed-size. Bulk data moves by passing

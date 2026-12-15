@@ -67,7 +67,7 @@ and receiving resources through capabilities.
 | Shell | Level 0 | In-kernel shell |
 | `init.elf` and `ipc.elf` | Level 2 | x86 ring-3 and arm64 EL0 demo processes |
 | Linux persona | Level 0 | In-kernel translation layer |
-| arm64 drivers/services | Level 0 | EL0 exists; no user-space driver framework yet |
+| arm64 drivers/services | Level 0 | EL0 user mode and init/services exist; no SMMU-backed user-space device DMA path yet |
 
 The current x86_64 and arm64 UEFI loaders call `ExitBootServices` and clear
 the firmware pointers. The kernel no longer relies on UEFI Block I/O or ConIn.
@@ -158,22 +158,26 @@ services, not the interrupt controller, timer or boot console.
 
 ## 7. Current limitations
 
-- All drivers and filesystems are in the kernel.
+- Kernel-critical drivers and filesystems remain in the kernel; one isolated
+  non-critical ring-3 test driver (QEMU edu) exists under init.
 - The shell is in the kernel.
 - x86 UEFI has no native USB-HID keyboard driver; USB-only systems need one
   for a non-serial console.
-- arm64 has EL0 user mode and a syscall/fault boundary, but no user-space
-  driver or service framework.
-- There is no user-space driver framework or device manager.
+- arm64 has EL0 user mode, init/services and shared device registry selftests,
+  but no SMMU-backed user-space driver DMA path yet.
+- The device manager is kernel-resident and delegates only via the init-held
+  device-manager capability; there is no user-space device-manager service or
+  driver matching/hotplug layer.
 - The native syscall ABI is not stable.
 - The Linux persona executes in the kernel.
 
 ## 8. Open questions
 
 - Which drivers must remain in the kernel for boot and recovery?
-- What is the first user-space driver target?
-- How are MMIO, IRQ and DMA capabilities represented?
-- How does a user-space driver recover from a device fault?
+- How do additional user-space driver targets get bus matching and I/O-port /
+  hardware IRQ event delivery?
+- How does a user-space driver recover from a device fault beyond owner-exit
+  revoke/free plus init restart?
 - What is the stable native syscall ABI?
 - How does the shell become a user-space service?
 - How is the TCB measured and reviewed over time?
@@ -188,4 +192,7 @@ services, not the interrupt controller, timer or boot console.
   process ABI suite on 4 CPUs, and user-fault kill.
 - `procs` / `services`: isolation, IPC, shared memory, Arena caps and fault
   kill.
-- No test yet for a user-space driver or user-space IRQ delivery.
+- `make driver-test`: Q35 + Intel VT-d + QEMU edu ring-3 driver host, explicit
+  device rights, restricted-rights denial, DMA confinement/fault and
+  kill/restart resource release/reclaim; no hardware user-space IRQ delivery
+  test yet.

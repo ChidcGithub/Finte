@@ -68,11 +68,11 @@
 
 | Threat | Current mitigation | Gap |
 | --- | --- | --- |
-| Buggy driver corrupts kernel | Drivers are kernel code; no isolation | Move ordinary drivers to user space |
-| Device DMA reads/writes arbitrary memory | Static kernel buffers; no IOMMU | No IOMMU or DMA window |
-| Malicious device raises interrupts forever | In-kernel IRQ handling | No IRQ storm policy or user IRQ caps |
-| Driver binds to an unauthorized device | No device manager yet | Resource grants and matching policy missing |
-| Driver crash takes down the kernel | None for kernel-resident drivers | No restart/recovery framework |
+| Buggy driver corrupts kernel | Kernel-critical drivers are in-kernel; first non-critical driver runs ring 3 with narrowed caps | Move more ordinary drivers to user space |
+| Device DMA reads/writes arbitrary memory | x86 VT-d confines claimed driver windows (QEMU edu) and selected kernel devices; arm64 has no SMMU, other devices pass-through | No arm64 IOMMU or complete DMA policy |
+| Malicious device raises interrupts forever | Bound IRQ line must be held by an owning device cap; ring-3 test driver polls completion | No IRQ storm policy, hardware user-space IRQ delivery or user IRQ event caps |
+| Driver binds to an unauthorized device | Kernel device manager + `FINTE_NODE_DEVMGR` CONTROL; claim requires explicit resource-rights subset; exclusive ownership | Bus matching/ACPI/DTB policy and user-space devmgr service missing |
+| Driver crash takes down the kernel | Ring-3 driver host is killed/restarted by init; owner exit revokes VT-d window, clears bus-master, frees DMA/queue pages; kernel-critical drivers still unisolated | No full kernel-driver isolation or recovery framework |
 
 ### Boot and firmware
 
@@ -97,14 +97,16 @@
 
 1. **Capability revocation and lifetime.** Needed before user-space drivers and
    broader userland.
-2. **DMA isolation.** A user-space driver without an IOMMU is not a meaningful
-   security boundary.
+2. **DMA isolation.** x86 VT-d enforces claimed user-space windows and selected
+   kernel devices; arm64 SMMU and remaining pass-through devices still lack
+   confinement.
 3. **Boot protocol validation.** A unified handoff must validate every pointer
    and range.
 4. **User-pointer audit.** Every copy path must be reviewed.
 5. **Scheduler starvation.** Band 0 priority and throttle refill need a policy.
-6. **Driver isolation.** The first ordinary driver should move to user space
-   with explicit MMIO/IRQ capabilities.
+6. **Driver isolation.** First isolated driver host (QEMU edu) establishes
+   explicit MMIO/IRQ/DMA/queue grants, VT-d fault and restart containment;
+   broaden coverage and move more ordinary drivers out of the kernel.
 7. **Audit surface.** Authority grants and denials need traceability.
 
 ## 4. Explicit non-goals
@@ -120,7 +122,7 @@
 
 - Which threats are in scope for the first native userland?
 - Is signed boot required before any physical-hardware release?
-- What is the minimum IOMMU support for user-space drivers?
+- How should arm64 SMMU isolation and preemptive device revocation work?
 - How are kernel audit records exposed without creating an information leak?
 - What is the policy for capability revocation while a Flow is blocked?
 - How are device resets and surprise removal handled securely?

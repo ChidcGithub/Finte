@@ -1,5 +1,6 @@
 #include "finte/object.h"
 #include "finte/process.h"
+#include "finte/device.h"
 #include "finte/verb.h"
 #include "internal.h"
 
@@ -22,6 +23,7 @@ void finte_init(void)
     for (uint32_t i = 0; i < FINTE_MAX_NODES; i++) {
         finte_core.nodes[i].gen = 1;
     }
+    finte_device_manager_init();
 }
 
 int finte_is_initialized(void)
@@ -59,6 +61,7 @@ void finte_reset(void)
     for (uint32_t i = 0; i < FINTE_MAX_NODES; i++) {
         finte_core.nodes[i].gen = 1;
     }
+    finte_device_manager_init();
 }
 
 fnode_t *finte_node_get(fhandle_t h)
@@ -183,6 +186,19 @@ static void release_namespace(fnode_t *n)
     ns->root[0] = 0;
 }
 
+static void release_device(fnode_t *n)
+{
+    if (n->index < FINTE_MAX_DEVICES) {
+        finte_core.devices[n->index].in_use = 0;
+    }
+}
+
+static void release_devmgr(fnode_t *n)
+{
+    (void)n;
+    finte_core.devmgr = FINTE_HANDLE_NONE;
+}
+
 /* Indexed by FINTE_NODE_*; console and free nodes need no cleanup. */
 static void (*const release_ops[])(fnode_t *) = {
     [FINTE_NODE_CHANNEL] = release_channel,
@@ -192,6 +208,8 @@ static void (*const release_ops[])(fnode_t *) = {
     [FINTE_NODE_DIR] = release_dir,
     [FINTE_NODE_NAMESPACE] = release_namespace,
     [FINTE_NODE_FLOW_GROUP] = release_flow_group,
+    [FINTE_NODE_DEVICE] = release_device,
+    [FINTE_NODE_DEVMGR] = release_devmgr,
 };
 
 void finte_node_release(fnode_t *n)

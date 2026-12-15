@@ -2,6 +2,27 @@
 
 Short notes only. GitHub releases carry the per-commit changes.
 
+## 2026-12-15 — User-space driver host and device manager (Phase 4 T4.3)
+- Added `FINTE_NODE_DEVICE`/`FINTE_NODE_DEVMGR` object types and explicit
+  device resource rights (`MMIO`, `IRQ`, `DMA`, `QUEUE`, `RESET`, `POWER`)
+  with a bounded kernel device registry/manager and exclusive claim/release.
+- Added native device syscalls 260-270 (`DEV_COUNT/INFO/CLAIM`,
+  `DEV_MMIO_MAP`, `DEV_DMA_ALLOC`, `DEV_QUEUE_ALLOC`, `DEV_IRQ_BIND/ACK`,
+  `DEV_FAULT_INFO`, `DEV_RELEASE`, `DEV_RESET`) plus userlib wrappers.
+- Added x86 platform discovery for the allowlisted QEMU `edu` test device,
+  VT-d window replacement/revocation/fault readback, and owner-exit cleanup
+  (bus-master disable, IOMMU revoke, unmap/free DMA/queue pages, clear grants).
+- Added user-space driver host `drvhost.elf`: narrows/claims device rights,
+  runs a restricted MMIO-only child probe, maps MMIO, allocates DMA/queue,
+  binds IRQ, drives edu DMA from ring 3 and verifies unmapped DMA faults under
+  Intel VT-d; init kills/restarts it and verifies resource release/reclaim.
+- Added `src/ramdisk/init.driver.policy`, `driver <service> <device> <program>
+  <limit>` init support (device-manager cap delegated only to drivers), and
+  `make driver-test` Q35+VT-d+edu shell-less image/CI target.
+- Extended host/self-check device registry checks; optimized kernel scan to
+  reduce boot overhead. Docs/driver model/device model/DMA model/ABI/status
+  updated.
+
 ## 2026-12-15 — User-space filesystem service and path policy (Phase 4 T4.2)
 - Moved namespace-root selection/path normalization/resolved stat out of
   `src/core/process.c` into the explicit compatibility adapter
@@ -64,7 +85,7 @@ Short notes only. GitHub releases carry the per-commit changes.
   membership, suspend/resume, and deterministic two-phase group termination.
 - Extended `fflow_info_t` / `FLOW_INFO` with mode, thread counts and
   suspended/terminating flags; updated shell state names and docs.
-- Tests: 29 host tests; 9-section/393-check kernel self-check on x86_64 and
+- Tests: 29 host tests; 9-section/398-check kernel self-check on x86_64 and
   arm64; arm64 4-CPU `arm64 smp flow: serial=OK parallel=OK fuel=OK status=OK
   max=4 cpus=f`; all existing ABI, BIOS/UEFI, user-shell, Linux/pthread,
   a.out and account tests remain green.

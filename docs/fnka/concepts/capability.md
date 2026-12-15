@@ -1,8 +1,8 @@
 # Capability contract
 
-> **Status:** Partial — install/check/drop/duplicate/grant exist. Transitive
-> revocation, revocation domains, move semantics and per-object rights masks
-> do not.
+> **Status:** Partial — install/check/drop/duplicate/grant, per-object
+> allowed-rights masks and explicit device resource rights exist. Transitive
+> revocation, revocation domains and move semantics do not.
 >
 > **Normative for:** authority representation, capability-table operations,
 > rights derivation, transfer, invalidation and lifetime.
@@ -29,6 +29,13 @@
    | Arena | `READ`, `WRITE`, `MAP`, `CONTROL` |
    | File | `READ`, `WRITE`, `CONTROL` |
    | Directory | `READ`, `WRITE`, `CONTROL` |
+   | Namespace | `READ`, `WRITE`, `CONTROL`, `GRANT` |
+   | Device | `MMIO`, `IRQ`, `DMA`, `QUEUE`, `RESET`, `POWER`, `CONTROL`, `GRANT` |
+   | Device manager | `CONTROL`, `GRANT` |
+
+   Device resource rights (`MMIO`, `IRQ`, `DMA`, `QUEUE`, `RESET`, `POWER`)
+   are an additive extension of the frozen v0.1 vocabulary for T4.3; existing
+   bits are unchanged.
 
    Current verbs may use `WRITE` for Arena allocation/mapping and `CONTROL` for
    Flow wait until `MAP`/`WAIT` are added in the native ABI. These masks define
@@ -122,6 +129,12 @@ The current rights vocabulary is defined in `src/include/finte/base.h`:
 | `FINTE_R_GRANT` | Permission to grant capabilities to a target Flow |
 | `FINTE_R_CONTROL` | Flow wait, Channel close, lifecycle control |
 | `FINTE_R_SIGNAL` | Reserved for asynchronous notification |
+| `FINTE_R_MMIO` | Device BAR/window mapping (`DEV_MMIO_MAP`) |
+| `FINTE_R_IRQ` | Device IRQ bind/ack (`DEV_IRQ_BIND`/`DEV_IRQ_ACK`) |
+| `FINTE_R_DMA` | Pinned DMA buffer allocation (`DEV_DMA_ALLOC`) |
+| `FINTE_R_QUEUE` | Pinned device queue page allocation (`DEV_QUEUE_ALLOC`) |
+| `FINTE_R_RESET` | Device reset/quiesce (`DEV_RESET`) |
+| `FINTE_R_POWER` | Reserved for device power management |
 
 Operation checks in the current kernel:
 
@@ -138,9 +151,18 @@ Operation checks in the current kernel:
 | `CAP_GRANT` | `GRANT` on the target Flow cap |
 | `CAP_DUP` | Any valid cap; optional rights subset |
 | `CONSOLE_WRITE` | `WRITE` on the console cap |
+| `DEV_COUNT`/`DEV_INFO`/`DEV_CLAIM` | `CONTROL` on the device-manager cap; claim requests a nonempty subset of device resource rights |
+| `DEV_MMIO_MAP` | `MMIO` on an owned device cap |
+| `DEV_DMA_ALLOC` / `DEV_QUEUE_ALLOC` | `DMA` / `QUEUE` on an owned device cap |
+| `DEV_IRQ_BIND` / `DEV_IRQ_ACK` | `IRQ` on an owned device cap |
+| `DEV_RESET` | `RESET` on an owned device cap |
+| `DEV_RELEASE` / `DEV_FAULT_INFO` | Any valid device cap owned by the caller |
 
-Not every right is meaningful for every object type. The current verbs enforce
-the specific bits they need; there is no single per-object rights mask yet.
+Not every right is meaningful for every object type. Per-object allowed-rights
+masks are enforced at capability installation (`cap_allowed_rights`): device
+rights are accepted only on `FINTE_NODE_DEVICE`, and the manager capability is
+restricted to `CONTROL|GRANT`. Device syscalls additionally recheck the exact
+resource right and exclusive owner on every call.
 
 ## 4. Operations
 
@@ -299,9 +321,12 @@ Target behavior must define:
   not per-holder.
 - No `TRANSFER`/move operation (channel attachments require `FINTE_R_GRANT` on
   the attached capability and copy/share it).
-- Per-object masks are enforced on installation, but verbs still check the
+- Per-object masks are enforced on installation and verbs still check the
   specific rights they require; a single declarative capability ABI table is
   still desirable.
+- Device grants are revocable on explicit release or owner exit, not by a
+  preemptive revoke of another live owner; device capabilities are bound to the
+  claimant process (`owner_pid`) and cannot be delegated to another process.
 - `GRANT` for `CAP_GRANT` is checked on the target Flow capability, not the
   source object.
 - `CAP_DUP` does not require a separate `DUPLICATE` right.
@@ -324,8 +349,11 @@ Target behavior must define:
 ## 10. Test evidence
 
 - `src/tests/test_main.c`: capability install/check/drop, scoped Arena caps,
-  rights denial.
+  rights denial, device registry and resource-right validation.
 - `src/core/selftest.c`: core capability checks.
 - `procs`/`services`: Channel capability passing and Arena page caps.
+- `make driver-test`: restricted MMIO-only claim maps MMIO but is denied DMA,
+  queue and IRQ operations; full claim exercises all resource rights, and
+  owner-exit release clears grants before restart.
 - No test yet for transitive revocation, move semantics or a full revocation
   domain.

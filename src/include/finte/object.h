@@ -269,6 +269,44 @@ struct fnamespace {
 };
 
 #define FINTE_MAX_NAMESPACES 16
+#define FINTE_MAX_DEVICES 16
+#define FINTE_DEVICE_NAME_MAX 24
+
+typedef enum {
+    FINTE_DEVICE_FREE = 0,
+    FINTE_DEVICE_DISCOVERED = 1,
+    FINTE_DEVICE_CLAIMED = 2,
+    FINTE_DEVICE_RUNNING = 3,
+    FINTE_DEVICE_STOPPED = 4,
+    FINTE_DEVICE_FAULTED = 5
+} fdevice_state_t;
+
+typedef struct fdevice {
+    uint8_t in_use;
+    uint8_t state;
+    uint8_t bus;
+    uint8_t dev;
+    uint8_t fn;
+    uint8_t mmio_mapped;
+    uint8_t irq_bound;
+    uint8_t reserved;
+    uint16_t id;
+    uint32_t vendor;
+    uint32_t device;
+    uint32_t irq;
+    uint32_t irq_ack_count;
+    uint32_t dma_max_pages;
+    uint32_t owner_pid;
+    uint32_t rights;
+    uint64_t mmio_base;
+    uint64_t mmio_size;
+    uint64_t dma_phys;
+    uint32_t dma_pages;
+    uint32_t queue_pages;
+    uint64_t queue_phys;
+    fhandle_t self;
+    char name[FINTE_DEVICE_NAME_MAX];
+} fdevice_t;
 
 typedef struct finte_core {
     int initialized;
@@ -284,6 +322,8 @@ typedef struct finte_core {
     fdir_t dirs[FINTE_MAX_DIRS];
     fnamespace_t namespaces[FINTE_MAX_NAMESPACES];
     fflow_group_t flow_groups[FINTE_MAX_FLOW_GROUPS];
+    fdevice_t devices[FINTE_MAX_DEVICES];
+    fhandle_t devmgr;
     fstats_t stats;
     fthread_t *throttle;
     fthread_t *sleepers;

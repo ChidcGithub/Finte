@@ -118,7 +118,7 @@ in the first implementation.
 | --- | --- | --- |
 | 0 — Kernel Core | CPU, scheduler, Flow/Thread primitives, capabilities, memory, Channels, Arenas, interrupts | Implemented in one kernel image |
 | 1 — Trusted components | Essential early drivers, selected performance-critical drivers, justified privileged services | Proposed; in-kernel drivers are currently part of the core |
-| 2 — Isolated components | Ordinary drivers, filesystem/network/logging/configuration services | Partial; x86 ring-3 demos exist, no user driver framework |
+| 2 — Isolated components | Ordinary drivers, filesystem/network/logging/configuration services | Partial; ring-3 init/services, filesystem service and an isolated QEMU edu driver host exist; most drivers remain kernel-resident |
 
 ## Shared core, separate HALs
 
@@ -159,7 +159,7 @@ The current kernel already has the vocabulary and much of the mechanism:
 
 What it does not yet have is the separation that makes the model durable:
 Threads, a stable native ABI, a unified boot handoff, cross-architecture
-interrupt/SMP parity, and a driver framework outside the kernel.
+interrupt/SMP parity, and a broader driver framework outside the kernel.
 
 The next architectural milestone is therefore **contracts and separation**, not
 more features. See the [Flow](flow.md) and [Thread](thread.md) documents for the

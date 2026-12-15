@@ -1,7 +1,10 @@
 # DMA model
 
-> **Status:** Open — kernel-resident AHCI uses DMA with static buffers.
-> There is no IOMMU, DMA capability, pinning contract or user-space DMA path.
+> **Status:** Partial/implemented core — x86 VT-d provides per-claimed-device
+> DMA windows for explicit DMA/queue capability grants, and the ring-3 QEMU
+> edu driver host exercises pinned user-space DMA with fault confinement and
+> teardown. arm64 has no SMMU/IOMMU equivalent, kernel-resident AHCI still uses
+> static buffers, and there is no general dynamic DMA-buffer API.
 >
 > **Normative for:** DMA buffer ownership, device address spaces, cache
 > coherency and teardown.
@@ -17,14 +20,28 @@
 - Legacy ATA PIO uses programmed I/O, not DMA.
 - x86 UEFI firmware Block I/O performed DMA inside firmware; the current
   loader exits boot services, so only native AHCI DMA remains.
-- There is no IOMMU configuration, no DMA address-space abstraction and no
-  user-space DMA buffer grant.
+- x86 VT-d (`src/arch/x86_64/iommu.c`) supports per-device second-level
+  domains, window replacement (`finte_iommu_assign_window`), revoke
+  (`finte_iommu_revoke_device`) and last-fault readback
+  (`finte_iommu_fault_status`). The device manager claims a device behind a
+  VT-d domain, maps only its granted DMA/queue pages, revokes/unmaps/frees them
+  on release/owner exit and leaves all other PCI functions pass-through.
+- A claimed device driver allocates pinned pages via `DEV_DMA_ALLOC` /
+  `DEV_QUEUE_ALLOC`, receiving `{user_va, dma_addr, pages}`; only those pages
+  are mapped into the owner address space and only those physical pages are
+  present in its VT-d window. The ring-3 `drvhost` QEMU edu test drives an
+  edu DMA queue->internal->DMA-page transfer, then requests DMA to an unmapped
+  address and verifies a nonzero VT-d fault reason via `DEV_FAULT_INFO`.
+- Kernel-resident block/network drivers still use static DMA buffers;
+  `finte_iommu_protect()` remains available for selected kernel devices.
 - The arm64 virtio-mmio block driver passes physical descriptor/data addresses
   to the device and polls for completion; it assumes QEMU's coherent DMA and
-  has no cache-maintenance or IOMMU path of its own.
+  has no cache-maintenance, SMMU or IOMMU path of its own.
 
-The current model is safe only because all DMA users are kernel-resident and
-use static buffers that are never freed or reused concurrently.
+On x86 QEMU the user-space driver path is confined by VT-d and tested for
+DMA fault/restart teardown. On arm64 and for kernel-resident pass-through
+devices the isolation is still only kernel-resident trust plus the documented
+non-IOMMU limitation.
 
 ## 2. Why DMA is different
 
@@ -89,25 +106,40 @@ DMA therefore needs:
 
 ## 5. Current limitations
 
-- No IOMMU support.
-- No DMA capability or per-device window.
-- No pinning API.
-- No user-space DMA.
-- No generic cache-maintenance contract.
-- AHCI uses static buffers; no dynamic DMA allocation.
-- No DMA fault reporting or recovery.
+- IOMMU coverage is x86 QEMU VT-d only; there is no AMD-Vi support and arm64
+  has no SMMU equivalent yet. Unclaimed/pass-through devices are outside the
+  per-device window policy.
+- Pinning is limited to the device-manager page-grant API for a claimed
+  device (up to the device's `dma_max_pages`, one queue page); there is no
+  general kernel/user DMA-buffer pinning or import API.
+- There is no DMA-buf-like sharing between drivers and no multi-region/scatter
+  gather abstraction beyond DMA + queue window mapping.
+- Cache-maintenance contract is x86-coherent only; arm64 non-coherent DMA is
+  not handled by a generic API.
+- AHCI and other kernel drivers still use static buffers; no dynamic DMA
+  allocation.
+- Fault readback exposes the global last VT-d fault record (address + reason);
+  there is no per-device fault queue, fault-injection API or automatic
+  recovery policy beyond release/restart and page revocation. The 5-level
+  translation path covers the first 1 GiB of physical address.
 
 ## 6. Open questions
 
-- IOMMU support on x86_64 (VT-d/AMD-Vi) and arm64 (SMMU).
-- Whether the first user-space driver uses a pre-mapped DMA window.
-- Buffer pinning and revocation API.
-- Coherent vs non-coherent platform rules.
-- DMA-buf-like sharing between drivers.
-- Device reset and outstanding-transfer handling.
+- AMD-Vi support and arm64 SMMU translation (plus non-coherent cache
+  maintenance rules).
+- General buffer pinning/import/revocation API beyond the claimed-device
+  DMA/queue allocation path.
+- DMA-buf-like sharing between drivers; scatter/gather and iova allocation.
+- Per-device fault queues, fault recovery policy and outstanding-transfer
+  quiescence on reset.
 - How firmware-owned DMA is quiesced before native driver takeover.
 
 ## 7. Test evidence
 
 - `make qemu-uefi-disk-test`: AHCI DMA reads/writes in QEMU.
-- No IOMMU, fault-injection, pinning or teardown test yet.
+- `make iommu-test`: Q35 + Intel VT-d mapped DMA succeeds and unmapped kernel
+  DMA is blocked/faulted (QEMU edu self-test).
+- `make driver-test`: ring-3 driver claims QEMU edu with explicit
+  `MMIO|IRQ|DMA|QUEUE|RESET`, completes a queue->internal->DMA-page transfer,
+  triggers an unmapped-DMA VT-d fault (`driver edu0 iommu=OK`), has grants
+  revoked/freed on kill and reclaims the device on restart (`restart #1 OK`).

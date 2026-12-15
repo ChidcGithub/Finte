@@ -35,6 +35,10 @@ static uint32_t cap_allowed_rights(uint16_t type)
     case FINTE_NODE_NAMESPACE:
         return FINTE_R_READ | FINTE_R_WRITE | FINTE_R_CONTROL |
                FINTE_R_GRANT;
+    case FINTE_NODE_DEVICE:
+        return FINTE_R_DEVICE_RES | FINTE_R_CONTROL | FINTE_R_GRANT;
+    case FINTE_NODE_DEVMGR:
+        return FINTE_R_CONTROL | FINTE_R_GRANT;
     default:
         return FINTE_R_ALL;
     }

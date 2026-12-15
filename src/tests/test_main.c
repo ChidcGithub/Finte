@@ -131,6 +131,27 @@ static void test_handles(void)
         CHECK(finte_path_resolve_flow(vf, FINTE_R_READ, "item", norm,
                                       sizeof(norm)) != 0);
     }
+
+    /* Device registry/manager metadata and explicit resource-right masks. */
+    fhandle_t dm = finte_device_manager_handle();
+    CHECK(finte_handle_valid(dm));
+    uint32_t dc0 = finte_device_count();
+    int dreg = finte_device_register("testdev0", 0x1234, 0x5678, 0, 2, 0,
+                                     0x10000000ull, 0x1000, 11, 4);
+    CHECK(dreg >= 0);
+    CHECK(finte_device_count() == dc0 + 1);
+    int found_dev = 0;
+    for (uint32_t i = 0; i < finte_device_count(); i++) {
+        fdevice_info_t di;
+        if (finte_device_info_get(i, &di) == 0 &&
+            finte_strcmp(di.name, "testdev0") == 0 && di.vendor == 0x1234 &&
+            di.device == 0x5678 && di.irq == 11 && di.dma_max_pages == 4) {
+            found_dev = 1;
+        }
+    }
+    CHECK(found_dev == 1);
+    CHECK(finte_device_register("baddev", 1, 2, 0, 0, 0, 0x1000, 0,
+                                0, 1) < 0);
 }
 
 static void test_cap_rights(void)

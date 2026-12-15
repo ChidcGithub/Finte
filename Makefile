@@ -49,7 +49,7 @@ ARM64_USER_CFLAGS := --target=$(ARM64_TARGET) -std=c11 -O2 -ffreestanding \
                      -Wall -Wextra
 USER_CFLAGS += -Isrc/user -Isrc/user/lib/include
 ARM64_USER_CFLAGS += -Isrc/user -Isrc/user/lib/include
-USER_PROGS := init ipc abi fork exec signal kill cap capexec nsprobe bad svc svc_client dyn wait cow filemap sigset job pgroup alarm cputimer fdtab vm fdchild exit block net udp stack aslr libc wc ucat echo_svc fs_svc
+USER_PROGS := init ipc abi fork exec signal kill cap capexec nsprobe bad svc svc_client dyn wait cow filemap sigset job pgroup alarm cputimer fdtab vm fdchild exit block net udp stack aslr libc wc ucat echo_svc fs_svc drvhost
 USER_LIB_SRC := $(wildcard src/user/lib/*.c)
 USER_LIB_OBJ := $(patsubst src/user/lib/%.c,$(BUILD)/libfinte/%.o,$(USER_LIB_SRC))
 ARM64_USER_LIB_OBJ := $(patsubst src/user/lib/%.c,$(BUILD)/arm64/libfinte/%.o,$(USER_LIB_SRC))
@@ -60,7 +60,7 @@ ARM64_USER_ELF := $(addprefix $(BUILD)/arm64/,$(addsuffix .elf,$(USER_PROGS)))
 
 HEADERS := $(wildcard src/include/finte/*.h) $(wildcard src/arch/x86_64/*.h)
 CORE_SRC := src/core/util.c src/core/object.c src/core/cap.c src/core/arena.c src/core/channel.c \
-            src/core/flow.c src/core/sched.c src/core/pathsvc.c src/core/verb.c src/core/compat_linux.c \
+            src/core/flow.c src/core/sched.c src/core/pathsvc.c src/core/device.c src/core/verb.c src/core/compat_linux.c \
             src/core/linux_user.c \
             src/core/demo.c src/core/guest_linux.c src/core/selftest.c src/core/initrd.c \
             src/core/disk.c src/core/lfc1.c src/core/ext4.c src/core/ntfs.c src/core/file.c \
@@ -77,6 +77,7 @@ KERNEL_SRC := $(CORE_SRC) src/arch/x86_64/kmain.c src/arch/x86_64/hal_x86.c \
               src/arch/x86_64/blk.c src/arch/x86_64/xhci.c src/arch/x86_64/timer.c src/arch/x86_64/usermode.c \
               src/arch/x86_64/process.c src/arch/x86_64/smp.c src/arch/x86_64/shell.c \
               src/arch/x86_64/pcnet.c src/arch/x86_64/iommu.c \
+              src/arch/x86_64/device_platform.c \
               $(BUILD)/ap_trampoline_bin.c
 KERNEL_ASM := src/arch/x86_64/context.S src/arch/x86_64/faults.S src/arch/x86_64/entry64.S \
               src/arch/x86_64/usermode.S src/arch/x86_64/timer.S
@@ -99,7 +100,7 @@ ARM64_OBJ := $(patsubst %.c,$(BUILD)/arm64/obj/%.o,$(ARM64_SRC)) \
         ext4-write-test ntfs-write-test qemu-ntfs-write-test net-test \
         account-test net-iommu-test fat-test recovery-test sign-loader signed-images \
         update-test iommu-test install-test capacity-test linux-test linux-fixtures \
-        user clean FORCE usersh-test init-test aout-test \
+        user clean FORCE usersh-test init-test driver-test aout-test \
         arm64 arm64-test arm64-uefi-test arm64-disk-test arm64-uefi-disk-test \
         abi-test qemu-arm64 images iso vmware nvme-test nvme-iommu-test \
         xhci-test xhci-iommu-test
@@ -423,6 +424,38 @@ $(BUILD)/finte-init.img: $(BUILD)/boot.bin $(BUILD)/stage2.bin \
 
 init-test: $(BUILD)/finte-init.img
 	bash tools/retry.sh bash tools/qemu_init_test.sh
+
+# Dedicated Q35 + Intel VT-d + edu driver-host image. Boots directly into the
+# native init/service supervisor with the driver policy and no kernel shell.
+$(BUILD)/use-driver-policy.marker:
+	@mkdir -p $(BUILD)
+	@printf 'driver\n' > $@
+
+$(BUILD)/initrd-driver.bin: $(wildcard src/ramdisk/*) $(BUILD)/init.elf \
+                            $(BUILD)/echo_svc.elf $(BUILD)/fs_svc.elf \
+                            $(BUILD)/drvhost.elf $(BUILD)/boot-init.marker \
+                            $(BUILD)/use-driver-policy.marker tools/mkinitrd.py
+	$(PYTHON) tools/mkinitrd.py --dir src/ramdisk --out $@ \
+	  --extra init.elf=$(BUILD)/init.elf \
+	  --extra echo_svc.elf=$(BUILD)/echo_svc.elf \
+	  --extra fs_svc.elf=$(BUILD)/fs_svc.elf \
+	  --extra drvhost.elf=$(BUILD)/drvhost.elf \
+	  --extra boot-init=$(BUILD)/boot-init.marker \
+	  --extra use-driver-policy=$(BUILD)/use-driver-policy.marker
+
+$(BUILD)/esp-driver.img: $(BUILD)/uefi/BOOTX64.EFI $(BUILD)/kernel64.bin \
+                         $(BUILD)/initrd-driver.bin tools/mkesp.py
+	$(PYTHON) tools/mkesp.py --out $@ --size-mb 16 \
+	  --add EFI/BOOT/BOOTX64.EFI=$(BUILD)/uefi/BOOTX64.EFI \
+	  --add EFI/FINTE/KERNEL.BIN=$(BUILD)/kernel64.bin \
+	  --add EFI/FINTE/RAMDISK.BIN=$(BUILD)/initrd-driver.bin
+
+$(BUILD)/finte-driver.iso: $(BUILD)/esp-driver.img tools/mkiso.py
+	$(PYTHON) tools/mkiso.py --arch x86_64 --efi $(BUILD)/esp-driver.img \
+	  --out $@
+
+driver-test: $(BUILD)/finte-driver.iso
+	bash tools/retry.sh bash tools/qemu_driver_test.sh
 
 # Linux 1.0 a.out compatibility image: original 1994 SLS 1.05 binaries plus
 # the a.out shared runtime and a minimal generated QMAGIC probe.

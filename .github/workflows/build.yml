@@ -130,6 +130,8 @@ jobs:
         run: make usersh-test
       - name: Run user-space init/service supervisor test
         run: make init-test
+      - name: Run user-space driver host/VT-d test
+        run: make driver-test
       - name: Run Linux 1.0 a.out test
         run: make aout-test
       - name: Run polled NVMe test

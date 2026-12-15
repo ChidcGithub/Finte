@@ -1,8 +1,10 @@
 # Driver model
 
-> **Status:** Partial — block drivers and filesystems are kernel-resident.
-> There is no user-space driver framework, device manager or resource-grant
-> contract yet.
+> **Status:** Partial/implemented core — kernel device registry/manager with
+> explicit MMIO/IRQ/DMA/queue/reset resource grants and a ring-3 driver host
+> exist; the first isolated non-critical driver (QEMU `edu`) runs in user
+> space with VT-d confinement and restart tests. Kernel-critical storage/
+> console/network/input drivers remain kernel-resident; arm64 has no SMMU.
 >
 > **Normative for:** where drivers run, how they receive resources, their
 > lifecycle and their failure boundaries.
@@ -31,16 +33,24 @@ Every kernel-resident driver increases the trusted computing base.
 | xHCI USB | Kernel | Boot HID keyboard and USB BOT storage on x86 UEFI; optional VT-d protection |
 | Virtio-mmio | Kernel | arm64 QEMU virt legacy/modern block; no IOMMU/SMMU |
 | PCnet NIC | Kernel | Polled x86 PCI network driver; optional VT-d protection |
+| QEMU edu test device | User space (`drvhost.elf`) | First non-critical user-space driver: explicit MMIO/IRQ/DMA/queue caps, VT-d window, fault/restart containment |
 | Disk manager / partitions | Kernel | MBR/GPT parsing |
 | lfc1 / ext4 / NTFS / FAT32 | Kernel | Filesystem implementations |
 | Console / serial / GOP | Kernel | Early output and shell |
 | Input (PS/2, COM1, xHCI boot HID) | Kernel | Shell input; firmware ConIn inactive |
 | Firmware Block I/O | Kernel, inactive | Only if a producer sets `fw_services`; current loaders exit |
 
-There is no user-space driver, no driver registry, no device manager and no
-MMIO/IRQ/DMA capability grant. x86 VT-d currently confines DMA windows for
-selected devices; other devices remain pass-through and arm64 has no SMMU yet.
-The current position is a deliberate bootstrap stage, not the target.
+Implemented in the user-space driver stage: a kernel device registry/manager
+(`src/core/device.c`) with allowlisted x86 PCI discovery (`src/arch/x86_64/device_platform.c`),
+`FINTE_NODE_DEVICE`/`FINTE_NODE_DEVMGR` capabilities and explicit `MMIO`,
+`IRQ`, `DMA`, `QUEUE`, `RESET`, `POWER` rights; syscalls 260-270 for
+enumeration/claim/mapping/allocation/IRQ/fault-info/release/reset; VT-d device
+window replacement/revocation/fault readback; and a ring-3 driver host
+(`src/user/drvhost.c`) driving QEMU `edu` with restricted-rights denial,
+DMA confinement, and kill/restart containment. Kernel-critical drivers remain
+kernel-resident; PCI I/O-port devices, hotplug, arm64 SMMU, and a user-space
+device-manager service remain open. x86 VT-d confines claimed device windows;
+unclaimed devices keep their bring-up placement and arm64 has no SMMU yet.
 
 ## 3. Target placement
 
@@ -152,13 +162,16 @@ different call and IPC mechanisms.
 
 ## 8. Current limitations
 
-- All drivers are in the kernel.
-- No MMIO/IRQ/DMA capability model.
-- x86 VT-d protects selected DMA devices only; no complete IOMMU policy and no
-  arm64 SMMU/IOMMU.
-- No user-space driver host.
-- No device manager or hotplug.
-- No driver restart or recovery framework.
+- Kernel-critical drivers remain in the kernel and no user-space device
+  manager service exists yet (init delegates the manager cap to driver hosts).
+- The user-space driver test is x86 QEMU-only (Q35 + Intel VT-d + QEMU edu);
+  PCI I/O-port devices need a resource grant for port ranges, hotplug/bus
+  matching is absent, and arm64 has no SMMU/IOMMU equivalent.
+- IRQ grants validate/reserve the line and expose bind/ack; hardware INTx/MSI
+  delivery into user-space event queues is not implemented yet (the edu driver
+  uses MMIO/DMA status while acknowledging its bound IRQ).
+- VT-d fault/restart coverage is on x86 QEMU; arm64 passes shared core/device
+  registry and init tests without DMA confinement.
 - The x86 UEFI path exits firmware services; storage uses AHCI, polled NVMe
   and xHCI USB mass storage, input uses PS/2/serial or the xHCI boot keyboard.
   USB3 SuperSpeed companion descriptors and hubs remain unsupported.
@@ -166,11 +179,14 @@ different call and IPC mechanisms.
 
 ## 9. Open questions
 
-- Which driver is the first user-space target?
-- How are MMIO, IRQ and DMA capabilities represented?
-- How does a user-space driver map device registers?
-- How does a driver acknowledge and complete an interrupt?
-- How is a device reset coordinated with other drivers?
+- How does the kernel device manager grow into a policy/bus-matching layer
+  (ACPI/DTB, PCI bridges/SR-IOV, I/O-port BAR grants, hotplug) and possibly a
+  user-space device-manager service?
+- How are hardware IRQ events/MSI-X delivered into user-space event/queue
+  objects (current IRQ grants cover line bind/ack ownership)?
+- How is a device reset/removal coordinated with other drivers and outstanding
+  DMA, beyond owner-exit revoke/free?
+- How does arm64 SMMU isolation fit behind the same device-grant contract?
 - What is the recovery path for the boot storage device?
 - How are firmware-provided devices replaced incrementally?
 - What performance measurements justify kernel placement?
@@ -180,4 +196,9 @@ different call and IPC mechanisms.
 - `make qemu-disk-test`: ATA PIO and filesystems.
 - `make qemu-uefi-disk-test`: AHCI and filesystems.
 - `make qemu-uefi-test`: native AHCI/serial/PS/2 after `ExitBootServices`.
-- No user-space driver test yet.
+- `make driver-test`: Q35 + Intel VT-d + QEMU edu, shell-less init/driver-host
+  boot. Verifies `driver edu0 probe OK`, `iommu=OK`, resources granted/released,
+  kill/restart recovery (`restart #1 OK`), no shell prompt.
+- `make iommu-test`: VT-d mapped/unmapped DMA self-test regression.
+- Host/core self-check: device registry/register/info/rights checks on x86_64
+  and arm64 (9 sections / 398 checks).

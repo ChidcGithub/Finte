@@ -67,6 +67,12 @@ There is no global `errno`. Status values:
 #define FINTE_R_GRANT   (1u << 5)
 #define FINTE_R_CONTROL (1u << 6)   // FLOW_WAIT, CHAN_CLOSE
 #define FINTE_R_SIGNAL  (1u << 7)   // reserved
+#define FINTE_R_MMIO    (1u << 8)   // device BAR/window mapping
+#define FINTE_R_IRQ     (1u << 9)   // device IRQ bind/ack
+#define FINTE_R_DMA     (1u << 10)  // pinned DMA window allocation
+#define FINTE_R_QUEUE   (1u << 11)  // device queue page allocation
+#define FINTE_R_RESET   (1u << 12)  // device reset/quiesce
+#define FINTE_R_POWER   (1u << 13)  // power management (reserved)
 ```
 
 A cap with rights `0` is legal and useful for tests: it proves that possessing a reference is not the same as possessing authority.
@@ -246,10 +252,19 @@ Native ring-3 additions for the user-space init/service manager:
   rights before returning a file cap. Initrd entries and mounted disk files
   both use `FINTE_NODE_FILE` capability objects; file caps keep rename/unlink
   identity rules;
+- device manager/resource syscalls `260`-`270` (`DEV_COUNT`, `DEV_INFO`,
+  `DEV_CLAIM`, `DEV_MMIO_MAP`, `DEV_DMA_ALLOC`, `DEV_QUEUE_ALLOC`,
+  `DEV_IRQ_BIND`, `DEV_IRQ_ACK`, `DEV_FAULT_INFO`, `DEV_RELEASE`,
+  `DEV_RESET`). A `FINTE_NODE_DEVMGR` capability claims a `FINTE_NODE_DEVICE`
+  with an explicit subset of the resource rights above; `DEV_MMIO_MAP`,
+  `DEV_DMA_ALLOC` and `DEV_QUEUE_ALLOC` map only granted windows into the
+  driver process (`FPROC_DEVICE_VA` 0x109000000 region); `DEV_FAULT_INFO`
+  exposes the VT-d fault record for confinement checks;
 - `FPROC_ROLE_INIT` launches `init.elf` with the minimal bootstrap bundle:
-  cap 0 read-only root namespace + cap 1 write-only console. `make init-test`
-  boots directly into `init.elf` with no kernel shell and exercises service
-  start/RPC/stat/authorization/file-capability/restart/stop.
+  cap 0 read-only root namespace + cap 1 write-only console + cap 2 device
+  manager capability (CONTROL|GRANT, delegated only to driver-host services).
+  `make init-test` boots directly into `init.elf` with no kernel shell and
+  exercises service start/RPC/stat/authorization/file-capability/restart/stop.
 
 - Default quantum: `FINTE_FUEL_QUANTUM` (24), stored on each Thread.
 - `fuel_max` is the shared refill amount at the start of an epoch, stored on

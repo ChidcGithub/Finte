@@ -97,6 +97,13 @@ The native syscall numbers are defined in `src/include/finte/process.h` and
 | 251 | `FS_OPEN` open normalized backend path into object-bound file capability |
 | 252 | `FS_STAT` stat normalized backend path inside namespace view |
 | 253 | `FD_FROM_CAP` bind a file capability to a process descriptor |
+| 260/261 | `DEV_COUNT`/`DEV_INFO` enumerate kernel device registry (devmgr cap) |
+| 262 | `DEV_CLAIM` claim device with explicit MMIO/IRQ/DMA/queue/reset rights |
+| 263 | `DEV_MMIO_MAP` map granted device window into user address space |
+| 264/265 | `DEV_DMA_ALLOC`/`DEV_QUEUE_ALLOC` allocate pinned grant-mapped buffers |
+| 266/267 | `DEV_IRQ_BIND`/`DEV_IRQ_ACK` bound device IRQ line |
+| 268 | `DEV_FAULT_INFO` read platform IOMMU fault record |
+| 269/270 | `DEV_RELEASE`/`DEV_RESET` quiesce/revoke or reset device |
 | 240-246 | socket, connect, send, recv, bind, sendto, recvfrom |
 
 The current convention returns a single `uint64_t`; `-1` indicates failure.
@@ -107,7 +114,9 @@ structure-size negotiation remain future work.
 Native startup roles (`fproc_role_t`) grant explicit namespace/console
 capabilities: apps get read-only root namespace + read/write console, shell
 gets writable root + console, admin adds namespace control, Linux uses its
-explicit policy, and `init` gets only read-only namespace + write-only console.
+explicit policy, and `init` gets read-only namespace + write-only console plus
+cap 2 device-manager capability (CONTROL|GRANT) for delegating device resource
+grants to a user-space driver host.
 The user-space init/service supervisor (`src/user/init.c`) uses syscalls 15/16/
 17/34/35/214 plus fork/exec/waitpid/kill to start services with narrowed
 capability bundles and supervise their lifecycle.

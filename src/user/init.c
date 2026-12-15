@@ -13,15 +13,19 @@
 #include <stdlib.h>
 #include <string.h>
 #include <service.h>
+#include <device.h>
 #include <unistd.h>
 #include "syscall.h"
 
 #define INIT_MAX_SERVICES 4
+#define INIT_DEVMGR_CAP 2
 #define SYS_SLEEP_NS 201
 
 struct service {
     char name[16];
     char program[24];
+    char device[16];
+    int is_driver;
     int restart_limit;
     int restarts;
     int pid;
@@ -103,8 +107,8 @@ static int parse_policy(const char *path)
         if (!*p) {
             continue;
         }
-        char *tok[4];
-        int n = tokenize(p, tok, 4);
+        char *tok[6];
+        int n = tokenize(p, tok, 6);
         if (n >= 2 && strcmp(tok[0], "mode") == 0) {
             g_selftest = strcmp(tok[1], "selftest") == 0;
             continue;
@@ -120,6 +124,19 @@ static int parse_policy(const char *path)
             s->req_cap = -1;
             s->rep_cap = -1;
             s->running = 0;
+        } else if (n >= 4 && strcmp(tok[0], "driver") == 0 &&
+                   g_service_count < INIT_MAX_SERVICES) {
+            struct service *s = &g_services[g_service_count++];
+            memset(s, 0, sizeof(*s));
+            s->is_driver = 1;
+            strncpy(s->name, tok[1], sizeof(s->name) - 1);
+            strncpy(s->device, tok[2], sizeof(s->device) - 1);
+            strncpy(s->program, tok[3], sizeof(s->program) - 1);
+            s->restart_limit = n >= 5 ? atoi(tok[4]) : 1;
+            s->pid = 0;
+            s->req_cap = -1;
+            s->rep_cap = -1;
+            s->running = 0;
         }
     }
     fclose(f);
@@ -130,6 +147,16 @@ static struct service *find_service(const char *name)
 {
     for (int i = 0; i < g_service_count; i++) {
         if (strcmp(g_services[i].name, name) == 0) {
+            return &g_services[i];
+        }
+    }
+    return NULL;
+}
+
+static struct service *find_driver_service(void)
+{
+    for (int i = 0; i < g_service_count; i++) {
+        if (g_services[i].is_driver) {
             return &g_services[i];
         }
     }
@@ -183,12 +210,16 @@ static int spawn_service(struct service *s)
     if (pid == 0) {
         /* Service bundle: keep cap 0 (read-only namespace, needed for exec
          * and for filesystem services) and the request/reply channel caps.
-         * Drop the console cap and every other capability, then narrow
-         * channel rights for the service process. */
+         * Driver services additionally receive the device-manager capability
+         * (cap 2) explicitly; all other services drop it. */
         for (int i = 0; i < CAP_MAX_SLOTS; i++) {
-            if (i != 0 && i != req && i != rep) {
-                (void)cap_drop(i);
+            if (i == 0 || i == req || i == rep) {
+                continue;
             }
+            if (s->is_driver && i == INIT_DEVMGR_CAP) {
+                continue;
+            }
+            (void)cap_drop(i);
         }
         (void)cap_mask_type(CAP_TYPE_NAMESPACE, CAP_RIGHT_READ);
         (void)cap_mask_type(CAP_TYPE_CHANNEL,
@@ -197,13 +228,23 @@ static int spawn_service(struct service *s)
         char repbuf[12];
         fmt_uint((unsigned)req, reqbuf);
         fmt_uint((unsigned)rep, repbuf);
-        char *argv[5];
+        char *argv[6];
         argv[0] = s->program;
         argv[1] = reqbuf;
         argv[2] = repbuf;
         argv[3] = NULL;
         argv[4] = NULL;
-        exec_args(s->program, argv, 3);
+        argv[5] = NULL;
+        if (s->is_driver) {
+            char devmgrbuf[12];
+            fmt_uint((unsigned)INIT_DEVMGR_CAP, devmgrbuf);
+            argv[3] = devmgrbuf;
+            argv[4] = s->device;
+            argv[5] = NULL;
+            exec_args(s->program, argv, 5);
+        } else {
+            exec_args(s->program, argv, 3);
+        }
         _exit(127);
     }
     s->pid = pid;
@@ -307,6 +348,28 @@ static int reply_is(const char *reply, long len, const char *expect)
 {
     size_t n = strlen(expect);
     return len == (long)n && memcmp(reply, expect, n) == 0;
+}
+
+static int find_device_id(int devmgr_cap, const char *name,
+                          device_info_t *out)
+{
+    int n = device_count(devmgr_cap);
+    if (n <= 0) {
+        return -1;
+    }
+    for (int i = 0; i < n; i++) {
+        device_info_t info;
+        if (device_info(devmgr_cap, i, &info) != 0) {
+            continue;
+        }
+        if (strcmp(info.name, name) == 0) {
+            if (out) {
+                *out = info;
+            }
+            return (int)info.id;
+        }
+    }
+    return -1;
 }
 
 /* Ask the filesystem service to open an object-bound file capability. */
@@ -660,6 +723,90 @@ static int selftest_run(void)
         failed = 1;
     }
 
+    struct service *drv = find_driver_service();
+    if (drv) {
+        char drep[32];
+        long drlen = 0;
+        if (rpc_call(drv->name, "check", 5, drep, sizeof(drep), &drlen) ==
+                0 &&
+            drlen >= 2 && memcmp(drep, "OK", 2) == 0) {
+            printf("[init] driver %s probe OK\n", drv->device);
+            if (drlen >= 8 && memcmp(drep, "OK:IOMMU", 8) == 0) {
+                printf("[init] driver %s iommu=OK\n", drv->device);
+            }
+        } else {
+            if (drlen < (long)sizeof(drep)) {
+                drep[drlen > 0 ? drlen : 0] = 0;
+            }
+            printf("[init] FAIL driver %s probe (%s)\n", drv->device, drep);
+            failed = 1;
+        }
+        device_info_t di;
+        int devid = find_device_id(INIT_DEVMGR_CAP, drv->device, &di);
+        if (devid >= 0 && di.state == DEVICE_STATE_RUNNING &&
+            di.dma_pages > 0 && di.queue_pages > 0 && di.irq_bound) {
+            printf("[init] driver %s resources granted OK\n", drv->device);
+        } else {
+            printf("[init] FAIL driver %s grants\n", drv->device);
+            failed = 1;
+        }
+
+        int old_drv_pid = drv->pid;
+        (void)kill(old_drv_pid, SIGKILL);
+        reap_child(old_drv_pid);
+        drv->pid = 0;
+        char drv_reply_name[24];
+        service_reply_name(drv->name, drv_reply_name,
+                           sizeof(drv_reply_name));
+        if (service_unregister(drv->name) != 0 ||
+            service_unregister(drv_reply_name) != 0) {
+            printf("[init] FAIL driver unregister\n");
+            failed = 1;
+        }
+        if (drv->req_cap >= 0) {
+            (void)cap_drop(drv->req_cap);
+            drv->req_cap = -1;
+        }
+        if (drv->rep_cap >= 0) {
+            (void)cap_drop(drv->rep_cap);
+            drv->rep_cap = -1;
+        }
+        drv->running = 0;
+        int dgone = service_lookup(drv->name);
+        if (dgone >= 0) {
+            (void)cap_drop(dgone);
+        }
+        device_info_t released;
+        int released_id =
+            find_device_id(INIT_DEVMGR_CAP, drv->device, &released);
+        if (dgone < 0 && released_id >= 0 &&
+            (released.state == DEVICE_STATE_FAULTED ||
+             released.state == DEVICE_STATE_STOPPED) &&
+            released.owner_pid == 0 && released.dma_pages == 0 &&
+            released.queue_pages == 0 && released.irq_bound == 0) {
+            printf("[init] driver %s resources released OK\n", drv->device);
+        } else {
+            printf("[init] FAIL driver %s release\n", drv->device);
+            failed = 1;
+        }
+        drv->restarts++;
+        if (spawn_service(drv) == 0) {
+            drlen = 0;
+            if (rpc_call(drv->name, "check", 5, drep, sizeof(drep),
+                         &drlen) == 0 &&
+                drlen >= 2 && memcmp(drep, "OK", 2) == 0) {
+                printf("[init] driver %s restart #%d OK\n", drv->device,
+                       drv->restarts);
+            } else {
+                printf("[init] FAIL driver %s restart probe\n", drv->device);
+                failed = 1;
+            }
+        } else {
+            printf("[init] FAIL driver %s respawn\n", drv->device);
+            failed = 1;
+        }
+    }
+
     int old_pid = echo->pid;
     (void)kill(old_pid, SIGKILL);
     reap_child(old_pid);
@@ -739,7 +886,15 @@ static int selftest_run(void)
 int main(int argc, char **argv)
 {
     const char *policy =
-        (argc > 1 && argv[1] && argv[1][0]) ? argv[1] : "/init.policy";
+        (argc > 1 && argv[1] && argv[1][0]) ? argv[1] : NULL;
+    if (!policy) {
+        policy = "/init.policy";
+        int marker = open("/use-driver-policy", O_RDONLY);
+        if (marker >= 0) {
+            close(marker);
+            policy = "/init.driver.policy";
+        }
+    }
     printf("[init] native service manager starting\n");
 
     int fd = open(policy, O_RDONLY);

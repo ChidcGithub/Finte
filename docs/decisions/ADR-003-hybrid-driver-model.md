@@ -2,6 +2,12 @@
 
 - **Status:** Accepted architecture direction; implementation partial (v0.0.2)
 - **Date:** 2026-12-15
+- **Implementation note (T4.3):** the kernel device registry/manager now
+  provides explicit `MMIO`/`IRQ`/`DMA`/`QUEUE`/`RESET` device capability grants
+  and the QEMU `edu` driver host runs in ring 3 under x86 VT-d with fault and
+  restart containment (`make driver-test`). Most drivers remain kernel-resident,
+  no user-space device-manager service exists, and arm64 has no SMMU yet; the
+  context below records the pre-T4.3 starting point.
 - **Related:** [Driver contract](../fnka/drivers/driver-model.md), [Device model](../fnka/drivers/device-model.md), [DMA model](../fnka/drivers/dma-model.md), [Assessment](../architecture/assessment-and-plan.md)
 
 ## Context
@@ -48,9 +54,10 @@ virtio-mmio without an IOMMU, and no user-space driver framework exists.
 - User-space driver work depends on the capability/namespace/lifecycle
   foundations (ADR-002 and Phase 1/2 plan), plus a platform abstraction for
   ACPI/DTB discovery and IOMMU/SMMU support.
-- Today all storage/network/input/console drivers are kernel-resident; this
-  ADR records a direction and migration plan, not a claim that the hybrid
-  model is already implemented.
+- At decision time all storage/network/input/console drivers were
+  kernel-resident; this ADR records a direction and migration plan, not a
+  claim that the full hybrid model is already implemented (see the T4.3
+  implementation note above).
 - Existing x86 VT-d protection for selected drivers is a base to generalize,
   not a complete device/DMA capability model; arm64 needs an explicit SMMU
   or equivalent plan before user-space drivers on that architecture.

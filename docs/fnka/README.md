@@ -57,7 +57,7 @@ Flow Group is an optional organization layer:
 - Architectures: x86_64 and AArch64.
 - Primary validation: QEMU x86_64 (SeaBIOS and OVMF) and QEMU AArch64
   `virt` (direct ELF and AAVMF).
-- Core tests: 29 host tests; 393 core checks (9 sections) on x86_64 and arm64;
+- Core tests: 29 host tests; 398 core checks (9 sections) on x86_64 and arm64;
   x86_64 1-CPU process ABI suite; arm64 platform probes for MMU, GIC/timer,
   4-CPU SMP including 4-CPU Serial/Parallel Flow and shared-Fuel checks, EL0
   user mode, the process ABI suite and virtio block storage.
@@ -87,11 +87,11 @@ Flow Group is an optional organization layer:
 | SMP | Partial | Same semantics on both | 4-CPU x86 and 4-CPU arm64 PSCI; stealing disabled |
 | Boot handoff | Implemented | Parse ACPI/DTB in platform services | `boot.h`, `bootinfo.c`, three producers; PMM consumes the map |
 | Kernel/user boundary | Partial | Small kernel, isolated drivers/services | `src/core/process.c` + x86/arm64 arch backends; startup roles and namespace views added; kernel-created demo processes remain a bootstrap exception |
-| Driver framework | Partial | Hybrid kernel/user drivers | in-kernel block/filesystem/network/input code; x86 VT-d partial DMA isolation only; no user-space driver framework |
+| Driver framework | Partial | Hybrid kernel/user drivers | kernel device registry/manager with explicit `MMIO/IRQ/DMA/QUEUE/RESET` device capabilities, allowlisted x86 PCI discovery (QEMU edu), VT-d window replacement/revocation/fault readback, ring-3 `drvhost.elf` driver host with restricted-rights denial and kill/restart containment (`make driver-test`); kernel-critical storage/filesystem/network/input drivers remain kernel-resident; arm64 has no SMMU and bus matching/hotplug/user-space devmgr service remain open |
 | Native ABI | Partial | Stable Finte ABI and native libc | `libfinte.a` strings/stdio/malloc/file wrappers and `crt0`; dynamic fd table with dup/dup2/fcntl and shared open-file descriptions, demand-paged and file-backed mmap, mincore/MADV_PAGEOUT/raw-block swap, COW fork, waitpid, exec, signal masks/pending sets/defaults, SIGSTOP/SIGCONT job control, process groups via setpgid/getpgrp and group kill/waitpid, SIGALRM and CPU-time timers, cap transfer with GRANT checks, cap drop/mask/revoke, namespace views and role policies, service registry scoped by namespace, and ET_DYN load on both arches |
-| Security model | Partial | Capability revocation, DMA isolation, measured TCB | this directory; console/signal/swap/dynsvc gating and namespace-bound path views implemented; revocation domains, arm64 IOMMU and user-space drivers remain targets |
-| User-space init/services | Partial | Service supervisor, capability bundles, policy, restart/stop, filesystem/driver services | `src/user/init.c` (`FPROC_ROLE_INIT`, `/init.policy`, narrowed req/reply endpoints, auth-probe denial, kill/restart/stop), `echo_svc.elf`, ring-3 filesystem `fs_svc.elf` with namespace normalization and file-capability IPC (`FS_NS_ROOT`/`FS_OPEN`/`FS_STAT`/`FD_FROM_CAP`), isolated `pathsvc.c` compat adapter, `make init-test` shell-less boot and service failure-recovery tests; T4.3 driver framework and T4.4 endpoint extras remain open (writable FS service delegation follow-up) |
-| Tests | Partial | Full cross-architecture semantic matrix | 29 host tests; 393 core checks (9 sections); x86 BIOS/UEFI/disk + 1-CPU ABI + 4-CPU `hwtest` + shell-less `init-test`; arm64 MMU/timer/4-CPU SMP including Parallel Flow and init supervisor + user/ABI/disk direct + UEFI; negative tests include malformed native ELF, namespace view/escape/write denial, injected shell pipe/fork failures, console-rights denial, init auth probe/denials; broad SMP stress/lockdep still limited |
+| Security model | Partial | Capability revocation, DMA isolation, measured TCB | this directory; console/signal/swap/dynsvc gating, namespace-bound path views, explicit device resource capabilities, exclusive claim/owner-exit revoke/free and x86 VT-d confinement for the denied/restarted ring-3 driver host implemented; revocation domains, arm64 SMMU/IOMMU and preemptive device revocation remain targets |
+| User-space init/services | Partial | Service supervisor, capability bundles, policy, restart/stop, filesystem/driver services | `src/user/init.c` (`FPROC_ROLE_INIT`, `/init.policy` + `driver` policy line, narrowed req/reply endpoints, auth-probe denial, kill/restart/stop, devmgr cap delegation only to driver hosts), `echo_svc.elf`, ring-3 filesystem `fs_svc.elf` with namespace normalization and file-capability IPC (`FS_NS_ROOT`/`FS_OPEN`/`FS_STAT`/`FD_FROM_CAP`), isolated `pathsvc.c` compat adapter, ring-3 `drvhost.elf` QEMU edu driver with VT-d DMA/fault/restart verification, `make init-test` and `make driver-test` shell-less boot; T4.4 endpoint extras remain open (writable FS service delegation follow-up) |
+| Tests | Partial | Full cross-architecture semantic matrix | 29 host tests; 398 core checks (9 sections); x86 BIOS/UEFI/disk + 1-CPU ABI + 4-CPU `hwtest` + shell-less `init-test` + Q35/Intel VT-d/QEMU edu `driver-test`; arm64 MMU/timer/4-CPU SMP including Parallel Flow and init supervisor + user/ABI/disk direct + UEFI; negative tests include malformed native ELF, namespace view/escape/write denial, injected shell pipe/fork failures, console-rights denial, init auth probe/denials, restricted device-right claim denial, unmapped-DMA VT-d fault, driver kill/restart release; broad SMP stress/lockdep still limited |
 
 ## P0 decisions
 
@@ -103,8 +103,9 @@ The six P0 concept contracts now contain a **Resolved P0 decisions
   and Flow Groups.
 - [Thread](concepts/thread.md) — bounded Flow Thread sets, scheduler dispatch,
   join/exit/fault escalation, cancellation, no per-Thread caps.
-- [Capability](concepts/capability.md) — frozen v0.1 rights, per-object masks,
-  copy-only grant and individual revocation.
+- [Capability](concepts/capability.md) — frozen v0.1 rights plus additive
+  device resource rights (`MMIO`/`IRQ`/`DMA`/`QUEUE`/`RESET`/`POWER`),
+  per-object masks, copy-only grant and individual revocation.
 - [Fuel](concepts/fuel.md) — abstract quantum unit, Flow ownership, event-driven
   refill and strict bands.
 - [Channel](concepts/channel.md) — one object with directional rights, copy/share

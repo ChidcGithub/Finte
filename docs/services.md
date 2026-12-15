@@ -79,6 +79,71 @@ over IPC; legacy open-file descriptions remain process-local. Fully moving the
 legacy native/Linux callers onto the user-space filesystem service is a
 follow-up; the core stays path-free.
 
+## User-space driver host and device manager
+
+The kernel device manager (`src/core/device.c`, `src/include/finte/device.h`)
+discovers an allowlist of non-critical devices and represents each as a
+`FINTE_NODE_DEVICE` object with a bounded resource-right mask:
+
+- `FINTE_R_MMIO` — map the device's BAR/window into the driver process;
+- `FINTE_R_IRQ` — bind/acknowledge the device IRQ line;
+- `FINTE_R_DMA` — allocate a pinned DMA buffer window;
+- `FINTE_R_QUEUE` — allocate a pinned device queue page;
+- `FINTE_R_RESET` — reset/quiesce the device;
+- `FINTE_R_POWER` — reserved for power management.
+
+A `FINTE_NODE_DEVMGR` device-manager capability is installed as init's explicit
+cap 2 (CONTROL|GRANT) alongside the read-only namespace and write-only console.
+Normal services drop it; a policy `driver <service> <device> <program>
+<limit>` line passes it to the user-space driver host. The host claims a
+device with an explicit rights subset and receives only that subset in its
+device capability; all resource syscalls check both the right and ownership.
+
+| Syscall | Arguments | Result |
+| ---: | --- | --- |
+| 260 `DEV_COUNT` | `devmgr_cap` | number of registered devices |
+| 261 `DEV_INFO` | `devmgr_cap`, `index`, `out*` | fills `fdevice_info_t` |
+| 262 `DEV_CLAIM` | `devmgr_cap`, `device_id`, `rights` | device cap slot |
+| 263 `DEV_MMIO_MAP` | `dev_cap` | maps device window into `FPROC_DEVICE_VA`, returns user VA |
+| 264 `DEV_DMA_ALLOC` | `dev_cap`, `pages`, `out*` | pinned DMA buffer (user VA + device physical address) |
+| 265 `DEV_QUEUE_ALLOC` | `dev_cap`, `entries`, `out*` | pinned queue page (user VA + device physical address) |
+| 266 `DEV_IRQ_BIND` | `dev_cap` | binds/returns the IRQ line |
+| 267 `DEV_IRQ_ACK` | `dev_cap` | acknowledges the bound IRQ |
+| 268 `DEV_FAULT_INFO` | `dev_cap`, `out*` | reads platform IOMMU fault record |
+| 269 `DEV_RELEASE` | `dev_cap` | quiesces device, revokes grants/window |
+| 270 `DEV_RESET` | `dev_cap` | platform reset/quiesce hook |
+
+Device ownership is exclusive: a second claim while claimed/running returns
+busy. When the owning process releases or exits (fault or kill),
+`finte_device_owner_exit`/`DEV_RELEASE` disables bus mastering, revokes the
+device's VT-d window, unmaps and frees granted DMA/queue pages, clears
+IRQ/DMA/queue grants, advances the device node revocation epoch so stale or
+duplicated device caps fail even if the same process later reclaims the
+device, and marks the device stopped/faulted, allowing a restarted driver to
+claim it cleanly without duplicated authority. On x86 the platform hook discovers the QEMU `edu` PCI device (BAR,
+IRQ line, 4 DMA pages max); other device classes remain kernel-resident in
+this stage and arm64 has no SMMU/IOMMU equivalent yet (documented limitation).
+
+`src/user/drvhost.c` (`drvhost.elf`) is the first isolated user-space driver
+host/driver. It holds the device-manager cap and narrowed channel endpoints,
+drops filesystem namespace authority after exec, claims `edu0`, maps MMIO,
+allocates 2 DMA pages and an 8-entry queue page, binds/acks IRQ, and drives the
+edu DMA engine entirely from ring 3: the device copies a pattern from the
+granted queue page through its internal buffer into the granted DMA page, then
+attempts DMA to the unmapped address `0x3F000000`, which must raise a VT-d
+translation fault (`DEV_FAULT_INFO`). A forked restricted child claims only
+`MMIO` and proves DMA/queue allocation and IRQ bind fail, while its exit
+returns the device to the manager. Init kills and restarts the driver host,
+verifies the device grants were released (`owner_pid=0`, `dma_pages=0`,
+`queue_pages=0`, `irq_bound=0`) and that a fresh claim/probe succeeds.
+
+`make driver-test` boots a dedicated Q35 + Intel VT-d + `-device edu` UEFI
+image directly into init (no kernel shell), with policy
+`driver edu edu0 drvhost.elf 1`, and checks:
+`driver edu0 probe OK`, `driver edu0 iommu=OK`,
+`driver edu0 resources granted OK`, `driver edu0 resources released OK`,
+`driver edu0 restart #1 OK`, `[init] PASS`, `[boot] init SUCCESS`.
+
 ## Passing capabilities
 
 Capabilities travel by value inside a channel message:

@@ -1,8 +1,9 @@
 # Security model
 
-> **Status:** Partial — capabilities, handle generations, ring-3 isolation and
-> user-pointer validation exist. Revocation, DMA isolation, signed boot,
-> user-space drivers and a stable audit model do not.
+> **Status:** Partial — capabilities, handle generations, ring-3 isolation,
+> user-pointer validation, device resource capabilities, a ring-3 driver host
+> and x86 VT-d DMA confinement exist. Transitive revocation domains, arm64
+> SMMU/IOMMU isolation, signed boot and a stable audit model remain open.
 >
 > **Normative for:** assets, trust boundaries, security invariants and the
 > current limits of isolation.
@@ -44,10 +45,11 @@
 | --- | --- |
 | Ring 3/EL0 → kernel syscall | x86_64 ring 3 and arm64 EL0; user pointers validated |
 | Kernel → firmware | Boot-time only; both UEFI loaders exit Boot Services |
-| Kernel → device | In-kernel drivers; x86 VT-d protects selected DMA devices, arm64 has no SMMU/IOMMU yet |
+| Kernel → device | Kernel-critical drivers are in-kernel; x86 VT-d confines selected kernel DMA devices and claimed user-space device windows (QEMU edu driver host), arm64 has no SMMU/IOMMU yet |
 | Bootloader → kernel | Boot Protocol v1 validated by the kernel; Secure Boot signing/A-B update paths exist when keys are configured |
 | Flow → Flow | Capability and page-table isolation |
 | Service → service | Channels and explicit Arena caps |
+| User-space driver → device | Device capability with explicit `MMIO`/`IRQ`/`DMA`/`QUEUE`/`RESET` rights; exclusive claim, VT-d window on x86, owner-exit revoke/free |
 | Kernel → userland | Native ABI not stable |
 
 ## 4. Principles
@@ -112,6 +114,18 @@ map arbitrary physical memory or program arbitrary device registers.
 - **No ambient path namespace in the core.** Paths are resolved by a helper
   layer through a resource-bound namespace capability, not by the core object
   table.
+- **Explicit device resource authority.** Devices are `FINTE_NODE_DEVICE`
+  objects managed through a `FINTE_NODE_DEVMGR` capability (CONTROL for
+  enumeration/claim). `DEV_CLAIM` takes an explicit subset of
+  `MMIO|IRQ|DMA|QUEUE|RESET|POWER`; each resource syscall rechecks the right and
+  owner. Only granted MMIO/DMA/queue windows are mapped into the owner process;
+  a restricted MMIO-only claim cannot allocate DMA/queue or bind IRQ.
+- **Driver containment and teardown.** The ring-3 `drvhost` test driver drives
+  QEMU edu through the device manager; on owner exit the kernel clears PCI
+  bus-master, revokes/clears the VT-d domain, unmaps and frees granted pages,
+  clears grants and marks the device faulted, so restart cannot inherit old
+  DMA authority. Unmapped DMA raises a VT-d fault readable via
+  `DEV_FAULT_INFO`.
 
 ## 6. Current limitations
 
@@ -120,10 +134,16 @@ map arbitrary physical memory or program arbitrary device registers.
 - No capability move semantics; attachments/grant copy with `FINTE_R_GRANT`.
 - Per-object masks are validated on install, but the capability ABI still
   uses the provisional v0.1 rights vocabulary.
-- x86 VT-d protects selected DMA devices (PCnet/AHCI/NVMe/xHCI); other devices
-  are pass-through and arm64 has no SMMU/IOMMU yet.
-- No user-space drivers or IRQ/MMIO/DMA capability objects yet; all drivers
-  remain kernel-resident.
+- x86 VT-d protects selected kernel DMA devices (PCnet/AHCI/NVMe/xHCI) and
+  claimed user-space driver windows (QEMU edu); other devices remain
+  pass-through and arm64 has no SMMU/IOMMU yet.
+- The first isolated user-space driver host drives only the allowlisted QEMU
+  edu test device. Kernel-critical storage/network/input/console drivers remain
+  kernel-resident; there is no user-space device-manager service, PCI I/O-port
+  grant or hardware IRQ event delivery to user space yet.
+- Device revocation occurs on explicit release or owner exit; there is no
+  preemptive revoke of a still-running other Flow and no transitive capability
+  revocation/audit trail for device grants beyond state counters.
 - Secure Boot/signing and signed A/B update paths exist but depend on external
   production keys; local default builds are unsigned.
 - Boot Protocol v1 is validated and PMM consumes the memory map; ACPI/DTB
@@ -146,22 +166,28 @@ map arbitrary physical memory or program arbitrary device registers.
 5. A user pointer is validated before the kernel dereferences it.
 6. A queued message's attached nodes remain alive until delivery or release.
 7. A dead Flow's capabilities are dropped before final release.
-8. A device cannot access memory outside its granted DMA window (target; not
-   yet enforced).
-9. A user-space driver cannot access MMIO or IRQs without a capability
-   (target).
-10. Boot data is validated before use (target; partially implemented).
+8. A claimed device behind x86 VT-d cannot access memory outside its granted
+   DMA/queue window; arm64 has no SMMU enforcement yet (documented gap).
+9. A user-space driver cannot claim/map MMIO, allocate DMA/queue or bind IRQs
+   without the corresponding device capability authority.
+10. A released/faulted driver cannot retain DMA authority across restart (old
+    VT-d window revoked, pages freed, grants cleared).
+11. Boot data is validated before use (target; partially implemented).
 
 ## 8. Security work priorities
 
-1. Define the final rights vocabulary and per-object masks.
-2. Define revocation semantics and tests.
-3. Unify the boot protocol and validate every boot-provided range.
-4. Add an IOMMU/DMA isolation plan before user-space drivers.
-5. Define MMIO/IRQ/DMA capabilities.
-6. Move ordinary drivers and the shell out of the kernel incrementally.
-7. Add an audit/telemetry surface for authority grants and denials.
-8. Add signed boot or document the unsigned-boot risk explicitly.
+1. Finalize the native rights vocabulary/declarative per-object masks and
+   preemptive/transitive revocation semantics with tests.
+2. Unify the boot protocol and validate every boot-provided range.
+3. Extend IOMMU/DMA isolation to arm64 SMMU and remaining kernel/pass-through
+   devices.
+4. Generalize device capabilities beyond allowlisted QEMU edu (bus matching,
+   I/O-port grants, user-space IRQ delivery/queues).
+5. Move more ordinary drivers and the shell out of the kernel incrementally;
+   define preemptive device revocation and recovery policy.
+6. Add an audit/telemetry surface for authority grants and denials.
+7. Complete Secure Boot key management/measured boot and document any
+   unsigned-boot deployment risk.
 
 ## 9. Out of scope for the current baseline
 

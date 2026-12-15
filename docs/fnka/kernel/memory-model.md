@@ -195,7 +195,9 @@ The target contract requires:
   pages per mapping. `mincore` reports residency; `MADV_PAGEOUT` evicts to a
   raw block swap device and faults restore the page. There is no automatic
   reclaim under PMM pressure yet.
-- No IOMMU or DMA address-space isolation.
+- x86 VT-d provides per-device DMA windows for claimed user-space devices
+  (QEMU edu) and selected kernel DMA devices; arm64 has no SMMU/IOMMU and
+  pass-through devices have no DMA address-space isolation.
 - The x86 user low identity map covers 4 GiB supervisor, not a minimal kernel
   window.
 - ACPI/DTB are passed and reserved but not parsed by the allocator or platform
@@ -210,7 +212,7 @@ The target contract requires:
 - Guard pages, stack growth and fault handling.
 - File-backed `mmap` and a fuller native mapping contract.
 - Arena-to-address-space mapping and revocation.
-- DMA buffer pinning and IOMMU integration.
+- General DMA buffer pinning/import APIs and IOMMU integration on arm64.
 - Memory pressure, reclaim and out-of-memory policy.
 
 ## 11. Test evidence

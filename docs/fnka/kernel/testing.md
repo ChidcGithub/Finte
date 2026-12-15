@@ -28,7 +28,7 @@ a named platform.
 | --- | --- | --- |
 | Compile-time | Types, warnings, architecture builds | `make all`, `make images`, `build-win.bat` |
 | Unit tests | Objects, caps, queues, allocators, boot protocol, PMM, address spaces, Flow execution model | `make test` (29 host tests) |
-| Kernel self-tests | Controlled kernel environment | 393 checks, 9 sections |
+| Kernel self-tests | Controlled kernel environment | 398 checks, 9 sections |
 | QEMU boot tests | Startup, shell, exceptions, timers | `make qemu-test`, `make qemu-uefi-test` |
 | Integration tests | Userland, IPC, storage, drivers | `make qemu-disk-test`, `procs`, `services` |
 | Stress tests | Concurrency, allocation pressure, repeated teardown | PMM churn/fragmentation host test; no SMP allocator stress suite |
@@ -38,7 +38,7 @@ a named platform.
 
 ```bash
 make test                 # 29 host tests
-make selfcheck            # 393 core checks (9 sections) on the host
+make selfcheck            # 398 core checks (9 sections) on the host
 make qemu-test            # BIOS boot and CLI checks
 make qemu-uefi-test       # UEFI/OVMF boot and CLI checks
 make qemu-disk-test       # BIOS + ATA PIO + lfc1/ext4/NTFS
@@ -56,6 +56,7 @@ make capacity-test        # >512 nodes, 12 MiB file, 256 KiB directories
 make linux-test           # static-pie musl hello + execve + pthread (clone/futex)
 make xhci-test            # x86_64 UEFI + USB HID keyboard + USB BOT storage
 make init-test            # dedicated initrd: boot directly into native init/service supervisor (no shell)
+make driver-test          # Q35+Intel VT-d+QEMU edu ring-3 driver host, grant denial/restart/IOMMU fault checks
 make arm64-test           # arm64 4 CPUs: MMU/timer/SMP + Serial/Parallel Flow + init supervisor + EL0 user/procs/ABI + core checks
 make arm64-uefi-test      # same arm64 platform checks under AAVMF
 make arm64-disk-test      # arm64 virtio-mmio legacy + modern lfc1/ext4/NTFS
@@ -80,7 +81,7 @@ matrix.
 | Build and link | Required / passing | Required / passing | CI builds both |
 | Boot to kernel entry | Passing | Passing | BIOS/UEFI; `-kernel` and AAVMF |
 | Boot protocol v1 | Passing | Passing | E820/UEFI map, ACPI/DTB, modules, validator |
-| Core self-tests | Passing (393, 9 sections) | Passing (393, 9 sections) | Same core suite |
+| Core self-tests | Passing (398, 9 sections) | Passing (398, 9 sections) | Same core suite |
 | Physical allocator | Passing | Passing | Shared PMM from boot map; static-heap fallback |
 | Virtual memory | Partial | Partial | Shared process core; per-process roots, NX/RO, anonymous mmap on both |
 | Exception handling | Passing | Passing | arm64 user faults, IRQ and SVC return; EL1 sync panics |
@@ -97,6 +98,7 @@ matrix.
 | Process ABI | Passing (1 CPU) | Passing (4 CPUs) | dynamic fd table with dup/dup2/fcntl and shared open-file descriptions, demand-paged mmap, file-backed mmap, mincore, MADV_PAGEOUT, raw-block swap, COW fork, waitpid, exec, signal masks/SIGUSR1/2/SIGCHLD/defaults, SIGSTOP/SIGCONT job control, process groups via setpgid/getpgrp and group kill/waitpid, SIGALRM/SIGVTALRM/SIGPROF timers, cap transfer, service registry, ET_DYN load, churn, blocked abort |
 | Init/service supervisor | Passing (`make init-test`, shell-less) | Passing (init role in arm64 boot) | policy-driven start, req/reply RPC, echo/fs capability narrowing, auth-probe/grant/write/console denial, SIGKILL reap/restart with fresh endpoints, stop cleanup |
 | Filesystem service/path policy | Passing | Passing (shared self-check + arm64 init selftest) | isolated `pathsvc.c` compat adapter, user-space fs service namespace normalization + escape/write denial, file-capability stat/read-only/recovery/restart, race-safe rename/replace/unlink capability transitions |
+| User-space driver framework | Passing (`make driver-test`, VT-d + edu) | Shared registry/device-grant self-check builds/passes; no SMMU/edu hardware on arm64 (documented) | device registry/rights, restricted MMIO-only child denial, MMIO/DMA/queue/IRQ binds, edu DMA window, unmapped DMA VT-d fault, kill/restart grant release/reclaim, no shell |
 | Block storage | Passing | Passing | x86 ATA/AHCI + polled NVMe (UEFI) + USB BOT; arm64 virtio-mmio legacy + modern |
 | ISO/IMG boot | Passing | Passing | Local checks and CI arm64 targets |
 | Hardware validation | Passing (bare metal + VMware UEFI) | Pending | x86_64 `hwtest`; arm64 needs ACPI/DTB/GICv3 |
@@ -115,8 +117,12 @@ matrix.
   arm64 4-CPU SMP; broad sustained SMP stress/lockdep and native user Thread
   verbs are still absent.
 - No transitive revocation test.
-- No user-space driver or IRQ capability test.
-- No IOMMU/DMA isolation test.
+- No hardware user-space IRQ event/MSI-X delivery test (device IRQ bind/ack is
+  exercised, but the edu driver polls completion); `make driver-test` covers
+  the first ring-3 driver, explicit device-right denial, VT-d DMA confinement,
+  unmapped-DMA fault readback and kill/restart resource release/reclaim.
+- arm64 has no SMMU/IOMMU DMA isolation test; x86 IOMMU coverage is partial
+  (QEMU VT-d device windows and selected kernel devices; no AMD-Vi).
 - No unified boot-protocol conformance test.
 - x86_64 physical and VMware UEFI validation pass; arm64 physical
   qualification remains.
@@ -153,7 +159,7 @@ Test output should state:
 
 An example claim is:
 
-> “arm64 QEMU `virt` boots through AAVMF and passes the 393 core checks and
+> “arm64 QEMU `virt` boots through AAVMF and passes the 398 core checks and
 > 4-CPU SMP Flow checks.”
 
 It is not:

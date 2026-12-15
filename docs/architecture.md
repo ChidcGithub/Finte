@@ -524,7 +524,7 @@ Finte does not use GRUB. One hybrid raw image contains two independent boot path
   gives each a per-CPU run queue, GS base, IDT/GDT and LAPIC timer, and parks
   idle CPUs in HLT until an IPI arrives.
 - startup POST: boot protocol, boot info, long mode, GDT/CS, IDT, 64 MiB mapping,
-  TSC, heap, then the shared core suite (**9 POST checks, 393 core checks**).
+  TSC, heap, then the shared core suite (**9 POST checks, 398 core checks**).
   If the initrd carries a `boot-init` marker, the kernel then launches the
   native user-space init/service supervisor as an ordinary ring-3 process with
   minimal bootstrap caps and powers off on success (no kernel shell); otherwise
@@ -788,7 +788,7 @@ firmware-call window. Platform-specific boot data and UEFI hooks live in
   per-process TTBR0 roots, packed context switch, EL0 exception vectors and
   `svc #0` syscalls, GICv2 timer/IPI, and a polled legacy/modern virtio-mmio
   block driver.
-- `make arm64-test` boots the arm64 ELF, runs the same **393** core checks plus
+- `make arm64-test` boots the arm64 ELF, runs the same **398** core checks plus
   a 4-CPU SMP Flow test (`arm64 smp flow: serial=OK parallel=OK fuel=OK
   status=OK max=4 cpus=f`), runs the native user-space init/service supervisor
   (`arm64 user: init.elf PASS`, including service RPC/auth/kill/restart/stop
@@ -815,8 +815,9 @@ firmware-call window. Platform-specific boot data and UEFI hooks live in
 The trade-offs are equally explicit: preemptive but coarse-grained SMP (a
 global core lock), static flow affinity, fixed-size process tables and mapping
 budgets, copy-on-write lfc1 with incremental sync, an x86-only Linux/a.out
-compatibility path, and kernel-resident drivers with no user-space driver
-framework yet.
+compatibility path, kernel-resident critical drivers alongside an allowlisted
+ring-3 driver host (QEMU edu) with explicit device grants and x86 VT-d
+confinement, and no arm64 SMMU/IOMMU equivalent yet.
 These are the boundaries of v0.0.2, not accidents.
 
 ## 15. Comparison with Linux

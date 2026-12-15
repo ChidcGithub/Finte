@@ -64,6 +64,7 @@ make qemu-test      # BIOS CLI boot test
 make qemu-uefi-test # UEFI CLI boot test
 make abi-test       # x86_64 1-CPU fd/mmap/filemmap/cow-fork/waitpid/exec/signal/sigset/job/pgroup/alarm/cputime/fdtab/vm/cap/churn suite
 make init-test      # dedicated image: boot directly into native init/service supervisor (no kernel shell)
+make driver-test    # Q35+Intel VT-d+QEMU edu user-space driver host containment test
 make nvme-test      # x86_64 UEFI polled NVMe read/write + lfc1 mount
 make nvme-iommu-test # same NVMe read/write with the queues behind VT-d
 make journal-test   # lfc1 journal replay, data redo, incremental reuse
@@ -309,7 +310,7 @@ Before the shell starts, the kernel runs:
 - 64 MiB kernel mapping
 - monotonic TSC
 - page-aligned, writable heap
-- shared core self-check: 9 sections, 393 checks
+- shared core self-check: 9 sections, 398 checks
 
 Any failure prints the failing check/section and halts. The shell is only
 started after `startup: PASS`.
@@ -357,7 +358,7 @@ A Windows process is holding the directory. Close QEMU/editors or remove
   test, boot protocol v1 with E820 and ramdisk module, kernel POST, USB
   mass-storage boot, VGA screenshot, PS/2 keyboard, timer preemption
   (`preempt=OK`), ring-3 `user`/`procs`, 4-CPU SMP boot.
-- 4-CPU scheduler: `selfcheck` 393/393, `demo`, `preempt`, `compat`, `smp`,
+- 4-CPU scheduler: `selfcheck` 398/398, `demo`, `preempt`, `compat`, `smp`,
   `procs`; AP LAPIC ticks and context switches advance.
 - 3-strike watchdog: `watchdog test` ×3 prints a panic and powers off;
   `selfcheck` and the expected `procs` fault leave 0 strikes.
@@ -388,7 +389,7 @@ A Windows process is holding the directory. Close QEMU/editors or remove
 - arm64 direct QEMU `virt`: MMU identity translations, GICv2 timer ticks,
   4-CPU PSCI startup, per-CPU flow hits, EL0 `init.elf`, the four-process
   `procs` IPC/preemption/fault demo, the same process ABI suite on 4 CPUs and
-  393 core checks.
+  398 core checks.
 - arm64 AAVMF: boot protocol v1, memory map/ACPI, PMM, the same MMU/GIC/SMP/EL0
   checks, stable PMM teardown, ISO and IMG boot.
 - arm64 virtio disk: legacy v1 and modern v2 virtio-mmio transports, lfc1/ext4/

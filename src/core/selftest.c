@@ -243,6 +243,27 @@ static void st_objects(void)
         ST(vf_file->deleted == 1);
         finte_memset(vf_file, 0, sizeof(*vf_file));
     }
+
+    fhandle_t dm = finte_device_manager_handle();
+    ST(finte_handle_valid(dm));
+    uint32_t dcount = finte_device_count();
+    int dreg = finte_device_register("st-dev0", 0x1111, 0x2222, 0, 3, 0,
+                                     0x10000000ull, 0x1000, 9, 2);
+    ST(dreg >= 0);
+    ST(finte_device_count() == dcount + 1);
+    int found = 0;
+    for (uint32_t i = 0; i < finte_device_count(); i++) {
+        fdevice_info_t info;
+        if (finte_device_info_get(i, &info) == 0 &&
+            finte_strcmp(info.name, "st-dev0") == 0 &&
+            info.irq == 9 && info.dma_max_pages == 2 &&
+            info.state == FINTE_DEVICE_DISCOVERED) {
+            found = 1;
+        }
+    }
+    ST(found == 1);
+    ST(finte_device_register("st-bad", 1, 2, 0, 0, 0, 0x1000, 0, 0,
+                             1) < 0);
 }
 
 static void st_caps(void)

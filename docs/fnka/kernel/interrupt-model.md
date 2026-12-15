@@ -126,8 +126,8 @@ own controller discovery and configuration:
 
 - The common interrupt-core interface and per-architecture implementation.
 - Whether IRQ handlers run on the interrupting CPU only or can be migrated.
-- How IRQ capabilities are represented and revoked.
-- How user-space drivers acknowledge and complete interrupts.
+- How hardware IRQ delivery/events and MSI-X queues reach user-space drivers
+  (the current device capability exposes IRQ bind/ack line ownership only).
 - How timer interrupts interact with Thread states and Fuel accounting.
 - How to handle shared interrupts and level/edge semantics.
 - How to quiesce DMA and interrupts during device removal.
@@ -139,9 +139,11 @@ own controller discovery and configuration:
 - `preempt`: timer preemption against a spinning Flow.
 - `smp`: AP startup, per-CPU timers and IPIs.
 - `make qemu-disk-test`: ATA/AHCI interrupt-driven or polled block I/O paths.
+- `make driver-test`: device IRQ bind/ack ownership on QEMU edu (polled
+  completion; no hardware user-space IRQ event delivery test yet).
 - arm64 `make arm64-test` / `make arm64-uefi-test`: exception vectors, GICv2,
   PPI 30 timer ticks, SGI IPIs, 4-CPU PSCI startup, per-CPU flow hits, EL0
   `svc #0` syscalls, the IPC/time/preemption `procs` demo and the expected
-  user-fault kill, in addition to the 393 core checks.
+  user-fault kill, in addition to the 398 core checks.
 - `make arm64-disk-test` / `make arm64-uefi-disk-test`: polled virtio-mmio
   block I/O with lfc1/ext4/NTFS.

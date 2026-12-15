@@ -170,7 +170,8 @@ silently grant unrelated rights.
 - No revocation of an already-mapped range.
 - `finte_arena_destroy()` does not coordinate with outstanding mappings.
 - No cross-architecture cache/ordering contract.
-- No IOMMU or device mapping support.
+- Arena pages are not mapped to devices; DMA/queue grants use kernel-pinned
+  device-manager buffers outside Arena memory.
 - The allocator is first-fit with 16-byte alignment, not a general-purpose
   page allocator.
 

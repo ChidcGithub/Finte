@@ -4,9 +4,10 @@
 - **Status date:** 2026-12-15
 - **Scope:** Implementation passes following the P0 security/lifecycle
   hardening and Phase 1/2 correctness work, covering the **Phase 3 Flow
-  Execution Model** (T3.1/T3.2) and **Phase 4 T4.1 user-space init/service
-  manager** in the core/userland. Unsupported architecture-specific behavior
-  and partial user-ABI exposure remain documented as limits.
+  Execution Model** (T3.1/T3.2) and **Phase 4 T4.1-T4.3** user-space
+  init/service supervisor, filesystem service and driver host/device manager in
+  the core/userland. Unsupported architecture-specific behavior and partial
+  user-ABI exposure remain documented as limits.
 
 ## Implemented in this pass — Phase 3 Flow execution model
 
@@ -19,7 +20,7 @@
 | Flow Groups | Added `fflow_group_t` pool (`FINTE_MAX_FLOW_GROUPS = 16`, 16 members each) and `FINTE_NODE_FLOW_GROUP` node type with release callback. APIs: `finte_flow_group_create/add/remove/count/suspend/resume/terminate`. Membership holds node references, grants no capabilities/Fuel/authority, add is idempotent and rejects dead/free Flows; group suspend/resume skip dead/already-target members and defer a calling-Flow member last; group terminate is two-phase deterministic (mark all `TERMINATING`, then wait each to `DEAD`, calling member last), idempotent for dead members. Group destruction releases member references. | `src/include/finte/base.h`, `src/include/finte/object.h`, `src/core/flow.c`, `src/core/object.c` | Host `flow groups`; kernel `flow suspend groups` group section (membership/count/idempotent add, no caps granted, group suspend/resume freeze/resume, two-phase terminate exit code 55/freeze/idempotent, joins, remove/release). |
 | Scheduler and batch completion | Serial/Parallel enqueue paths, serial queue cleanup on suspend/cancel/remove/exit, per-Thread `running_threads` accounting with atomic stats, `finte_sched_flow_busy()` quiescence helper, terminating/suspended dispatch handling (reap/park without switching), and owner batch drain now scans all Threads and Flows including `TERMINATING` and `running_threads` so 4-CPU batches cannot return while another CPU is still reaping cancelled Threads. | `src/core/sched.c`, `src/include/finte/object.h` | 4-CPU x86 `hwtest` reruns the 9-section suite with 0 failures; arm64 4-CPU boot `arm64 smp flow` status=OK; Linux pthread/ABI regressions pass. |
 | Info ABI and diagnostics | Extended `fflow_info_t` / verb `FLOW_INFO` (11) with `mode`, `threads`, `live_threads`, `running_threads`, `flags` (`FINTE_FLOW_INFO_SUSPENDED`, `FINTE_FLOW_INFO_TERMINATING`). Shell flow state names now include `created`, `suspended`, `terminating`. Startup POST text and docs report the new 9-section suite. | `src/include/finte/verb.h`, `src/core/verb.c`, `src/arch/x86_64/shell.c`, `src/arch/x86_64/post.c` | Host build, x86 boot POST, `hwtest`, arm64 boot; `docs/abi.md` updated. |
-| Tests and documentation | Host suite grew from 25 to 29 tests (`flow lifecycle`, `flow threads/fuel`, `flow suspend/cancel`, `flow groups`); kernel self-check grew from 6 sections/147 checks to 9 sections/393 checks (`flow lifecycle`, `flow threads`, `flow suspend groups`); arm64 4-CPU SMP adds Serial/Parallel/shared-Fuel Flow test (`arm64 smp flow`). Updated Flow/Thread/Flow-Group contracts, scheduler/testing/boot/architecture/ABI docs and README. | `src/tests/test_main.c`, `src/core/selftest.c`, `src/arch/arm64/kmain_arm64.c`, `Makefile`, `tools/mkvmware.sh`, `docs/**`, `README.md` | All commands in the verification block below executed. |
+| Tests and documentation | Host suite grew from 25 to 29 tests (`flow lifecycle`, `flow threads/fuel`, `flow suspend/cancel`, `flow groups`); kernel self-check grew from 6 sections/147 checks to 9 sections/398 checks (`flow lifecycle`, `flow threads`, `flow suspend groups`); arm64 4-CPU SMP adds Serial/Parallel/shared-Fuel Flow test (`arm64 smp flow`). Updated Flow/Thread/Flow-Group contracts, scheduler/testing/boot/architecture/ABI docs and README. | `src/tests/test_main.c`, `src/core/selftest.c`, `src/arch/arm64/kmain_arm64.c`, `Makefile`, `tools/mkvmware.sh`, `docs/**`, `README.md` | All commands in the verification block below executed. |
 
 ## Implemented in this pass — Phase 4 T4.1 user-space init/service manager
 
@@ -38,8 +39,17 @@
 | Path/namespace policy isolation | Moved namespace-root selection, path normalization and resolved-path stat out of `src/core/process.c` into a dedicated compatibility adapter `src/core/pathsvc.c` (`finte_path_ns_lookup_flow`, `finte_path_resolve_flow`, `finte_path_stat_flow`, `finte_path_stat_resolved`, `finte_path_is_canonical`). Native open/stat/exec/Linux/uselib/dynsvc and swapon gates now call this explicit adapter; process.c contains no path-resolution/namespace scan helpers. | `src/core/pathsvc.c`, `src/include/finte/pathsvc.h`, `src/core/process.c`, `src/include/finte/finte.h`, `Makefile` | Host test namespace view resolution/isolation/normalization/escape; kernel self-check `st_objects` namespace alias views; `make test`, host/kernel self-check; all existing ABI/usersh/Linux path tests pass. |
 | Object-bound file service primitives | Added FS service syscalls `FS_NS_ROOT` (250), `FS_OPEN` (251), `FS_STAT` (252), `FD_FROM_CAP` (253) plus userlib wrappers (`fs_ns_root`, `fs_open_cap`, `fs_stat_cap`, `fd_from_cap`). `FS_OPEN` takes a service-normalized canonical path, enforces that it remains within the supplied namespace capability's root view and checks `READ`/`WRITE` rights, then returns a `FINTE_NODE_FILE` Flow capability (with `GRANT` for service-to-client attachment); `FD_FROM_CAP` binds it to a process fd for existing read/write/lseek/mmap paths. Unified read-only initrd/ramfs backend and writable disk backend under file capabilities; file reads/writes/size/rename/unlink notifications respect backend type. | `src/core/pathsvc.c`, `src/core/file.c`, `src/core/process.c`, `src/include/finte/{process,verb}.h`, `src/user/lib/{service.c,include/service.h}` | Kernel self-check file-capability rename/replace/unlink transitions; host `test_handles` rename/replace/unlink and path adapter checks; `make init-test` file-capability RPC/read/stat/write-denial/recovery tests; `make abi-test` fd/file/mmap paths. |
 | User-space FS service | `src/user/fs_svc.c` now holds the namespace capability, reads its root with `FS_NS_ROOT`, normalizes/validates paths in ring 3 (rejects `../` escapes and duplicate/dot traversal), and serves an IPC contract: `O:R:<path>`/`O:W:<path>` return file capabilities or `ERR`, `S:<path>` returns 32-byte stat, legacy `<path>` reads via capability, `W:<path>` write-denial check. No console cap, namespace WRITE/GRANT authority by default; only narrowed channel endpoints plus read-only namespace bundle. | `src/user/fs_svc.c`, `src/user/init.c`, `src/user/echo_svc.c` | `make init-test`: `fs RPC OK`, `fs stat RPC OK`, `fs write-denial=OK`, `fs cap RPC OK`, `fs cap-readonly=OK`, `fs escape-denial=OK`, `fs cap-write-denial=OK`, `fs failure-recovery=OK`, `fs restart #1 OK`, `stopped services OK`, `PASS`; arm64 boot runs the same init selftest (`[init] PASS`). |
-| Failure recovery and rename/replace evidence | Init opens a file capability through `fs`, verifies read-only write denial, kills/reaps the `fs` service, confirms stale service names fail while the already-open file descriptor still reads the same object, restarts the service with fresh channels and verifies a new capability/open RPC works. Core self-check and host tests cover namespace alias isolation and file-capability rename/replace/unlink identity (replacement at old name does not retarget open object; rename follows object; unlink invalidates). | `src/user/init.c`, `tools/qemu_init_test.sh`, `src/core/selftest.c`, `src/tests/test_main.c` | `make init-test` markers and host/kernel counts (9 sections, 393 checks); `make arm64-test` init PASS; QEMU boot runs on x86_64 and arm64. |
+| Failure recovery and rename/replace evidence | Init opens a file capability through `fs`, verifies read-only write denial, kills/reaps the `fs` service, confirms stale service names fail while the already-open file descriptor still reads the same object, restarts the service with fresh channels and verifies a new capability/open RPC works. Core self-check and host tests cover namespace alias isolation and file-capability rename/replace/unlink identity (replacement at old name does not retarget open object; rename follows object; unlink invalidates). | `src/user/init.c`, `tools/qemu_init_test.sh`, `src/core/selftest.c`, `src/tests/test_main.c` | `make init-test` markers and host/kernel counts (9 sections, 398 checks); `make arm64-test` init PASS; QEMU boot runs on x86_64 and arm64. |
 | Docs/build | Documented T4.2 FS service contract, file-capability syscalls, path policy boundary, namespace/rights/escape/recovery tests and remaining writable-service follow-up; added `pathsvc.c` to build and optimized large x86 kernel objects with `-Os` to keep BIOS image within 0x60000. | `docs/services.md`, `docs/abi.md`, `docs/fnka/kernel/syscall-abi.md`, `docs/architecture.md`, `docs/architecture/implementation-status.md`, `docs/UPDATE.md`, `README.md`, `Makefile` | All verification below. |
+
+## Implemented in this pass — Phase 4 T4.3 user-space driver host and device manager
+
+| Area | Change | Key files | Verification |
+| --- | --- | --- | --- |
+| Device object capability and resource grants | Added `FINTE_NODE_DEVICE` / `FINTE_NODE_DEVMGR` node types and explicit resource rights `MMIO`, `IRQ`, `DMA`, `QUEUE`, `RESET`, `POWER`; capability-rights masks updated for device/manager objects. Device registry supports bounded device pool, exclusive claim, rights-subset caps, MMIO/DMA/queue mapping, IRQ bind/ack, reset/release, owner-exit revocation and node-epoch invalidation of stale device capabilities. | `src/include/finte/{base,object,process,verb,device}.h`, `src/core/cap.c`, `src/core/device.c`, `src/core/object.c` | Host `test_handles` device registry/info/invalid-register checks; kernel self-check `st_objects` device registry checks on x86/arm64; `make driver-test` rights denial (restricted MMIO-only child can map MMIO but DMA/queue/IRQ bind fail) and stale-cap rejection after explicit release/reclaim. |
+| Kernel device registry/manager and platform hooks | Added `src/core/device.c` registry with platform weak hooks and x86 PCI discovery in `src/arch/x86_64/device_platform.c` (allowlisted QEMU `edu` BAR/IRQ device, bus-master claim/release/reset). Added VT-d window replacement/revocation (`finte_iommu_assign_window`, `finte_iommu_revoke_device`, `finte_iommu_fault_status`) with domain page-table clear/rebuild so restart revokes old DMA windows and normalizes active domain mapping. Owner exit quiesces bus mastering, revokes IOMMU mappings, unmaps/frees DMA/queue pages and clears grants. | `src/core/device.c`, `src/arch/x86_64/{device_platform,iommu}.c`, `src/arch/x86_64/iommu.h`, `Makefile` | `make driver-test` (`resources granted OK`, `resources released OK`, restart #1 OK); `make iommu-test` regression; qemu-test/arm64 build. |
+| User-space driver host / first non-critical driver | Added `src/user/drvhost.c` (`drvhost.elf`) and userlib `device.h`/`device.c` syscall wrappers. Init bootstrap cap 2 carries the device-manager capability; policy `driver <service> <device> <program> <limit>` passes it (and device name) only to driver services while normal services drop it. Driver host drops namespace after exec, claims `edu0`, maps MMIO, allocates 2 DMA pages + queue page, binds/acks IRQ, drives QEMU edu DMA from ring 3 (queue -> internal -> DMA page), requests unmapped DMA `0x3F000000` and verifies VT-d translation fault via `DEV_FAULT_INFO`, and serves RPC status. Init kills/restarts the driver host, checks grant release and fresh claim/DMA/IOMMU probe. | `src/user/drvhost.c`, `src/user/init.c`, `src/user/lib/{include/device.h,device.c}`, `src/ramdisk/init.driver.policy`, `tools/qemu_driver_test.sh`, `Makefile` | `make driver-test`: `[init] policy mode=selftest services=3`, `driver edu0 probe OK`, `driver edu0 iommu=OK`, `driver edu0 resources granted OK`, `driver edu0 resources released OK`, `driver edu0 restart #1 OK`, `[init] PASS`, `[boot] init SUCCESS`, no shell prompt. |
+| Testing/build/CI | Added dedicated Q35 + Intel VT-d + QEMU edu UEFI driver image/script (`finte-driver.iso`, `driver-test` target), CI step, docs/contracts updates; optimized x86 kernel object layout with existing `-Os` rules to stay within BIOS window. Added device registry checks to host/kernel self-check (counts 9 sections / 398 checks). | `Makefile`, `tools/qemu_driver_test.sh`, `.github/workflows/build.yml`, `docs/**`, `README.md` | All commands in verification block below executed. |
 
 ## Previously implemented (retained)
 
@@ -70,8 +80,8 @@ make test
   29 passed, 0 failed
 
 ./build/finte selfcheck
-  [post] self-check PASS: 9 sections, 393 checks
-  result     OK (9 sections, 393 checks, 0 failures)
+  [post] self-check PASS: 9 sections, 398 checks
+  result     OK (9 sections, 398 checks, 0 failures)
 
 make abi-test
   x86 process ABI test: OK
@@ -80,9 +90,22 @@ make abi-test
 
 make arm64-test
   arm64 boot test: OK
-  arm64 self-check: PASS (9 sections, 393 checks, 0 failures)
+  arm64 self-check: PASS (9 sections, 398 checks, 0 failures)
   arm64 smp flow: serial=OK parallel=OK fuel=OK status=OK max=4 cpus=f
   arm64 abi: PASS
+
+make driver-test
+  user-space driver host/VT-d test: OK
+  [init] policy mode=selftest services=3
+  [init] driver edu0 probe OK
+  [init] driver edu0 iommu=OK
+  [init] driver edu0 resources granted OK
+  [init] driver edu0 resources released OK
+  [init] driver edu0 restart #1 OK
+  [init] PASS / [boot] init SUCCESS
+
+make iommu-test
+  VT-d DMA isolation test: OK
 
 make init-test
   user-space init/service supervisor test: OK
@@ -109,7 +132,7 @@ make linux-test
 
 make qemu-test
   CLI boot test: OK
-  [hw] selfcheck=OK sections=9 checks=393 failures=0
+  [hw] selfcheck=OK sections=9 checks=398 failures=0
   [hw] PASS
 
 make qemu-uefi-test
@@ -163,12 +186,22 @@ make account-test
   still use the explicitly isolated `src/core/pathsvc.c` compatibility
   adapter; fully moving those callers onto a writable FS service (with
   write/rename/unlink RPC and namespace WRITE delegation) remains a follow-up.
-  Remaining Phase 4 work: T4.3 user-space driver framework/device manager and
-  MMIO/IRQ/DMA caps, and T4.4 endpoint/peer-death/discovery improvements.
-- **Drivers/platform:** all drivers remain kernel-resident; arm64 lacks
-  ACPI/DTB/GICv3/SMMU and physical hardware validation; Linux compatibility is
+  The user-space driver framework/device manager (`T4.3`) is implemented with
+  explicit MMIO/IRQ/DMA/queue/reset device rights, kernel registry and
+  allowlisted x86 PCI (QEMU edu) discovery, a ring-3 driver host (`drvhost`)
+  with VT-d DMA confinement and fault/restart containment; remaining Phase 4
+  work is T4.4 endpoint/peer-death/discovery improvements.
+- **Drivers/platform:** kernel-critical drivers remain kernel-resident (ATA/
+  AHCI/NVMe/xHCI/virtio/console/input/network/filesystems); x86 VT-d protects
+  driver windows and the user-space edu driver is tested under QEMU VT-d, while
+  arm64 has no SMMU/IOMMU equivalent and the user-space driver test is x86
+  QEMU-only (arm64 still builds/runs the shared core/device registry selftest
+  and init supervisor); PCI I/O-port devices, hotplug/bus matching, and a
+  user-space device manager service remain future work. arm64 lacks ACPI/DTB/
+  GICv3/SMMU and physical hardware validation; Linux compatibility is
   x86_64-only for ELF/a.out and still partly separate from Flow capability
   accounting. The default interactive image keeps the kernel shell as
-  recovery/debug CLI; the init-test image proves shell-less init startup.
+  recovery/debug CLI; the init-test/driver-test images prove shell-less init
+  startup.
 - **Governance:** further ADRs, doc reconciliation, coding-standard enforcement
   checks and negative/stress CI expansion remain in the assessment plan.

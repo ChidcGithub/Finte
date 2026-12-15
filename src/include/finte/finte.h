@@ -11,6 +11,7 @@
 #include "finte/disk.h"
 #include "finte/process.h"
 #include "finte/pathsvc.h"
+#include "finte/device.h"
 #include "finte/service.h"
 #include "finte/usermode.h"
 

@@ -186,7 +186,7 @@ Do not claim cross-architecture parity until the corresponding tests exist.
   transfer, service registry, ET_DYN load, churn, blocked-flow abort),
   user-space init/service supervisor checks (`[init] PASS`, `arm64 user:
   init.elf PASS`), 4-CPU Serial/Parallel/shared-Fuel Flow checks (`arm64 smp
-  flow: serial=OK parallel=OK fuel=OK status=OK max=4 cpus=f`) and 393 core
+  flow: serial=OK parallel=OK fuel=OK status=OK max=4 cpus=f`) and 398 core
   checks (9 sections), PASS.
 - `make arm64-uefi-test`: AAVMF ISO, boot protocol v1, PMM, MMU, GICv2, timer
   ticks, 4 CPUs, `hits=2/2/2/2`, `init.elf`, `procs` and the full ABI suite,
