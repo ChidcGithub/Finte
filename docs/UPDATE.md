@@ -2,6 +2,29 @@
 
 Short notes only. GitHub releases carry the per-commit changes.
 
+## 2026-12-16 — arm64 SMMU interrupt/error hardening and dual-instance test
+- Extended SMMUv3 platform discovery with all four wired interrupt lines
+  (`event_irq`, `pri_irq`, `sync_irq`, `gerr_irq`) from DTB `interrupts` and
+  ACPI IORT SMMUv3 nodes (Event +44, PRI +48, GERROR +52, CMD_SYNC +56).
+- GIC wired-SPI dispatch now supports shared/combined INTIDs (up to 16
+  handlers, all matching handlers invoked). SMMUv3 registers event and GERROR
+  handlers (one combined handler if the INTIDs match), enables
+  `IRQ_CTRL.GERROR_IRQEN|EVENTQ_IRQEN`, polls/acknowledges `GERROR`/`GERRORN`
+  with `arm64 smmu: gerror=...` logging, rolls back queue/stream-table
+  allocations on init failure, and logs per-instance IRQ geometry.
+- Platform boot log now reports `smmus=probed/total`.
+- Added `make arm64-multi-smmu-test`: boots QEMU `virt,gic-version=3` with
+  two live dynamic `arm-smmuv3,primary-bus=pcie.0,stage=2` devices and asserts
+  `smmus=2/2`, `evt=148 pri=149 sync=150 gerr=151`, mapped `edu` stream
+  active/event IRQ/fault/revoke/restart on the `iommu-map` target SMMU and the
+  full arm64 suite. `tools/qemu_arm64_driver_test.sh` accepts machine/extra
+  args and expected IRQ values for this variant; CI, Makefile and docs updated.
+- Host `platform discovery` adds four-line DTB/ACPI extraction, unknown-phandle
+  iommu-map dropping, IORT invalid-mapping skipping and 8-bit stream geometry
+  checks. QEMU's SMMUv3 model exposes wired IRQ outputs only, so live MSI/ITS,
+  concurrent multi-SMMU translation, wider-SID hardware, >4 GiB DMA and
+  physical arm64 validation remain documented open limits.
+
 ## 2026-12-16 — Native Thread/Flow-group ring-3 ABI
 - Exposed native user-mode Thread and Flow control: syscalls 231
   `THREAD_CREATE` (validated executable user entry, 16-byte-aligned writable

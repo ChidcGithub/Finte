@@ -465,6 +465,15 @@ static int parse_iort(const uint8_t *tbl, uint32_t len, fplatform_info_t *out,
                 if (nlen >= 48u) {
                     si->event_irq = le32(tbl + pos + 44u);
                 }
+                if (nlen >= 52u) {
+                    si->pri_irq = le32(tbl + pos + 48u);
+                }
+                if (nlen >= 56u) {
+                    si->gerr_irq = le32(tbl + pos + 52u);
+                }
+                if (nlen >= 60u) {
+                    si->sync_irq = le32(tbl + pos + 56u);
+                }
                 smmu_pos[smmu_count] = pos;
                 smmu_count++;
                 found = 1;

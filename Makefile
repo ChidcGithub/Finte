@@ -111,8 +111,8 @@ ARM64_OBJ := $(patsubst %.c,$(BUILD)/arm64/obj/%.o,$(ARM64_SRC)) \
         update-test iommu-test install-test capacity-test linux-test linux-fixtures \
         user clean FORCE usersh-test init-test driver-test sdk sdk-test aout-test \
         arm64 arm64-test arm64-uefi-test arm64-gicv3-test arm64-smmu-test \
-        arm64-driver-test arm64-uefi-smmu-test arm64-uefi-driver-test \
-        arm64-disk-test arm64-uefi-disk-test \
+        arm64-driver-test arm64-multi-smmu-test arm64-uefi-smmu-test \
+        arm64-uefi-driver-test arm64-disk-test arm64-uefi-disk-test \
         abi-test qemu-arm64 images iso vmware nvme-test nvme-iommu-test \
         xhci-test xhci-iommu-test
 
@@ -239,6 +239,18 @@ arm64-smmu-test: arm64 $(BUILD)/disk-test.img $(BUILD)/swap.img
 
 arm64-driver-test: $(BUILD)/finte-arm64-driver.elf $(BUILD)/disk-test.img $(BUILD)/swap.img
 	bash tools/retry.sh env QEMU_ARM64=$(QEMU_ARM64) \
+	  bash tools/qemu_arm64_driver_test.sh
+
+# Two live dynamic SMMUv3 instances (both probed; the DTB iommu-map maps the
+# edu stream to one of them) exercise multi-instance discovery/probe and
+# separate event/PRI/SYNC/GERROR wired interrupt lines.
+arm64-multi-smmu-test: $(BUILD)/finte-arm64-driver.elf $(BUILD)/disk-test.img $(BUILD)/swap.img
+	bash tools/retry.sh env QEMU_ARM64=$(QEMU_ARM64) \
+	  QEMU_ARM64_MACHINE=virt,highmem=off,gic-version=3 \
+	  QEMU_ARM64_EXTRA_ARGS="-device arm-smmuv3,primary-bus=pcie.0,stage=2 -device arm-smmuv3,primary-bus=pcie.0,stage=2" \
+	  EXPECT_SMMU_IRQ=148 EXPECT_SMMUS=2/2 \
+	  EXPECT_SMMU_IRQLINE="arm64 smmu: irq evt=148 pri=149 sync=150 gerr=151" \
+	  QEMU_ARM64_LOG=build/arm64-multi-smmu.log \
 	  bash tools/qemu_arm64_driver_test.sh
 
 arm64-uefi-smmu-test: $(BUILD)/finte-arm64.iso $(BUILD)/disk-test.img $(BUILD)/swap.img

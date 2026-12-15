@@ -6,9 +6,11 @@
 > teardown. arm64 has SMMUv3 discovery (DTB and ACPI MCFG/DSDT/IORT),
 > multi-instance ID probing, sparse two-level stream tables (8..20-bit SID),
 > stage-2 translation domains with dynamic tables and explicit teardown,
-> wired SPI event interrupts with polling fallback, and DMA-window enforcement
-> for the QEMU PCIe `edu` driver path under both DTB and UEFI/ACPI; live tests
-> cover one 16-bit SMMU with <4 GiB DMA pages, while >4 GiB device DMA,
+> four-line event/PRI/SYNC/GERROR wired SPI discovery, shared-line/GERROR
+> handling with polling fallback, and DMA-window enforcement for the QEMU
+> PCIe `edu` driver path under both DTB and UEFI/ACPI; live tests cover one
+> mapped 16-bit SMMU with <4 GiB DMA pages and two probed dynamic SMMUv3
+> instances, while >4 GiB device DMA, concurrent multi-SMMU translation,
 > MSI/ITS and physical hardware remain open. Kernel-resident AHCI still uses
 > static buffers, and there is no general dynamic DMA-buffer API.
 >
@@ -128,11 +130,12 @@ DMA therefore needs:
 
 - IOMMU enforcement coverage is x86 QEMU VT-d and the arm64 QEMU SMMUv3/PCIe
   `edu` path (DTB and UEFI/ACPI); there is no AMD-Vi support. arm64 SMMU
-  support is bounded to four discovered SMMU instances (one live in QEMU),
-  8..20-bit SID geometry (16-bit live), 39-bit IPA identity mapping with
-  dynamic tables (live tests below 4 GiB because QEMU `edu` has 32-bit DMA
-  registers), 4 KiB granule, wired SPI event delivery with polling fallback,
-  and no MSI/ITS, shared/combined interrupt, GERROR/PRI or non-coherent cache
+  support is bounded to four discovered SMMU instances (live: one mapped
+  legacy SMMU or two probed dynamic SMMUs), 8..20-bit SID geometry (16-bit
+  live), 39-bit IPA identity mapping with dynamic tables (live tests below
+  4 GiB because QEMU `edu` has 32-bit DMA registers), 4 KiB granule, four-line
+  wired SPI discovery (event/GERROR handlers, shared/combined line dispatch
+  and polling fallback), and no MSI/ITS, PRI queue or non-coherent cache
   maintenance support. QEMU/virtio and other unclaimed/pass-through devices
   are outside the per-device window policy.
 - Pinning is limited to the device-manager page-grant API for a claimed
@@ -151,9 +154,10 @@ DMA therefore needs:
 
 ## 6. Open questions
 
-- AMD-Vi support, live multi-SMMU/>4 GiB/wider-SID arm64 SMMUv3 validation
-  (tables and parsers exist), MSI/ITS fault delivery and non-coherent cache
-  maintenance rules; see [arm64-smmu.md](arm64-smmu.md).
+- AMD-Vi support, live concurrent multi-SMMU/>4 GiB/wider-SID arm64 SMMUv3
+  validation (tables and parsers exist; dual live probe is covered), MSI/ITS
+  fault delivery and non-coherent cache maintenance rules; see
+  [arm64-smmu.md](arm64-smmu.md).
 - General buffer pinning/import/revocation API beyond the claimed-device
   DMA/queue allocation path.
 - DMA-buf-like sharing between drivers; scatter/gather and iova allocation.

@@ -78,8 +78,8 @@
 | Threat | Current mitigation | Gap |
 | --- | --- | --- |
 | Buggy driver corrupts kernel | Kernel-critical drivers are in-kernel; first non-critical driver runs ring 3 with narrowed caps | Move more ordinary drivers to user space |
-| Device DMA reads/writes arbitrary memory | x86 VT-d confines claimed driver windows (QEMU edu) and selected kernel devices; arm64 SMMUv3 confines claimed DTB/ACPI PCIe edu windows with fault/restart tests (multi-SMMU/wider-SID geometry, 39-bit IPA dynamic tables, wired event IRQ and polling fallback); other devices pass-through | Live arm64 SMMU cover is one 16-bit SMMU below 4 GiB; live >4 GiB DMA, MSI/ITS, shared IRQ lines and complete DMA policy remain open |
-| Malicious device raises interrupts forever | Bound IRQ line must be held by an owning device cap; ring-3 test driver polls completion; kernel SMMU event IRQ handler drains a bounded event queue | No IRQ storm policy, hardware user-space IRQ delivery or user IRQ event caps |
+| Device DMA reads/writes arbitrary memory | x86 VT-d confines claimed driver windows (QEMU edu) and selected kernel devices; arm64 SMMUv3 confines claimed DTB/ACPI PCIe edu windows with fault/restart tests (multi-SMMU/wider-SID geometry, 39-bit IPA dynamic tables, four-line wired interrupt discovery, shared-line/GERROR handling and polling fallback); other devices pass-through | Live arm64 SMMU cover is one mapped 16-bit SMMU below 4 GiB plus two probed dynamic SMMUv3 instances; live >4 GiB DMA, concurrent multi-SMMU translation, wider-SID hardware, MSI/ITS and complete DMA policy remain open |
+| Malicious device raises interrupts forever | Bound IRQ line must be held by an owning device cap; ring-3 test driver polls completion; kernel SMMU event/GERROR IRQ handlers drain bounded queues and acknowledge GERROR with polling fallback | No IRQ storm policy, hardware user-space IRQ delivery or user IRQ event caps |
 | Driver binds to an unauthorized device | Kernel device manager + `FINTE_NODE_DEVMGR` CONTROL; claim requires explicit resource-rights subset; exclusive ownership; arm64 resolves DTB/ACPI PCIe ID maps to SMMU index/StreamID and fails closed on probe/mapping errors | Arbitrary bus matching/hotplug, full DSDT/AML binding and user-space devmgr service missing; only allowlisted QEMU edu is bound |
 | Driver crash takes down the kernel | Ring-3 driver host is killed/restarted by init; owner exit revokes VT-d window, clears bus-master, frees DMA/queue pages; kernel-critical drivers still unisolated | No full kernel-driver isolation or recovery framework |
 
@@ -108,8 +108,8 @@
    broader userland.
 2. **DMA isolation.** x86 VT-d enforces claimed user-space windows and selected
    kernel devices; arm64 SMMUv3 enforces claimed DTB/ACPI PCIe edu windows;
-   live multi-SMMU/>4 GiB/wider-SID validation, MSI/ITS and remaining
-   pass-through devices still lack confinement.
+   live concurrent multi-SMMU translation/>4 GiB/wider-SID hardware validation,
+   MSI/ITS and remaining pass-through devices still lack confinement.
 3. **Boot protocol validation.** A unified handoff must validate every pointer
    and range.
 4. **User-pointer audit.** Every copy path must be reviewed.

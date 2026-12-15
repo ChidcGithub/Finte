@@ -202,8 +202,9 @@ The target contract requires:
   (QEMU edu) and selected kernel DMA devices; arm64 SMMUv3 stage-2 domains
   enforce claimed PCIe edu DMA windows discovered from DTB or ACPI
   (multi-SMMU/wider-SID geometry and 39-bit IPA dynamic tables implemented;
-  live QEMU tests cover one 16-bit SMMU below 4 GiB with wired event IRQ and
-  polling fallback), while virtio-mmio and other pass-through devices still
+  live QEMU tests cover one mapped 16-bit SMMU below 4 GiB with wired
+  event/GERROR IRQ handling and polling fallback plus two probed dynamic
+  SMMUv3 instances), while virtio-mmio and other pass-through devices still
   have no DMA address-space isolation.
 - The x86 user low identity map covers 4 GiB supervisor, not a minimal kernel
   window.

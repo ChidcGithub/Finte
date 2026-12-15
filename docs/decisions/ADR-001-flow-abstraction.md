@@ -32,8 +32,9 @@ future parallel execution difficult to define consistently.
    Thread sets, immutable Serial/Parallel modes, explicit `CREATED`/
    `SUSPENDED`/`TERMINATING`/`DEAD` lifecycle, shared Fuel, joinable Threads,
    suspend/resume and termination quiescence, fault escalation, and Flow
-   Groups. Native user-visible Thread/group control verbs remain a partial ABI
-   area and are added behind capability checks and documented contracts.
+   Groups. Native Thread/Flow/Flow-group ring-3 verbs and `<thread.h>` wrappers
+   are exposed behind capability checks and documented contracts; per-Thread
+   TLS/signal masks and dedicated Thread capabilities remain future work.
 
 ## Consequences
 

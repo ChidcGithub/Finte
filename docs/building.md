@@ -91,7 +91,8 @@ make xhci-iommu-test # same USB HID/storage test with xHCI behind VT-d
 make arm64-test     # arm64 4-CPU MMU/GIC/timer/SMP + EL0 user/procs/ABI
 make arm64-uefi-test # same arm64 checks under AAVMF
 make arm64-smmu-test # arm64 DTB SMMUv3 discovery/probe + full suite
-make arm64-driver-test # arm64 DTB SMMUv3 + PCIe edu DMA/fault/restart + wired event IRQ
+make arm64-driver-test # arm64 DTB SMMUv3 + PCIe edu DMA/fault/restart + wired event/GERROR IRQ geometry
+make arm64-multi-smmu-test # two live dynamic SMMUv3 instances: dual probe + separate IRQ lines + edu DMA/fault/restart
 make arm64-uefi-smmu-test # arm64 AAVMF ACPI GICv3 + IORT SMMUv3 probe
 make arm64-uefi-driver-test # arm64 AAVMF ACPI MCFG/DSDT/IORT + SMMUv3/PCIe edu enforcement
 make arm64-disk-test # arm64 virtio-mmio lfc1/ext4/NTFS (legacy + modern)

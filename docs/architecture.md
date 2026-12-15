@@ -854,9 +854,10 @@ confinement; arm64 has bounded DTB/ACPI platform discovery (including
 MCFG/DSDT/IORT PCIe/SMMU resources), GICv2/GICv3 with minimal wired SPI
 registration, multi-instance SMMUv3 probe/wider-SID geometry and
 stage-2/stream-table DMA enforcement with dynamic tables, explicit teardown
-and wired event interrupts for the QEMU PCIe `edu` driver path under DTB and
-AAVMF ACPI (live tests cover one 16-bit SMMU below 4 GiB; >4 GiB device DMA,
-MSI/ITS, multi-SMMU hardware validation and other devices remain open).
+and wired event/GERROR interrupts with shared-line dispatch for the QEMU PCIe
+`edu` driver path under DTB and AAVMF ACPI (live tests cover one mapped
+16-bit SMMU below 4 GiB and two probed dynamic SMMUv3 instances; >4 GiB device
+DMA, concurrent multi-SMMU translation, MSI/ITS and other devices remain open).
 These are the boundaries of v0.0.2, not accidents.
 
 ## 15. Comparison with Linux

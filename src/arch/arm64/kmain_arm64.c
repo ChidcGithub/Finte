@@ -461,7 +461,7 @@ void kmain_arm64(uint64_t boot_arg, uint64_t magic)
                              "arm64 platform: source=%s model=%s gic=v%u "
                              "cpus=%u timer_irq=%u uart=0x%llx "
                              "gicd=0x%llx gicc=0x%llx gicr=0x%llx "
-                             "smmu=%s psci=%s virtio=%u "
+                             "smmu=%s psci=%s virtio=%u smmus=%u/%u "
                              "ecam=0x%llx/0x%llx mmio=0x%llx/0x%llx\n",
                              src, pi->model, pi->gic_version, pi->cpu_count,
                              pi->timer_irq,
@@ -469,7 +469,8 @@ void kmain_arm64(uint64_t boot_arg, uint64_t magic)
                              (unsigned long long)pi->gicd_base,
                              (unsigned long long)pi->gicc_base,
                              (unsigned long long)pi->gicr_base,
-                             smmu, psci, pi->virtio_mmio_count,
+                             smmu, psci, pi->virtio_mmio_count, probed,
+                             pi->smmu_count,
                              (unsigned long long)pi->pcie_ecam_base,
                              (unsigned long long)pi->pcie_ecam_size,
                              (unsigned long long)pi->pcie_mmio_base,

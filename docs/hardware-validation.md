@@ -91,10 +91,12 @@ because its memory/UART/PSCI topology differs from QEMU virt defaults):
       MCFG/DSDT PCIe ECAM/MMIO discovery and IORT root-complex ID mappings to
       up to four SMMU instances, sparse 8..20-bit SID stream tables, dynamic
       39-bit IPA stage-2 tables, domain teardown and wired SPI event
-      interrupts with polling fallback. Live QEMU tests cover one 16-bit SMMU
-      with <4 GiB DMA pages; verify the board DTB/ACPI exposes the required
-      ECAM/MMIO/ID-mapping/interrupt resources and remember >4 GiB device DMA,
-      wider SID/multi-SMMU hardware, MSI/ITS and other devices remain open.
+      interrupts (event/GERROR shared-line handling) with polling fallback.
+      Live QEMU tests cover one mapped 16-bit SMMU with <4 GiB DMA pages and
+      two probed dynamic SMMUv3 instances; verify the board DTB/ACPI exposes
+      the required ECAM/MMIO/ID-mapping/interrupt resources and remember
+      >4 GiB device DMA, concurrent multi-SMMU translation, wider SID
+      hardware, MSI/ITS and other devices remain open.
 - [ ] Attach block storage supported on that platform (virtio-mmio on QEMU;
       PCIe/AHCI or USB on real boards requires the corresponding driver/bus
       work) and verify `disks`/`mount`/read/write.

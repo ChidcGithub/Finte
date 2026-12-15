@@ -5,13 +5,17 @@
 > PCIe resource templates), multi-instance ID probing, sparse two-level stream
 > tables for 8..20-bit StreamIDs, stage-2 translation domains over the full
 > 39-bit IPA range with dynamic L2/L3 tables and explicit teardown, wired SPI
-> event-queue fault interrupts with polling fallback, and fail-closed
-> device-manager DMA-window hooks are implemented. Both the QEMU DTB
-> (`arm64-driver-test`) and AAVMF UEFI/ACPI (`arm64-uefi-driver-test`) PCIe
-> `edu` ring-3 driver paths pass mapped DMA, unmapped-DMA translation fault,
-> and revoke/re-attach across kill/restart. MSI/ITS event delivery, PRI/GERROR
-> handling, shared/combined interrupt lines, hardware DMA above 4 GiB
-> (stage-2 tables support it; QEMU `edu` has 32-bit DMA registers), and
+> event/PRI/SYNC/GERROR interrupt discovery, GERROR handling, shared wired
+> interrupt dispatch with polling fallback, and fail-closed device-manager
+> DMA-window hooks are implemented. Both the QEMU DTB (`arm64-driver-test`) and
+> AAVMF UEFI/ACPI (`arm64-uefi-driver-test`) PCIe `edu` ring-3 driver paths
+> pass mapped DMA, unmapped-DMA translation fault, and revoke/re-attach across
+> kill/restart; `arm64-multi-smmu-test` additionally boots two live dynamic
+> SMMUv3 instances, proves both are discovered/probed with separate wired IRQ
+> lines, and runs the mapped stream path on the SMMU referenced by the DTB
+> `iommu-map`. MSI/ITS event delivery (QEMU's SMMUv3 model exposes wired IRQ
+> outputs only), PRI queue handling, hardware DMA above 4 GiB (stage-2 tables
+> support it; QEMU `edu` has 32-bit DMA registers), wider-SID hardware and
 > physical hardware validation remain open.
 >
 > **Normative for:** the arm64 IOMMU contract, discovery data, translation
@@ -24,15 +28,18 @@
 ## 1. Implemented (T5.3, SMMU enforcement and ACPI/multi-SMMU follow-up)
 
 - **Discovery:** `src/platform/fdt.c` recognizes `arm,smmu-v3` nodes
-  (base/size, phandle, wired event SPI and per-instance discovery bitmap) and
-  `pci-host-ecam-generic` (ECAM base/size, memory `ranges` window and a
-  bounded list of `iommu-map` tuples). `iommu-map` phandles are resolved to
-  discovered SMMU indices after the full tree walk; mappings with unknown
-  phandles are dropped so affected RIDs fail closed. `src/platform/acpi.c`
+  (base/size, phandle, up to four wired SPI lines in EVTQ/PRIQ/CMD_SYNC/GERROR
+  order, and per-instance discovery bitmap) and `pci-host-ecam-generic`
+  (ECAM base/size, memory `ranges` window and a bounded list of `iommu-map`
+  tuples). `iommu-map` phandles are resolved to discovered SMMU indices after
+  the full tree walk; mappings with unknown phandles or out-of-range/non-SMMU
+  targets are dropped so affected RIDs fail closed. `src/platform/acpi.c`
   parses:
   - MCFG configuration-space allocation entries (segment 0 ECAM base/size
     and bus range, with length/entry validation);
-  - IORT SMMUv3 nodes (type 4, base at offset 16, event GSIV at offset 44)
+  - IORT SMMUv3 nodes (type 4, base at offset 16, Event GSIV at offset 44,
+    PRI at 48, GERROR at 52, CMD_SYNC at 56 when the node is large enough;
+    short/malformed nodes leave unavailable lines as zero)
     and root-complex ID mappings (type 2, mapping count/offset, 20-byte
     input/output entries resolved by IORT node offset);
   - FADT/DSDT via the 64-bit or 32-bit DSDT pointer and a bounded AML scan
@@ -59,9 +66,16 @@
     page-allocated memory; `CR1 = 0` bring-up attributes;
   - `GBPA.ABORT` so unmatched streams abort instead of bypassing;
   - `CR0 = SMMUEN | EVENTQEN | CMDQEN` with `CR0ACK` polling;
-  - optional wired event interrupt registration through
-    `gic_irq_register(event_irq, ...)` and `IRQ_CTRL.EVENTQ_IRQEN` when a
-    non-zero SPI GSIV/INTID was discovered (polling remains the fallback).
+  - wired event and GERROR interrupt registration through
+    `gic_irq_register()` plus `IRQ_CTRL.EVENTQ_IRQEN|GERROR_IRQEN` when the
+    discovered event/GERROR INTIDs are non-zero; a combined line registers one
+    handler that drains both event records and GERROR, and a registration
+    failure falls back to polling. GIC dispatch allows multiple handlers on
+    one shared SPI (up to 16 handlers), and `GERROR`/`GERRORN` are polled,
+    logged (`arm64 smmu: gerror=...`) and acknowledged in both interrupt and
+    polling paths;
+  - allocation failures during queue/stream-table setup roll back the pages
+    already allocated instead of leaking them.
 - **Stage-2 domains:** each StreamID gets a bounded domain with a stage-2
   root table, dynamic L2/L3 tables (per-domain caps: 512 L2 and 1024 L3
   pages), and identity IPA→PA mappings for each granted 4 KiB page. STE
@@ -110,7 +124,9 @@
   They verify:
   - `arm64 platform: source=dtb|acpi ... smmu=probed` and
     `ecam=0x3f000000/0x1000000 mmio=0x10000000/0x2eff0000`;
+  - `arm64 platform: ... smmu=probed ... smmus=1/1`;
   - `arm64 smmu: active sid_bits=16 queue_log2=4 irq=106`;
+  - `arm64 smmu: irq evt=106 pri=107 sync=108 gerr=109`;
   - `arm64 smmu: event irq intid=106` proving wired SPI event delivery;
   - ring-3 driver host claims `edu0`, maps MMIO, allocates DMA/queue pages,
     completes mapped DMA through the SMMU, and reports
@@ -120,16 +136,28 @@
     fresh process re-attaches a new window and passes the probe again
     (`restart #1 OK`);
   - the full arm64 core/ELF/ABI/procs suite still passes.
-  Host `platform discovery` covers synthetic two-SMMU DTB/ACPI tables,
-  MCFG/DSDT resource parsing, IORT root-complex mappings, malformed-table
-  rejection without snapshot mutation, and stream-table geometry helpers
-  (16-bit → 256 L1 entries, 20-bit → 4096 L1 entries, bounds rejection).
+- **Multi-SMMU live probe test:** `make arm64-multi-smmu-test` boots QEMU
+  `virt` with two dynamic `arm-smmuv3,primary-bus=pcie.0,stage=2` devices and
+  the same `edu` driver-policy initrd. It verifies `smmus=2/2` (both instances
+  probed), `arm64 smmu: irq evt=148 pri=149 sync=150 gerr=151`, active mapped
+  stream `irq=148` with event IRQ delivery, translation fault, revoke/restart
+  and the full arm64 suite. QEMU maps the `edu` RID range to one of the two
+  SMMUs in its `iommu-map`, so this validates multi-instance discovery/probe
+  and interrupt geometry while the second instance is probed but not attached.
+  Host `platform discovery` covers synthetic two-SMMU DTB/ACPI tables, four
+  interrupt-line fields, unknown-`iommu-map` phandle dropping, IORT mappings
+  with skipped `id_minus1=0xffffffff` entries and unknown output references,
+  MCFG/DSDT resource parsing, malformed-table rejection without snapshot
+  mutation, and stream-table geometry helpers (8-bit → 1 L1 entry,
+  16-bit → 256 L1 entries, 20-bit → 4096 L1 entries, bounds rejection).
 
 ## 2. Bounds and current limitations
 
 - Up to four discovered SMMUv3 instances are supported and probed; live QEMU
-  tests exercise one machine-wide SMMU, while multi-SMMU discovery/mapping is
-  covered by synthetic host tests (QEMU `virt` exposes one legacy SMMU).
+  tests exercise one legacy machine SMMU or two dynamic SMMUv3 devices (both
+  probed, with one attached device stream through the DTB `iommu-map`).
+  Concurrent active translation domains on two separate live SMMUs still need
+  a QEMU configuration with per-root-complex device mapping or hardware.
 - StreamID width is 8..20 bits with fixed split 8 and up to four domains per
   SMMU; QEMU `arm64-smmuv3` reports SIDSIZE 16, so widths above 16 are
   implemented from IDR1 geometry and host-tested but need hardware validation.
@@ -140,11 +168,16 @@
   `edu` DMA path stays below 4 GiB because QEMU `edu` exposes 32-bit DMA
   registers and device DMA grants remain low pages; actual >4 GiB device DMA
   validation remains open.
-- Event delivery supports one wired SPI per SMMU via the GIC; shared/combined
-  SMMU interrupt lines (where event/PRI/GERR share an INTID) and
-  GERROR/PRI/SYNC interrupt handling are not implemented. MSI/ITS event
-  delivery and integrations with `DEV_IRQ_BIND` remain open; no interrupts
-  or a registration failure falls back to polling.
+- Event delivery discovers up to four wired SPI lines per SMMU (EVTQ, PRIQ,
+  CMD_SYNC, GERROR) via DTB/ACPI and registers event plus GERROR handlers;
+  combined event/GERROR lines share one handler and the GIC dispatches
+  multiple handlers on a shared INTID (up to 16 wired handlers). PRI queue
+  events and CMD_SYNC interrupt delivery are not implemented (PRIQ_IRQEN is
+  not enabled), and `DEV_IRQ_BIND` integration remains open. MSI/ITS event
+  delivery is not implemented; QEMU's SMMUv3 model exposes wired IRQ outputs
+  only and does not implement MSI signaling, so live MSI/ITS validation needs
+  hardware or a different model. No interrupts or a registration failure
+  falls back to polling.
 - Table/queue memory accesses use simple non-cacheable `CR1 = 0` bring-up
   attributes; cache coherency relies on SMMU `COHACC`/coherent DMA, and
   non-coherent hardware cache maintenance is not implemented.
@@ -161,12 +194,14 @@
 
 ## 3. Target/next steps
 
-1. Validate wider SID (17..20 bit) and multiple SMMU instances on hardware or
-   a QEMU configuration that exposes them; add per-SMMU fault isolation tests.
+1. Validate wider SID (17..20 bit), concurrent active translation on multiple
+   SMMU instances and per-SMMU fault isolation on hardware or a QEMU topology
+   with separate mapped root complexes.
 2. Add >4 GiB device DMA coverage (64-bit PCIe device or IOMMU translation
    test) and non-coherent table/queue cache maintenance policy.
-3. Add MSI/ITS event delivery, GERROR/PRI/SYNC handling and shared/combined
-   interrupt support, and integrate fault events with `DEV_IRQ_BIND`.
+3. Add MSI/ITS event delivery (hardware or a QEMU model with SMMU MSI), PRI
+   queue drain/response and CMD_SYNC interrupt handling, and integrate fault
+   events with `DEV_IRQ_BIND`.
 4. Validate on physical arm64 hardware (stream IDs, coherency, SMMU firmware
    configuration, ACPI MCFG/DSDT geometry) per
    `docs/hardware-validation.md`.

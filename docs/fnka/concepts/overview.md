@@ -2,8 +2,9 @@
 
 > **Status:** Partial — the five mechanisms exist; the multi-Thread Flow model
 > (Serial/Parallel, shared Fuel, lifecycle, Flow Groups) is implemented in the
-> core. Native user-visible Thread/group verbs and several ownership/policy
-> refinements remain targets.
+> core and exposed through capability-checked native ring-3 verbs. Several
+> ownership/policy refinements (per-Thread TLS/signal masks, transitive
+> revocation, policy-driven mount composition) remain targets.
 >
 > **Scope:** Shared vocabulary and relationships. Individual contracts are in
 > the linked documents.
@@ -74,7 +75,8 @@ references, immutable concurrency mode, persona, lifecycle state and a bounded
 Thread set; `fthread_t` owns the context, stack, CPU affinity, ID, scheduler
 and blocking state. Flows support Serial and Parallel modes, joinable Threads,
 explicit suspend/resume/terminate quiescence, whole-Flow fault escalation and
-Flow Groups. Native user-visible Thread/group verbs remain a partial ABI area.
+Flow Groups. Native ring-3 `THREAD_*`/`FLOW_*`/`FLOW_GROUP_*` verbs and
+`<thread.h>` wrappers expose Thread/Flow/Group control with capability checks.
 
 ## Principles
 

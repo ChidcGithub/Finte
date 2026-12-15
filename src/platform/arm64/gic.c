@@ -6,7 +6,7 @@
 #include "gic.h"
 
 #define GIC_IRQ_TIMER_DEFAULT 30u
-#define GIC_MAX_HANDLERS 8u
+#define GIC_MAX_HANDLERS 16u
 #define GIC_SPI_BASE 32u
 
 typedef struct gic_handler {
@@ -207,12 +207,6 @@ int gic_irq_register(uint32_t intid, gic_irq_handler_t handler, void *arg)
         return -1;
     }
     hal_spin_lock(&g_handler_lock);
-    for (uint32_t i = 0; i < GIC_MAX_HANDLERS; i++) {
-        if (g_handlers[i].fn && g_handlers[i].intid == intid) {
-            hal_spin_unlock(&g_handler_lock);
-            return -1;
-        }
-    }
     uint32_t slot = GIC_MAX_HANDLERS;
     for (uint32_t i = 0; i < GIC_MAX_HANDLERS; i++) {
         if (!g_handlers[i].fn) {
@@ -238,15 +232,18 @@ int gic_irq_register(uint32_t intid, gic_irq_handler_t handler, void *arg)
 
 int gic_dispatch_irq(uint32_t intid)
 {
+    int handled = 0;
+    /* Multiple handlers may share one wired SPI line (combined SMMU
+     * interrupt or several devices on a shared INTID); invoke all of them. */
     for (uint32_t i = 0; i < GIC_MAX_HANDLERS; i++) {
         gic_irq_handler_t fn =
             __atomic_load_n(&g_handlers[i].fn, __ATOMIC_ACQUIRE);
         if (fn && g_handlers[i].intid == intid) {
             fn(g_handlers[i].arg);
-            return 1;
+            handled = 1;
         }
     }
-    return 0;
+    return handled;
 }
 
 void gic_send_sgi(uint32_t cpu, uint32_t irq)

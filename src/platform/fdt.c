@@ -327,13 +327,26 @@ int finte_platform_parse_fdt(const void *dtb, size_t len, fplatform_info_t *out)
                     si->base = base;
                     si->size = size ? size : 0x20000ull;
                     si->discovery = FPLATFORM_SMMU_DTB;
-                    if (f->intr_len >= 12u) {
-                        uint32_t irq_type = be32(f->intr);
-                        uint32_t irq_num = be32(f->intr + 4u);
-                        if (irq_type == 0u && irq_num < 990u) {
-                            si->event_irq = irq_num + 32u; /* SPI -> INTID */
+                    /* QEMU/DT SMMUv3 nodes list up to four wired SPI
+                     * lines in EVTQ, PRIQ, CMD_SYNC, GERROR order. A
+                     * combined line repeats the same INTID. */
+                    uint32_t irqs[4] = { 0, 0, 0, 0 };
+                    for (uint32_t k = 0; k < 4u; k++) {
+                        uint32_t off = k * 12u;
+                        if (off + 8u > f->intr_len) {
+                            break;
                         }
+                        uint32_t irq_type = be32(f->intr + off);
+                        uint32_t irq_num = be32(f->intr + off + 4u);
+                        if (irq_type != 0u || irq_num >= 990u) {
+                            continue;
+                        }
+                        irqs[k] = irq_num + 32u; /* SPI -> INTID */
                     }
+                    si->event_irq = irqs[0];
+                    si->pri_irq = irqs[1];
+                    si->sync_irq = irqs[2];
+                    si->gerr_irq = irqs[3];
                     smmu_phandles[tmp.smmu_count] = f->phandle;
                     tmp.smmu_count++;
                 }

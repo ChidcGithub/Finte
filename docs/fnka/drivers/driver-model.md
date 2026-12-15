@@ -53,8 +53,8 @@ window replacement/revocation/fault readback; and a ring-3 driver host
 (`src/user/drvhost.c`) driving QEMU `edu` with restricted-rights denial,
 DMA confinement, and kill/restart containment. Kernel-critical drivers remain
 kernel-resident; PCI I/O-port devices, hotplug, arbitrary PCIe enumeration,
-live multi-SMMU/>4 GiB validation and a user-space device-manager service
-remain open. x86 VT-d confines claimed device windows; unclaimed devices keep
+live concurrent multi-SMMU/>4 GiB validation and a user-space device-manager
+service remain open. x86 VT-d confines claimed device windows; unclaimed devices keep
 their bring-up placement. arm64 discovers SMMUv3 and PCIe ECAM/MMIO/ID
 mappings from DTB or ACPI (MCFG/DSDT/IORT), probes up to four SMMU instances,
 attaches StreamIDs to stage-2 translation domains with dynamic tables and
@@ -178,9 +178,11 @@ different call and IPC mechanisms.
   and arm64 QEMU (`-M virt,highmem=off,iommu=smmuv3` + PCIe `edu` under both
   DTB `arm64-driver-test` and AAVMF ACPI `arm64-uefi-driver-test`); PCI
   I/O-port devices need a resource grant for port ranges, hotplug/bus matching
-  is absent, and live arm64 SMMU coverage is one 16-bit SMMU with <4 GiB DMA
-  pages (multi-SMMU/wider SID parsing and tables exist; MSI/ITS, >4 GiB device
-  DMA and physical validation remain open; see `arm64-smmu.md`).
+  is absent, and live arm64 SMMU coverage is one mapped 16-bit SMMU with
+  <4 GiB DMA pages plus two probed dynamic SMMUv3 instances with four wired
+  IRQ lines (multi-SMMU/wider SID parsing and tables exist; MSI/ITS,
+  concurrent multi-SMMU translation, >4 GiB device DMA and physical validation
+  remain open; see `arm64-smmu.md`).
 - IRQ grants validate/reserve the line and expose bind/ack; hardware INTx/MSI
   delivery into user-space event queues is not implemented yet (the edu driver
   uses MMIO/DMA status while acknowledging its bound IRQ).

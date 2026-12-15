@@ -8,11 +8,17 @@ cd "$(dirname "$0")/.." || exit 1
 mkdir -p build
 
 QEMU=${QEMU_ARM64:-qemu-system-aarch64}
-LOG=build/arm64-driver.log
+MACHINE=${QEMU_ARM64_MACHINE:-virt,highmem=off,gic-version=3,iommu=smmuv3}
+EXTRA_ARGS=${QEMU_ARM64_EXTRA_ARGS:-}
+LOG=${QEMU_ARM64_LOG:-build/arm64-driver.log}
+SMMU_IRQ=${EXPECT_SMMU_IRQ:-106}
+SMMUS=${EXPECT_SMMUS:-1/1}
+SMMU_IRQLINE=${EXPECT_SMMU_IRQLINE:-}
 rm -f "$LOG"
-timeout 90 "$QEMU" -M virt,highmem=off,gic-version=3,iommu=smmuv3 \
+timeout 90 "$QEMU" -M "$MACHINE" \
     -cpu cortex-a57 -m 256M -smp 4 \
     -nographic -monitor none -no-reboot -snapshot \
+    $EXTRA_ARGS \
     -device edu,dma_mask=0xFFFFFFFF \
     -drive if=none,id=hd1,format=raw,file=build/swap.img \
     -device virtio-blk-device,drive=hd1 \
@@ -24,8 +30,9 @@ ok=1
 for pat in \
     'arm64 platform: source=dtb' \
     'smmu=probed' \
-    'arm64 smmu: active sid_bits=16 queue_log2=4 irq=106' \
-    'arm64 smmu: event irq intid=106' \
+    "smmus=${SMMUS} " \
+    "arm64 smmu: active sid_bits=16 queue_log2=4 irq=${SMMU_IRQ}" \
+    "arm64 smmu: event irq intid=${SMMU_IRQ}" \
     'arm64 smmu: fault type=0x10 sid=0x10 addr=0x3f000000' \
     'arm64 self-check: PASS' \
     '\[init\] policy mode=selftest services=3' \
@@ -44,6 +51,10 @@ for pat in \
         ok=0
     fi
 done
+if [ -n "$SMMU_IRQLINE" ] && ! grep -Fq "$SMMU_IRQLINE" "$LOG"; then
+    echo "missing ($SMMU_IRQLINE)"
+    ok=0
+fi
 if grep -q "Finte shell" "$LOG" || grep -q "finte>" "$LOG"; then
     echo "kernel shell appeared during arm64 driver boot"
     ok=0

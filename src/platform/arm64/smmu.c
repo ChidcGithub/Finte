@@ -47,6 +47,8 @@
 #define SMMU_CR0_CMDQEN (1u << 3)
 #define SMMU_GBPA_ABORT (1u << 20)
 #define SMMU_GBPA_UPDATE (1u << 31)
+#define SMMU_IRQ_CTRL_GERROR (1u << 0)
+#define SMMU_IRQ_CTRL_PRIQ (1u << 1)
 #define SMMU_IRQ_CTRL_EVENTQ (1u << 2)
 
 #define SMMU_CFG_S2_TRANS (6ull << 1)
@@ -103,14 +105,24 @@ typedef struct smmu_dev {
     uint32_t active;
     uint32_t sid_bits;
     uint32_t event_irq;
+    uint32_t pri_irq;
+    uint32_t sync_irq;
+    uint32_t gerr_irq;
     uint32_t irq_enabled;
     uint32_t irq_seen;
+    uint32_t gerror_irq_enabled;
+    uint32_t gerror_irq_seen;
+    uint32_t gerror_ack;
+    uint32_t gerror_logged;
+    uint32_t gerror_last;
     uint32_t l1_entries;
     uint64_t cmdq_phys;
     uint64_t evtq_phys;
     uint64_t stream_l1_phys;
     uint64_t stream_l1_bytes;
     uint64_t stream_l1_align;
+    void *stream_l1_alloc;
+    size_t stream_l1_alloc_bytes;
     uint32_t cmds;
     uint32_t evt_cons;
     uint16_t next_vmid;
@@ -161,6 +173,9 @@ int finte_platform_smmu_probe(fplatform_info_t *info)
         smmu_dev_t *s = &g_smmus[i];
         s->base = si->base;
         s->event_irq = si->event_irq;
+        s->pri_irq = si->pri_irq;
+        s->sync_irq = si->sync_irq;
+        s->gerr_irq = si->gerr_irq;
         uint32_t idr0 = smmu_rd32(s, SMMU_IDR0);
         uint32_t idr1 = smmu_rd32(s, SMMU_IDR1);
         uint32_t idr5 = smmu_rd32(s, SMMU_IDR5);
@@ -222,6 +237,32 @@ static int smmu_wait_cr0(smmu_dev_t *s, uint32_t want)
 
 static void smmu_drain_events_locked(smmu_dev_t *s);
 
+static void smmu_poll_gerror_locked(smmu_dev_t *s)
+{
+    if (!s || !s->active) {
+        return;
+    }
+    uint32_t g = smmu_rd32(s, SMMU_GERROR);
+    uint32_t pending = g ^ s->gerror_ack;
+    if (!pending) {
+        return;
+    }
+    s->gerror_last = pending;
+    if (g != s->gerror_logged) {
+        s->gerror_logged = g;
+        char buf[96];
+        int n = finte_format(buf, sizeof(buf),
+                             "arm64 smmu: gerror=0x%x\n",
+                             (unsigned)pending);
+        if (n > 0) {
+            hal_console_write(buf, (size_t)n);
+        }
+    }
+    s->gerror_ack = g;
+    smmu_wr32(s, SMMU_GERRORN, g);
+    smmu_dsb();
+}
+
 static void smmu_event_irq(void *arg)
 {
     smmu_dev_t *s = (smmu_dev_t *)arg;
@@ -242,6 +283,32 @@ static void smmu_event_irq(void *arg)
             }
         }
         smmu_drain_events_locked(s);
+        smmu_poll_gerror_locked(s);
+    }
+    hal_spin_unlock(&s->lock);
+    hal_irq_restore(flags);
+}
+
+static void smmu_gerror_irq(void *arg)
+{
+    smmu_dev_t *s = (smmu_dev_t *)arg;
+    if (!s || !s->active) {
+        return;
+    }
+    uint64_t flags = hal_irq_save();
+    hal_spin_lock(&s->lock);
+    if (s->active) {
+        if (!s->gerror_irq_seen) {
+            s->gerror_irq_seen = 1;
+            char buf[96];
+            int n = finte_format(buf, sizeof(buf),
+                                 "arm64 smmu: gerror irq intid=%u\n",
+                                 (unsigned)s->gerr_irq);
+            if (n > 0) {
+                hal_console_write(buf, (size_t)n);
+            }
+        }
+        smmu_poll_gerror_locked(s);
     }
     hal_spin_unlock(&s->lock);
     hal_irq_restore(flags);
@@ -274,46 +341,52 @@ static int smmu_hw_init(smmu_dev_t *s)
     (void)smmu_wait_cr0(s, SMMU_CR0_SMMUEN | SMMU_CR0_EVENTQEN |
                               SMMU_CR0_CMDQEN);
 
-    s->cmdq_phys = smmu_alloc_page();
-    s->evtq_phys = smmu_alloc_page();
+    uint64_t cmdq_phys = smmu_alloc_page();
+    uint64_t evtq_phys = smmu_alloc_page();
     uint64_t l1_bytes = (uint64_t)l1_entries * 8u;
     uint64_t l1_align = l1_bytes < 64u ? 64u : l1_bytes;
     size_t l1_alloc = (size_t)(l1_bytes + l1_align);
     void *l1_mem = hal_pages_alloc(l1_alloc);
-    if (!s->cmdq_phys || !s->evtq_phys || !l1_mem) {
+    if (!cmdq_phys || !evtq_phys || !l1_mem) {
+        if (cmdq_phys) {
+            hal_pages_free((void *)(uintptr_t)cmdq_phys, 4096u);
+        }
+        if (evtq_phys) {
+            hal_pages_free((void *)(uintptr_t)evtq_phys, 4096u);
+        }
+        if (l1_mem) {
+            hal_pages_free(l1_mem, l1_alloc);
+        }
         smmu_log_line("alloc-failed", sid_bits, l1_entries);
         return -1;
     }
     finte_memset(l1_mem, 0, l1_alloc);
     uint64_t l1_phys =
         ((uint64_t)(uintptr_t)l1_mem + l1_align - 1u) & ~(l1_align - 1u);
+    s->cmdq_phys = cmdq_phys;
+    s->evtq_phys = evtq_phys;
     s->stream_l1_phys = l1_phys;
     s->stream_l1_bytes = l1_bytes;
     s->stream_l1_align = l1_align;
+    s->stream_l1_alloc = l1_mem;
+    s->stream_l1_alloc_bytes = l1_alloc;
     s->cmds = 0;
     s->evt_cons = 0;
     s->next_vmid = 1;
     s->irq_seen = 0;
     s->irq_enabled = 0;
+    s->gerror_irq_seen = 0;
+    s->gerror_irq_enabled = 0;
+    s->gerror_ack = 0;
+    s->gerror_logged = 0;
+    s->gerror_last = 0;
     finte_memset(s->domains, 0, sizeof(s->domains));
-
-    if (s->event_irq) {
-        if (gic_irq_register(s->event_irq, smmu_event_irq, s) == 0) {
-            s->irq_enabled = 1;
-        } else {
-            char buf[128];
-            int n = finte_format(buf, sizeof(buf),
-                                 "arm64 smmu: irq unavailable intid=%u\n",
-                                 (unsigned)s->event_irq);
-            if (n > 0) {
-                hal_console_write(buf, (size_t)n);
-            }
-        }
-    }
 
     smmu_wr32(s, SMMU_IRQ_CTRL, 0);
     uint32_t gerror = smmu_rd32(s, SMMU_GERROR);
     smmu_wr32(s, SMMU_GERRORN, gerror);
+    s->gerror_ack = gerror;
+    s->gerror_logged = gerror;
     smmu_wr64(s, SMMU_STRTAB_BASE, l1_phys & SMMU_ADDR_MASK);
     smmu_wr32(s, SMMU_STRTAB_BASE_CFG,
               (1u << 16) | (split << 6) | sid_bits);
@@ -341,11 +414,57 @@ static int smmu_hw_init(smmu_dev_t *s)
         smmu_log_line("enable-failed", smmu_rd32(s, SMMU_CR0ACK), want);
         smmu_wr32(s, SMMU_CR0, 0);
         smmu_dsb();
+        hal_pages_free((void *)(uintptr_t)s->cmdq_phys, 4096u);
+        hal_pages_free((void *)(uintptr_t)s->evtq_phys, 4096u);
+        hal_pages_free(s->stream_l1_alloc, s->stream_l1_alloc_bytes);
+        s->cmdq_phys = 0;
+        s->evtq_phys = 0;
+        s->stream_l1_phys = 0;
+        s->stream_l1_alloc = NULL;
+        s->stream_l1_alloc_bytes = 0;
         return -1;
     }
     s->active = 1;
+
+    if (s->event_irq &&
+        gic_irq_register(s->event_irq, smmu_event_irq, s) == 0) {
+        s->irq_enabled = 1;
+    } else if (s->event_irq) {
+        char buf[128];
+        int n = finte_format(buf, sizeof(buf),
+                             "arm64 smmu: irq unavailable intid=%u\n",
+                             (unsigned)s->event_irq);
+        if (n > 0) {
+            hal_console_write(buf, (size_t)n);
+        }
+    }
+    if (s->gerr_irq) {
+        if (s->gerr_irq == s->event_irq) {
+            /* Combined event/GERROR wired line: the event handler also
+             * drains and acknowledges GERROR. */
+            s->gerror_irq_enabled = s->irq_enabled;
+        } else if (gic_irq_register(s->gerr_irq, smmu_gerror_irq, s) == 0) {
+            s->gerror_irq_enabled = 1;
+        } else {
+            char buf[128];
+            int n = finte_format(buf, sizeof(buf),
+                                 "arm64 smmu: gerror irq unavailable "
+                                 "intid=%u\n",
+                                 (unsigned)s->gerr_irq);
+            if (n > 0) {
+                hal_console_write(buf, (size_t)n);
+            }
+        }
+    }
+    uint32_t irq_en = 0;
     if (s->irq_enabled) {
-        smmu_wr32(s, SMMU_IRQ_CTRL, SMMU_IRQ_CTRL_EVENTQ);
+        irq_en |= SMMU_IRQ_CTRL_EVENTQ;
+    }
+    if (s->gerror_irq_enabled) {
+        irq_en |= SMMU_IRQ_CTRL_GERROR;
+    }
+    if (irq_en) {
+        smmu_wr32(s, SMMU_IRQ_CTRL, irq_en);
         smmu_dsb();
     }
     {
@@ -355,6 +474,17 @@ static int smmu_hw_init(smmu_dev_t *s)
                              "irq=%u\n",
                              (unsigned)sid_bits, (unsigned)SMMU_QUEUE_LOG2,
                              (unsigned)(s->irq_enabled ? s->event_irq : 0u));
+        if (n > 0) {
+            hal_console_write(buf, (size_t)n);
+        }
+    }
+    {
+        char buf[160];
+        int n = finte_format(buf, sizeof(buf),
+                             "arm64 smmu: irq evt=%u pri=%u sync=%u "
+                             "gerr=%u\n",
+                             (unsigned)s->event_irq, (unsigned)s->pri_irq,
+                             (unsigned)s->sync_irq, (unsigned)s->gerr_irq);
         if (n > 0) {
             hal_console_write(buf, (size_t)n);
         }
@@ -628,6 +758,7 @@ static void smmu_drain_events_locked(smmu_dev_t *s)
     if (!s->active || !s->evtq_phys) {
         return;
     }
+    smmu_poll_gerror_locked(s);
     for (uint32_t guard = 0; guard < 64u; guard++) {
         uint32_t prod = smmu_rd32(s, SMMU_EVENTQ_PROD);
         if ((prod & SMMU_QUEUE_POS_MASK) ==

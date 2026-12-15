@@ -129,9 +129,11 @@ or ACPI (MCFG/DSDT/IORT), stage-2/stream-table DMA enforcement with dynamic
 domain tables, explicit teardown and wired SPI event interrupts with polling
 fallback for the QEMU PCIe edu driver path under both DTB
 (`make arm64-driver-test`) and UEFI/ACPI (`make arm64-uefi-driver-test`).
-Live tests cover one 16-bit SMMU below 4 GiB; multi-SMMU/wider SID geometry is
-parsed and host-tested, while other devices, live >4 GiB DMA, MSI/ITS and
-physical hardware remain open (see `docs/fnka/drivers/arm64-smmu.md`).
+Live tests cover one mapped 16-bit SMMU below 4 GiB and two probed dynamic
+SMMUv3 instances with four wired interrupt lines; wider SID geometry and
+invalid-map edge cases are host-tested, while other devices, live >4 GiB DMA,
+concurrent multi-SMMU translation, MSI/ITS and physical hardware remain open
+(see `docs/fnka/drivers/arm64-smmu.md`).
 
 `src/user/drvhost.c` (`drvhost.elf`) is the first isolated user-space driver
 host/driver. It holds the device-manager cap and narrowed endpoint capabilities,
@@ -154,11 +156,13 @@ image directly into init (no kernel shell), with policy
 `driver edu0 restart #1 OK`, `[init] PASS`, `[boot] init SUCCESS`.
 `make arm64-driver-test` and `make arm64-uefi-driver-test` run the same driver
 host under QEMU virt + SMMUv3 + PCIe `edu` with DTB and AAVMF ACPI discovery,
-checking wired event IRQ delivery, mapped DMA, unmapped fault, revoke/domain
-teardown and restart re-attach; SMMU domain scope/limits are documented in
-`docs/fnka/drivers/arm64-smmu.md` (live one 16-bit SMMU below 4 GiB, with
-multi-SMMU/wider SID parsing and tables implemented; ACPI PCIe is no longer a
-gap).
+checking wired event/GERROR IRQ discovery and delivery, mapped DMA, unmapped
+fault, revoke/domain teardown and restart re-attach; `arm64-multi-smmu-test`
+additionally probes two live dynamic SMMUv3 instances and their interrupt
+lines. SMMU domain scope/limits are documented in
+`docs/fnka/drivers/arm64-smmu.md` (live one mapped 16-bit SMMU below 4 GiB
+and dual live probe, with multi-SMMU/wider SID parsing and tables implemented;
+ACPI PCIe is no longer a gap).
 
 ## Channel endpoints, tags and peer death
 

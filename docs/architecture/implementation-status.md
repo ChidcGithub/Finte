@@ -10,12 +10,13 @@
   ABI v1.0/SDK stabilization, compatibility-runtime isolation, **T5.3**
   arm64 platform discovery/GICv3/SMMUv3 work, bounded arm64 SMMUv3/PCIe DMA
   enforcement, ACPI MCFG/DSDT/IORT PCIe discovery, multi-SMMU/wider-SID
-  geometry, dynamic 39-bit stage-2 tables, domain teardown and wired SPI
-  event interrupts, writable user-space filesystem-service delegation
-  (scoped `/tmp` ramfs namespace, write/rename/unlink RPCs), and **T5.4**
-  governance ADRs/documentation consistency gate/CI test-layer mapping.
-  Unsupported architecture-specific behavior, live
-  >4 GiB/multi-SMMU/wider-SID/MSI validation, physical arm64 qualification
+  geometry, dynamic 39-bit stage-2 tables, domain teardown, wired SPI
+  event/PRI/SYNC/GERROR interrupt discovery, shared-line/GERROR handling and
+  dual live dynamic-SMMU probe, writable user-space filesystem-service
+  delegation (scoped `/tmp` ramfs namespace, write/rename/unlink RPCs), and
+  **T5.4** governance ADRs/documentation consistency gate/CI test-layer
+  mapping. Unsupported architecture-specific behavior, live concurrent
+  multi-SMMU/>4 GiB/wider-SID/MSI validation, physical arm64 qualification
   and partial user-ABI exposure remain documented as limits.
 
 ## Implemented in this pass — Phase 3 Flow execution model
@@ -133,6 +134,14 @@
 | FS mutation syscalls and path policy | Added native syscalls 254 `FS_RENAME` (`ns_cap, from*, from_len, to*, to_len`) and 255 `FS_UNLINK` (`ns_cap, path*, len`) with userlib `fs_rename_cap`/`fs_unlink_cap`. `pathsvc.c` verifies canonical paths remain inside the namespace view, require `READ|WRITE` on the supplied namespace cap, protect the namespace root, and delegate to `finte_disk_rename`/`finte_disk_unlink` so file/descriptor rename and unlink notifications stay consistent. Updated frozen `FINTE_SYS_*`/`FPROC_SYS_*` constants and ABI contract checks. | `src/include/finte/{abi.h,process.h,pathsvc.h}`, `src/core/{pathsvc.c,process.c}`, `src/user/lib/{include/service.h,service.c}`, `src/tests/test_main.c` | Host `filesystem service primitives` PASS (read-only write denial, write/stat, rename follow, escaped rename denial, unlink invalidation); ABI contract test covers 254/255. |
 | Scoped writable namespace delegation and `fs_svc` RPCs | Kernel `FPROC_ROLE_INIT` bundle now installs cap 3 as a scoped writable namespace rooted at `/tmp` in addition to read-only root cap 0, write-only console cap 1 and devmgr cap 2; root namespace remains read-only and bootstrap self-check verifies root write denial and `/tmp` scope. Init policy supports `service <name> <program> <limit> [writable]` and preserves cap 3 only for the marked service (`fs_svc.elf`); other services keep read-only root only. `fs_svc` serves read paths via cap 0 and write/create/rename/unlink via cap 3: `O:W`, `D:<path>|<data>` bounded write, `R:<from>|<to>` rename, `U:<path>` unlink, `W:` scoped write probe, plus existing `O:R`/`S`/legacy read; mutations outside the delegated view fail closed. Exec-ABI probe running `init.elf` without cap 3 skips writable expectations and still passes its read-only selftest. | `src/core/process.c`, `src/user/init.c`, `src/user/fs_svc.c`, `src/ramdisk/init.policy`, `src/ramdisk/init.driver.policy` | `make init-test` (`fs write RPC OK`, `fs rename RPC OK`, `fs unlink RPC OK`, `fs write-escape-denial=OK`, restart write/unlink OK, `[init] PASS`); arm64 direct/driver/UEFI paths PASS; `drvhost` x86 driver test continues PASS. |
 | Host/kernel tests, docs and build | Added host test `filesystem service primitives` (32 host tests total) and kernel self-check writable path/mutation checks (435 checks/9 sections); updated `tools/qemu_init_test.sh` markers; fixed arm64 initrd Makefile dependencies on `src/ramdisk/*`; added `-Os` object rules for `ramfs.c`/`disk.c` to preserve the x86 BIOS kernel window; updated services/ABI/syscall/architecture/status/README/UPDATE/testing/security/threat/ADR-004 docs; updated the SDK ABI probe to verify read-only root cap 0 denial and scoped cap 3 `/tmp` escape denial. | `src/tests/test_main.c`, `src/core/selftest.c`, `tools/qemu_init_test.sh`, `Makefile`, `sdk/examples/abi_probe.c`, `docs/**`, `README.md`, `docs/UPDATE.md` | `make test`: 32 passed; `make selfcheck`/arm64 self-check: 9 sections/435 checks; `make init-test`/`driver-test`/`arm64-*`/`abi-test`/`sdk-test` verification below. |
+
+## Implemented in this pass — arm64 SMMU interrupt/error hardening and dual-instance validation
+
+| Area | Change | Key files | Verification |
+| --- | --- | --- | --- |
+| SMMU interrupt-line discovery | Extended `fplatform_smmu_t` with `pri_irq`, `sync_irq` and `gerr_irq` alongside `event_irq`. FDT parsing reads up to four wired SPI entries in EVTQ/PRIQ/CMD_SYNC/GERROR order; ACPI IORT parsing reads Event (+44), PRI (+48), GERROR (+52) and CMD_SYNC (+56) GSIVs when node length permits, leaving absent lines zero. Unknown `iommu-map` phandles remain dropped; IORT mappings with `id_minus1=0xffffffff` or unknown output references are skipped. | `src/include/finte/platform.h`, `src/platform/fdt.c`, `src/platform/acpi.c` | Host `platform discovery` checks four-line DTB/ACPI extraction, single-line nodes, unknown phandle skipping, IORT invalid-mapping skipping, malformed atomicity and 8/16/20-bit stream geometry; 32 host tests pass. |
+| GIC shared lines and SMMU GERROR/rollback | GIC handler table increased to 16 entries and `gic_dispatch_irq` now invokes every handler registered on one INTID (shared/combined lines). SMMU registers event and GERROR handlers (one combined handler when the INTID matches), enables `IRQ_CTRL.EVENTQ_IRQEN|GERROR_IRQEN`, polls/acknowledges `GERROR`/`GERRORN`, logs `arm64 smmu: gerror=...`, and rolls back cmd/event/stream-table allocations on setup failure. Startup logs per-instance `arm64 smmu: irq evt=... pri=... sync=... gerr=...` and platform log reports `smmus=probed/total`. | `src/platform/arm64/gic.c`, `src/platform/arm64/smmu.c`, `src/arch/arm64/kmain_arm64.c` | Both arm64 driver tests log `arm64 smmu: irq evt=106 pri=107 sync=108 gerr=109`; existing DMA/fault/restart and full arm64 suites pass. |
+| Live dual-SMMU probe test and CI/docs | Added `make arm64-multi-smmu-test` using QEMU `virt,gic-version=3` with two dynamic `arm-smmuv3,primary-bus=pcie.0,stage=2` devices, asserting `smmus=2/2`, per-instance IRQ lines `evt=148 pri=149 sync=150 gerr=151`, active mapped stream/event IRQ/fault/restart and the full arm64 suite. Generalized `tools/qemu_arm64_driver_test.sh` via `QEMU_ARM64_MACHINE`/`QEMU_ARM64_EXTRA_ARGS`/`EXPECT_SMMU_*`. Documented that QEMU's SMMUv3 model exposes wired IRQ outputs only, so live MSI/ITS and concurrent mapped streams on both SMMUs remain hardware/future validation. Updated CI, SMMU/arm64/testing/testing-matrix/README/UPDATE docs. | `tools/qemu_arm64_driver_test.sh`, `Makefile`, `.github/workflows/build.yml`, `docs/**`, `README.md`, `docs/UPDATE.md` | `make arm64-multi-smmu-test`: `arm64 SMMUv3 driver host test: OK`, `smmus=2/2`, `irq evt=148 pri=149 sync=150 gerr=151`, `driver edu0 iommu=OK`, `restart #1 OK`, `[init] PASS`, `arm64 abi: PASS`; `make arm64-driver-test`, `make arm64-uefi-driver-test`, `make test` and `make docs-check` pass. |
 
 ## Implemented in this pass — native Thread/Flow-group ring-3 ABI
 
@@ -264,9 +273,23 @@ make arm64-smmu-test
 
 make arm64-driver-test
   arm64 SMMUv3 driver host test: OK
-  arm64 platform: source=dtb ... smmu=probed psci=hvc virtio=32 ecam=0x3f000000/0x1000000 mmio=0x10000000/0x2eff0000
+  arm64 platform: source=dtb ... smmu=probed psci=hvc virtio=32 smmus=1/1 ecam=0x3f000000/0x1000000 mmio=0x10000000/0x2eff0000
   arm64 smmu: active sid_bits=16 queue_log2=4 irq=106
+  arm64 smmu: irq evt=106 pri=107 sync=108 gerr=109
   arm64 smmu: event irq intid=106
+  arm64 smmu: fault type=0x10 sid=0x10 addr=0x3f000000
+  [init] driver edu0 probe OK / driver edu0 iommu=OK
+  [init] driver edu0 resources granted OK / resources released OK
+  [init] driver edu0 restart #1 OK / [init] PASS
+  arm64 self-check: PASS (9 sections, 435 checks, 0 failures)
+  arm64 user: init.elf PASS / arm64 procs: PASS / arm64 abi: PASS
+
+make arm64-multi-smmu-test
+  arm64 SMMUv3 driver host test: OK
+  arm64 platform: source=dtb ... smmu=probed psci=hvc virtio=32 smmus=2/2 ecam=0x3f000000/0x1000000 mmio=0x10000000/0x2eff0000
+  arm64 smmu: active sid_bits=16 queue_log2=4 irq=148
+  arm64 smmu: irq evt=148 pri=149 sync=150 gerr=151
+  arm64 smmu: event irq intid=148
   arm64 smmu: fault type=0x10 sid=0x10 addr=0x3f000000
   [init] driver edu0 probe OK / driver edu0 iommu=OK
   [init] driver edu0 resources granted OK / resources released OK
@@ -305,8 +328,10 @@ make docs-check
 
 Host `platform discovery` now additionally covers MCFG/DSDT PCIe ECAM/MMIO
 parsing, DSDT ECAM fallback, IORT root-complex mappings to multiple SMMU
-nodes, two-SMMU DTB iommu-map resolution, event SPI/GSIV extraction, malformed
-table atomicity, and stream-table geometry bounds (8..20-bit SID). Host
+nodes (including skipped `id_minus1=0xffffffff` and unknown output-reference
+entries), two-SMMU DTB iommu-map resolution with unknown-phandle dropping,
+four-line DTB/ACPI event/PRI/SYNC/GERROR GSIV extraction, malformed table
+atomicity, and stream-table geometry bounds (8..20-bit SID). Host
 `filesystem service primitives` covers bounded ramfs mount/umount, read-only
 namespace denial, write/stat, rename follow, escaped rename denial and unlink
 invalidation; `make init-test` and the arm64/driver boots verify the scoped
@@ -387,23 +412,28 @@ re-delegation.
   revoke/re-attach and PCIe edu enforcement under DTB (`arm64-driver-test`)
   and AAVMF ACPI (`arm64-uefi-driver-test`). ACPI MCFG/DSDT/IORT PCIe
   discovery, multi-SMMU/wider-SID geometry (8..20-bit), dynamic 39-bit IPA
-  tables, explicit domain teardown and wired SPI event interrupts with polling
-  fallback are implemented and host/QEMU tested. Live QEMU coverage remains
-  one 16-bit SMMU below 4 GiB; >4 GiB device DMA validation, MSI/ITS,
-  multi-SMMU/wider-SID hardware and physical arm64/RPi5 validation remain open
-  (`docs/fnka/drivers/arm64-smmu.md`).
+  tables, explicit domain teardown, wired event/PRI/SYNC/GERROR line
+  discovery, shared-line GERROR handling and polling fallback are implemented
+  and host/QEMU tested. Live QEMU coverage includes one mapped 16-bit SMMU
+  below 4 GiB and two live dynamic SMMUv3 instances discovered/probed with
+  separate IRQ lines (`arm64-multi-smmu-test`); >4 GiB device DMA validation,
+  concurrent mapped streams on both SMMUs, MSI/ITS (QEMU SMMUv3 has wired IRQ
+  outputs only), wider-SID hardware and physical arm64/RPi5 validation remain
+  open (`docs/fnka/drivers/arm64-smmu.md`).
 - **Drivers/platform:** kernel-critical drivers remain kernel-resident (ATA/
   AHCI/NVMe/xHCI/virtio/console/input/network/filesystems); x86 VT-d protects
   driver windows and the user-space edu driver is tested under QEMU VT-d.
   arm64 has ACPI/DTB platform discovery (including MCFG/DSDT PCIe resources and
   IORT mappings), GICv2/GICv3 with minimal wired SPI registration, SMMUv3
   multi-instance discovery/probe, wider-SID dynamic stage-2 domains, domain
-  teardown, wired event interrupts with polling fallback and PCIe SMMUv3 DMA
-  confinement for the same edu ring-3 driver host under DTB
-  (`make arm64-driver-test`) and AAVMF ACPI (`make arm64-uefi-driver-test`):
-  mapped DMA, unmapped fault, release/revoke/table free and restart re-attach;
-  virtio-mmio and other devices remain pass-through. Live >4 GiB/multi-SMMU/
-  wider-SID hardware validation, hotplug/bus matching, MSI/ITS and a
+  teardown, wired event/GERROR interrupts with shared-line dispatch and
+  polling fallback, and PCIe SMMUv3 DMA confinement for the same edu ring-3
+  driver host under DTB (`make arm64-driver-test`), dual live dynamic-SMMU
+  probe (`make arm64-multi-smmu-test`) and AAVMF ACPI
+  (`make arm64-uefi-driver-test`): mapped DMA, unmapped fault,
+  release/revoke/table free and restart re-attach; virtio-mmio and other
+  devices remain pass-through. Live concurrent >4 GiB/multi-SMMU translation
+  and wider-SID hardware validation, hotplug/bus matching, MSI/ITS and a
   user-space device-manager service remain future work.
   Physical arm64 validation is pending; Linux compatibility is x86_64-only for
   ELF/a.out and still partly separate from Flow capability accounting. The

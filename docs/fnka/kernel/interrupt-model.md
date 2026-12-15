@@ -138,10 +138,10 @@ own controller discovery and configuration:
 ## 5. Current limitations
 
 - arm64 has no MSI/MSI-X framework or ITS driver and only a bounded kernel
-  wired SPI registration path (used by SMMUv3 event faults; no general
-  device-driver SPI framework, shared/combined interrupt support or
-  GERROR/PRI delivery yet). Its user-mode path covers SVC and fault
-  termination, not a full signal/exception ABI.
+  wired SPI registration path (used by SMMUv3 event/GERROR interrupts; shared
+  INTID handlers are dispatched to all registered handlers, but there is no
+  general device-driver SPI framework or PRI delivery yet). Its user-mode path
+  covers SVC and fault termination, not a full signal/exception ABI.
 - No user-space hardware IRQ delivery.
 - No user-space IRQ-capability event delivery (device IRQ bind/ack exists for
   the QEMU edu test and polls completion).

@@ -168,9 +168,11 @@ services, not the interrupt controller, timer or boot console.
   RPCs, shared device registry selftests and an SMMUv3-backed user-space
   driver DMA path for the allowlisted QEMU PCIe edu test device under both DTB
   and ACPI (multi-SMMU/wider-SID geometry and 39-bit IPA dynamic tables; live
-  tests cover one 16-bit SMMU below 4 GiB with wired event interrupts and
-  polling fallback; physical >4 GiB DMA, MSI/ITS and physical hardware
-  validation remain open).
+  tests cover one mapped 16-bit SMMU below 4 GiB plus two probed dynamic
+  SMMUv3 instances with four wired interrupt-line discovery, GERROR/shared
+  line handling and polling fallback; physical >4 GiB DMA, concurrent
+  multi-SMMU translation, MSI/ITS and physical hardware validation remain
+  open).
 - The device manager is kernel-resident and delegates only via the init-held
   device-manager capability; there is no user-space device-manager service or
   driver matching/hotplug layer.

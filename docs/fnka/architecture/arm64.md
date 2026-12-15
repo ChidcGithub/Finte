@@ -9,12 +9,13 @@
 > legacy/modern virtio-mmio block devices enumerated from platform discovery.
 > SMMUv3 discovery/probe (DTB and ACPI IORT), root-complex ID mappings, sparse
 > two-level stream tables (8..20-bit SID), stage-2 domains (39-bit IPA,
-> dynamic tables, explicit teardown), wired SPI event interrupts with polling
-> fallback and device-manager DMA-window enforcement are implemented and
-> QEMU-tested on both direct DTB (`make arm64-driver-test`) and AAVMF/ACPI
-> (`make arm64-uefi-driver-test`) PCIe `edu` paths. Physical >4 GiB device DMA,
-> MSI/ITS, multi-SMMU runtime hardware and physical-hardware validation remain
-> open.
+> dynamic tables, explicit teardown), wired SPI event/PRI/SYNC/GERROR line
+> discovery, GERROR and shared-interrupt handling with polling fallback, and
+> device-manager DMA-window enforcement are implemented and QEMU-tested on
+> both direct DTB (`make arm64-driver-test`, `make arm64-multi-smmu-test`) and
+> AAVMF/ACPI (`make arm64-uefi-driver-test`) PCIe `edu` paths. Physical >4 GiB
+> device DMA, MSI/ITS (QEMU's SMMUv3 model exposes wired IRQ lines only),
+> wider-SID hardware and physical-hardware validation remain open.
 >
 > **Scope:** AArch64-specific boot, CPU, memory and interrupt mechanisms,
 > plus the arm64 platform discovery snapshot in `src/include/finte/platform.h`.
@@ -29,23 +30,26 @@ Platform discovery is separated from the CPU HAL and core:
   (GICD/GICC or GICD/GICR + redistributor stride), timer/IPI hwirqs, CPU
   count, UART base/size, RAM base/size, PSCI method/function IDs, up to 32
   discovered `virtio,mmio` transports, up to four SMMUv3 instances (base,
-  size, discovery source, event IRQ, probed IDR0/IDR1/IDR5), up to eight
+  size, discovery source, event/PRI/SYNC/GERROR IRQs, probed IDR0/IDR1/IDR5),
+  up to eight
   PCIe `iommu-map` entries (input/output/length and resolved SMMU index),
   PCIe ECAM/MMIO/bus ranges and model.
 - `src/platform/fdt.c` is a bounded FDT walker (header/struct/strings
   bounds, bounded node stack, depth limit) parsing `memory`, `arm,pl011`,
   `arm,gic-v3`, `arm,gic-400`/`arm,cortex-a15-gic`, `arm,smmu-v3`
-  (+phandle, wired event SPI), `pci-host-ecam-generic` (reg/ranges and a
-  bounded list of iommu-map tuples), `virtio,mmio`, `arm,armv8-timer`
-  interrupts, PSCI `method`/`cpu_on`/`system_off`, CPU nodes and root
+  (+phandle, up to four wired SPI lines in EVTQ/PRIQ/CMD_SYNC/GERROR order),
+  `pci-host-ecam-generic` (reg/ranges and a bounded list of iommu-map
+  tuples), `virtio,mmio`, `arm,armv8-timer` interrupts, PSCI
+  `method`/`cpu_on`/`system_off`, CPU nodes and root
   `#address-cells`/`#size-cells`. PCIe iommu-map phandles are resolved to
   SMMU indices after the walk; mappings referencing unknown phandles are
   dropped so claims fail closed.
 - `src/platform/acpi.c` validates the RSDP checksums/revision and walks
   XSDT/RSDT tables with length/checksum bounds: MADT (GICD/GICC/GICR/CPU
   entries), SPCR (ARM PL011 GAS), MCFG (segment-0 ECAM base/size/bus range),
-  IORT (multiple SMMUv3 nodes with base/event GSIV and root-complex ID
-  mappings resolved to SMMU indices), and FADT/DSDT with a bounded AML scan
+  IORT (multiple SMMUv3 nodes with base plus event/PRI/GERROR/CMD_SYNC GSIVs
+  when present and root-complex ID mappings resolved to SMMU indices), and
+  FADT/DSDT with a bounded AML scan
   of `PCI0` `_CRS` resource templates for the PCIe MMIO window and ECAM
   fallback. No general ACPI/AML interpreter is used.
 - Both parsers work on a temporary copy and commit only on success, so a
@@ -63,8 +67,9 @@ Platform discovery is separated from the CPU HAL and core:
   probes every discovered IDR block and, on first DMA-window assignment for an
   instance, enables the SMMU with command/event queues, a sparse two-level
   stream table (8..20-bit SID), stage-2 translation domains with dynamic
-  L2/L3 tables, wired SPI event interrupts with polling fallback, explicit
-  domain teardown, and revoke/re-attach on release/restart.
+  L2/L3 tables, wired SPI event/GERROR interrupts (shared-line dispatch in
+  the GIC and polling fallback), explicit domain teardown, and
+  revoke/re-attach on release/restart.
 - `src/platform/arm64/device_platform.c` enumerates the allowlisted PCIe
   `edu` device through the discovered ECAM (DTB or ACPI MCFG/DSDT), assigns
   its BAR from the PCIe memory window, and wires device-manager
@@ -76,7 +81,8 @@ Boot-time discovery is reported on the console:
 ```text
 arm64 platform: source=dtb model=linux,dummy-virt gic=v3 cpus=4 timer_irq=30 \
   uart=0x9000000 gicd=0x8000000 gicc=0x0 gicr=0x80a0000 smmu=probed \
-  psci=hvc virtio=32 ecam=0x3f000000/0x1000000 mmio=0x10000000/0x2eff0000
+  psci=hvc virtio=32 smmus=1/1 ecam=0x3f000000/0x1000000 \
+  mmio=0x10000000/0x2eff0000
 ```
 
 ## 2. Boot paths
@@ -234,7 +240,7 @@ qemu-system-aarch64 -M virt -cpu cortex-a57 -m 512M -nographic \
 | User address space | Implemented (4–5 GiB, per-process TTBR0 + ASID) |
 | Process ABI | Partial (dynamic fd table with dup/dup2/fcntl and shared open-file descriptions, mmap, file-backed mmap, COW fork, waitpid, exec, signal masks/pending sets/defaults, SIGSTOP/SIGCONT job control, process groups via setpgid/getpgrp and group kill/waitpid, SIGALRM and CPU-time timers, cap transfer, service registry, ET_DYN load) |
 | Block devices | Implemented (virtio-mmio legacy + modern enumerated from platform discovery; QEMU virt ACPI fallback list) |
-| SMMUv3 | Implemented core for DTB and ACPI paths (DTB/FDT and ACPI MCFG/DSDT/IORT PCIe discovery, IORT root-complex mappings, up to four SMMU instances, sparse 2-level stream tables for 8..20-bit SID, stage-2 domains over 39-bit IPA with dynamic tables and explicit teardown, wired SPI event interrupts with polling fallback, fault readback, revoke/re-attach, allowlisted QEMU edu driver host); QEMU tests cover one 16-bit SMMU below 4 GiB; physical >4 GiB DMA, MSI/ITS and multi-SMMU hardware validation open |
+| SMMUv3 | Implemented core for DTB and ACPI paths (DTB/FDT and ACPI MCFG/DSDT/IORT PCIe discovery, IORT root-complex mappings, up to four SMMU instances, sparse 2-level stream tables for 8..20-bit SID, stage-2 domains over 39-bit IPA with dynamic tables and explicit teardown, four wired SPI line discovery, GERROR/shared interrupt handling with polling fallback, fault readback, revoke/re-attach, allowlisted QEMU edu driver host); QEMU tests cover one mapped 16-bit SMMU below 4 GiB and dual-instance discovery/probe; physical >4 GiB DMA, wider-SID, MSI/ITS and concurrent multi-SMMU translation validation open |
 | Physical hardware | Not yet validated (checklist in `docs/hardware-validation.md`) |
 
 ## 6. Next priorities
@@ -277,12 +283,16 @@ Do not claim cross-architecture parity until the corresponding tests exist.
   complete firmware description (e.g., ACPI DSDT/PCIe enumeration for RPi5).
 - SMMUv3 enforcement is QEMU-tested on the PCIe `edu` driver path under both
   DTB (`arm64-driver-test`) and AAVMF ACPI (`arm64-uefi-driver-test`): one
-  live SMMU with 16-bit SID, 39-bit IPA, 4 KiB granule, <4 GiB identity DMA
-  pages, up to four domains, wired SPI event interrupts (`intid=106`) with
-  polling fallback, explicit domain/table teardown and simple non-cacheable
-  `CR1` attributes. Multi-SMMU discovery/mapping and 8..20-bit geometry are
-  host-tested/supported in code; >4 GiB device DMA, MSI/ITS, shared interrupt
-  lines, other PCIe devices and physical boards remain untested. Virtio-mmio
+  live mapped SMMU with 16-bit SID, 39-bit IPA, 4 KiB granule, <4 GiB
+  identity DMA pages, up to four domains, wired SPI event/GERROR interrupt
+  lines (`event intid=106`, `evt=106 pri=107 sync=108 gerr=109`) with shared
+  line dispatch and polling fallback, explicit domain/table teardown and
+  simple non-cacheable `CR1` attributes. `arm64-multi-smmu-test` additionally
+  probes two live dynamic SMMUv3 instances (`smmus=2/2`, `evt=148 pri=149
+  sync=150 gerr=151`) with the mapped `edu` stream on one instance; concurrent
+  translation on both, 8..20-bit wider SID hardware, >4 GiB device DMA,
+  MSI/ITS (QEMU SMMUv3 has wired IRQ outputs only), other PCIe devices and
+  physical boards remain untested. Virtio-mmio
   block devices on QEMU virt are not behind the PCIe-only machine SMMU and
   still use pass-through DMA.
 - No physical-hardware validation yet (Raspberry Pi 5 plan is documented but
@@ -304,6 +314,11 @@ Do not claim cross-architecture parity until the corresponding tests exist.
 - `make arm64-gicv3-test`: QEMU `virt,gic-version=3`, DTB discovery
   `gic=v3 ... gicr=0x80a0000 ... smmu=absent`, GICv3 timer ticks, SMP, full
   ABI/procs/init/compat suite and disks, PASS.
+- `make arm64-multi-smmu-test`: QEMU `virt,gic-version=3` with two dynamic
+  `arm-smmuv3,primary-bus=pcie.0,stage=2` devices; verifies `smmus=2/2`,
+  per-instance IRQ lines `evt=148 pri=149 sync=150 gerr=151`, active mapped
+  stream/event IRQ/fault/restart on the `iommu-map` target SMMU and full
+  arm64 suite pass.
 - `make arm64-smmu-test`: QEMU `virt,gic-version=3,iommu=smmuv3`, DTB
   discovery `smmu=probed` (SMMUv3 IDR0/IDR1/IDR5 validated), full GICv3/SMP/
   ABI/disk suite, PASS.

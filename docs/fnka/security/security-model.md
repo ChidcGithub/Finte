@@ -45,7 +45,7 @@
 | --- | --- |
 | Ring 3/EL0 → kernel syscall | x86_64 ring 3 and arm64 EL0; user pointers validated |
 | Kernel → firmware | Boot-time only; both UEFI loaders exit Boot Services |
-| Kernel → device | Kernel-critical drivers are in-kernel; x86 VT-d confines selected kernel DMA devices and claimed user-space device windows (QEMU edu driver host); arm64 SMMUv3 confines claimed DTB/ACPI PCIe edu windows (multi-SMMU/wider-SID geometry, dynamic 39-bit IPA tables, explicit teardown, wired event IRQ with polling fallback; live one-SMMU/16-bit/<4 GiB), while other devices remain pass-through |
+| Kernel → device | Kernel-critical drivers are in-kernel; x86 VT-d confines selected kernel DMA devices and claimed user-space device windows (QEMU edu driver host); arm64 SMMUv3 confines claimed DTB/ACPI PCIe edu windows (multi-SMMU/wider-SID geometry, dynamic 39-bit IPA tables, explicit teardown, four-line event/PRI/SYNC/GERROR interrupt discovery, shared-line/GERROR handling with polling fallback; live one mapped 16-bit SMMU <4 GiB and two probed SMMUv3 instances), while other devices remain pass-through |
 | Bootloader → kernel | Boot Protocol v1 validated by the kernel; Secure Boot signing/A-B update paths exist when keys are configured |
 | Flow → Flow | Capability and page-table isolation |
 | Service → service | Channels and explicit Arena caps |
@@ -161,10 +161,12 @@ map arbitrary physical memory or program arbitrary device registers.
   pass-through. arm64 SMMUv3 discovers PCIe/SMMU topology from DTB or ACPI
   (MCFG/DSDT/IORT), attaches claimed PCIe `edu` StreamIDs to stage-2 domains,
   frees domain tables on revoke and enforces granted DMA windows with wired
-  event IRQ/polling fault/restart coverage (`make arm64-driver-test` and
-  `make arm64-uefi-driver-test`); other arm64 devices (virtio-mmio, kernel
-  drivers) remain pass-through, and live multi-SMMU/>4 GiB DMA, MSI/ITS and
-  physical hardware validation are still open.
+  event/GERROR IRQ, shared-line dispatch and polling fault/restart coverage
+  (`make arm64-driver-test`, `make arm64-multi-smmu-test` dual live
+  discovery/probe and `make arm64-uefi-driver-test`); other arm64 devices
+  (virtio-mmio, kernel drivers) remain pass-through, and live concurrent
+  multi-SMMU translation/>4 GiB DMA, wider-SID hardware, MSI/ITS and physical
+  hardware validation are still open.
 - The first isolated user-space driver host drives only the allowlisted QEMU
   edu test device. Kernel-critical storage/network/input/console drivers remain
   kernel-resident; there is no user-space device-manager service, PCI I/O-port

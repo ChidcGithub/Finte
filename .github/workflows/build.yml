@@ -156,6 +156,8 @@ jobs:
         run: make arm64-smmu-test
       - name: Run arm64 SMMUv3 PCIe DMA enforcement/restart test
         run: make arm64-driver-test
+      - name: Run arm64 dual-SMMU discovery/probe test
+        run: make arm64-multi-smmu-test
       - name: Run arm64 UEFI GICv3/SMMUv3 discovery test
         run: make arm64-uefi-smmu-test
       - name: Run arm64 UEFI/ACPI PCIe + SMMUv3 DMA enforcement test

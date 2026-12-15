@@ -47,6 +47,9 @@ typedef struct fplatform_smmu {
     uint32_t idr1;
     uint32_t idr5;
     uint32_t event_irq;      /* GIC INTID for event queue, 0 if none */
+    uint32_t pri_irq;        /* GIC INTID for PRI queue, 0 if none */
+    uint32_t sync_irq;       /* GIC INTID for CMD_SYNC, 0 if none */
+    uint32_t gerr_irq;       /* GIC INTID for GERROR, 0 if none */
 } fplatform_smmu_t;
 
 typedef struct fplatform_pcie_iommu_map {

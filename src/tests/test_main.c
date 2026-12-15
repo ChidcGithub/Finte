@@ -2418,11 +2418,14 @@ static void test_platform_discovery(void)
     fdt_be64(reg_smmu, 0x08080000ull);
     fdt_be64(reg_smmu + 8, 0x20000ull);
     fdt_prop(fdt, &p, n_reg, reg_smmu, 16);
-    uint8_t smmu_intr[12];
+    uint8_t smmu_intr[48];
     size_t sip = 0;
-    fdt_w32(smmu_intr, &sip, 0); fdt_w32(smmu_intr, &sip, 0x4a);
-    fdt_w32(smmu_intr, &sip, 1);
-    fdt_prop(fdt, &p, n_intr, smmu_intr, 12);
+    for (int k = 0; k < 4; k++) {
+        fdt_w32(smmu_intr, &sip, 0);
+        fdt_w32(smmu_intr, &sip, (uint32_t)(0x4a + k));
+        fdt_w32(smmu_intr, &sip, 1);
+    }
+    fdt_prop(fdt, &p, n_intr, smmu_intr, 48);
     const char c_smmu[] = "arm,smmu-v3";
     fdt_prop(fdt, &p, n_compat, c_smmu, sizeof(c_smmu));
     uint8_t phandle_buf[4];
@@ -2435,10 +2438,11 @@ static void test_platform_discovery(void)
     fdt_be64(reg_smmu2, 0x080C0000ull);
     fdt_be64(reg_smmu2 + 8, 0x20000ull);
     fdt_prop(fdt, &p, n_reg, reg_smmu2, 16);
+    uint8_t smmu_intr2[12];
     size_t sip2 = 0;
-    fdt_w32(smmu_intr, &sip2, 0); fdt_w32(smmu_intr, &sip2, 0x4b);
-    fdt_w32(smmu_intr, &sip2, 1);
-    fdt_prop(fdt, &p, n_intr, smmu_intr, 12);
+    fdt_w32(smmu_intr2, &sip2, 0); fdt_w32(smmu_intr2, &sip2, 0x4b);
+    fdt_w32(smmu_intr2, &sip2, 1);
+    fdt_prop(fdt, &p, n_intr, smmu_intr2, 12);
     fdt_prop(fdt, &p, n_compat, c_smmu, sizeof(c_smmu));
     size_t php2 = 0;
     fdt_w32(phandle_buf, &php2, 0x56u);
@@ -2459,7 +2463,7 @@ static void test_platform_discovery(void)
     fdt_w32(ranges_pcie, &rp, 0x00000000u);
     fdt_w32(ranges_pcie, &rp, 0x2eff0000u);
     fdt_prop(fdt, &p, n_ranges, ranges_pcie, 28);
-    uint8_t iommu_map[32];
+    uint8_t iommu_map[48];
     size_t mp = 0;
     fdt_w32(iommu_map, &mp, 0x00000000u);
     fdt_w32(iommu_map, &mp, 0x00000055u);
@@ -2469,7 +2473,12 @@ static void test_platform_discovery(void)
     fdt_w32(iommu_map, &mp, 0x00000056u);
     fdt_w32(iommu_map, &mp, 0x00000100u);
     fdt_w32(iommu_map, &mp, 0x00000010u);
-    fdt_prop(fdt, &p, n_iommu_map, iommu_map, 32);
+    /* Unknown phandle: must be dropped rather than matched to an SMMU. */
+    fdt_w32(iommu_map, &mp, 0x00000100u);
+    fdt_w32(iommu_map, &mp, 0x00000099u);
+    fdt_w32(iommu_map, &mp, 0x00000200u);
+    fdt_w32(iommu_map, &mp, 0x00000010u);
+    fdt_prop(fdt, &p, n_iommu_map, iommu_map, 48);
     const char c_pcie[] = "pci-host-ecam-generic";
     fdt_prop(fdt, &p, n_compat, c_pcie, sizeof(c_pcie));
     fdt_end_node(fdt, &p);
@@ -2558,8 +2567,13 @@ static void test_platform_discovery(void)
           pi.smmus[0].size == 0x20000ull &&
           (pi.smmus[0].discovery & FPLATFORM_SMMU_DTB) != 0 &&
           pi.smmus[0].event_irq == 0x4a + 32u &&
+          pi.smmus[0].pri_irq == 0x4b + 32u &&
+          pi.smmus[0].sync_irq == 0x4c + 32u &&
+          pi.smmus[0].gerr_irq == 0x4d + 32u &&
           pi.smmus[1].base == 0x080C0000ull &&
-          pi.smmus[1].event_irq == 0x4b + 32u);
+          pi.smmus[1].event_irq == 0x4b + 32u &&
+          pi.smmus[1].pri_irq == 0 && pi.smmus[1].sync_irq == 0 &&
+          pi.smmus[1].gerr_irq == 0);
     CHECK(pi.pcie_ecam_base == 0x3f000000ull &&
           pi.pcie_ecam_size == 0x1000000ull);
     CHECK(pi.pcie_mmio_base == 0x10000000ull &&
@@ -2573,7 +2587,9 @@ static void test_platform_discovery(void)
           pi.pcie_iommu_maps[1].output_base == 0x100u &&
           pi.pcie_iommu_maps[1].length == 0x10u &&
           pi.pcie_iommu_maps[1].smmu_index == 1);
-    CHECK(finte_platform_smmu_stream_split(16) == 8 &&
+    CHECK(finte_platform_smmu_stream_split(8) == 8 &&
+          finte_platform_smmu_stream_l1_entries(8) == 1u &&
+          finte_platform_smmu_stream_split(16) == 8 &&
           finte_platform_smmu_stream_l1_entries(16) == 256u &&
           finte_platform_smmu_stream_l1_entries(20) == 4096u &&
           finte_platform_smmu_stream_split(7) == 0 &&
@@ -2692,7 +2708,7 @@ static void test_platform_discovery(void)
     uint8_t iort[320];
     finte_memset(iort, 0, sizeof(iort));
     finte_memcpy(iort, "IORT", 4);
-    uint32_t ilen = 48u + 68u + 68u + 76u;
+    uint32_t ilen = 48u + 68u + 68u + 116u;
     iort[4] = (uint8_t)ilen; iort[5] = (uint8_t)(ilen >> 8);
     iort[8] = 1;
     iort[36] = 3;             /* two SMMUv3 + root-complex nodes */
@@ -2704,7 +2720,10 @@ static void test_platform_discovery(void)
     iort[64] = 0x00; iort[65] = 0x00; iort[66] = 0x05; iort[67] = 0x09;
     iort[68] = 0x00; iort[69] = 0x00; iort[70] = 0x00; iort[71] = 0x00;
     iort[48 + 44] = 106;      /* event GSIV 106 */
-    /* SMMUv3 node 1 at offset 116, base 0x09060000, event GSIV 107. */
+    iort[48 + 48] = 107;      /* PRI GSIV 107 */
+    iort[48 + 52] = 109;      /* GERROR GSIV 109 */
+    iort[48 + 56] = 108;      /* CMD_SYNC GSIV 108 */
+    /* SMMUv3 node 1 at offset 116, base 0x09060000, event GSIV 110. */
     size_t smmu1 = 48 + 68;
     iort[smmu1] = 4;
     iort[smmu1 + 1] = 68; iort[smmu1 + 2] = 0;
@@ -2713,15 +2732,15 @@ static void test_platform_discovery(void)
     iort[smmu1 + 18] = 0x06; iort[smmu1 + 19] = 0x09;
     iort[smmu1 + 20] = 0x00; iort[smmu1 + 21] = 0x00;
     iort[smmu1 + 22] = 0x00; iort[smmu1 + 23] = 0x00;
-    iort[smmu1 + 44] = 107;
-    /* Root-complex node (type 2, 76 bytes) at offset 184 with two ID
-     * mappings: RIDs 0..0x7fff -> StreamIDs 0..0x7fff on SMMU0, and
-     * RIDs 0x8000..0xffff -> StreamIDs 0x8000..0xffff on SMMU1. */
+    iort[smmu1 + 44] = 110;
+    /* Root-complex node (type 2, 116 bytes) at offset 184 with two valid
+     * ID mappings plus a skipped id_minus1=0xffffffff mapping and a mapping
+     * with an unknown output reference that must be dropped. */
     size_t rc = smmu1 + 68;
     iort[rc] = 2;
-    iort[rc + 1] = 76; iort[rc + 2] = 0;
+    iort[rc + 1] = 116; iort[rc + 2] = 0;
     iort[rc + 3] = 2;
-    iort[rc + 8] = 2;         /* mapping count */
+    iort[rc + 8] = 4;         /* mapping count */
     iort[rc + 12] = 36;       /* mapping offset */
     uint8_t *iomap = iort + rc + 36;
     iomap[4] = 0xFF; iomap[5] = 0x7F; /* input count - 1 = 0x7FFF */
@@ -2731,6 +2750,15 @@ static void test_platform_discovery(void)
     iomap1[4] = 0xFF; iomap1[5] = 0x7F;
     iomap1[9] = 0x80;         /* output base 0x8000 */
     iomap1[12] = (uint8_t)smmu1; /* output reference: SMMU1 */
+    uint8_t *iomap2 = iomap1 + 20;
+    iomap2[1] = 0x02;         /* input base 0x200 */
+    iomap2[4] = 0xFF; iomap2[5] = 0xFF;
+    iomap2[6] = 0xFF; iomap2[7] = 0xFF; /* id_minus1 = 0xffffffff: skip */
+    iomap2[12] = 48;
+    uint8_t *iomap3 = iomap2 + 20;
+    iomap3[1] = 0x03;         /* input base 0x300 */
+    iomap3[4] = 0x0F;         /* length 16 */
+    iomap3[12] = 0x80;        /* unknown output reference: drop */
     acpi_fix_checksum(iort, ilen, 9);
     uint8_t xsdt[96];
     finte_memset(xsdt, 0, sizeof(xsdt));
@@ -2769,8 +2797,13 @@ static void test_platform_discovery(void)
           pi.smmus[0].size == 0x20000ull &&
           (pi.smmus[0].discovery & FPLATFORM_SMMU_IORT) != 0 &&
           pi.smmus[0].event_irq == 106 &&
+          pi.smmus[0].pri_irq == 107 &&
+          pi.smmus[0].gerr_irq == 109 &&
+          pi.smmus[0].sync_irq == 108 &&
           pi.smmus[1].base == 0x09060000ull &&
-          pi.smmus[1].event_irq == 107 &&
+          pi.smmus[1].event_irq == 110 &&
+          pi.smmus[1].pri_irq == 0 && pi.smmus[1].gerr_irq == 0 &&
+          pi.smmus[1].sync_irq == 0 &&
           (pi.smmus[1].discovery & FPLATFORM_SMMU_IORT) != 0);
     CHECK(pi.pcie_ecam_base == 0x3f000000ull &&
           pi.pcie_ecam_size == 0x1000000ull &&
