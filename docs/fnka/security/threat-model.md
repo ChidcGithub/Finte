@@ -70,9 +70,9 @@
 | Threat | Current mitigation | Gap |
 | --- | --- | --- |
 | Buggy driver corrupts kernel | Kernel-critical drivers are in-kernel; first non-critical driver runs ring 3 with narrowed caps | Move more ordinary drivers to user space |
-| Device DMA reads/writes arbitrary memory | x86 VT-d confines claimed driver windows (QEMU edu) and selected kernel devices; arm64 has no SMMU, other devices pass-through | No arm64 IOMMU or complete DMA policy |
+| Device DMA reads/writes arbitrary memory | x86 VT-d confines claimed driver windows (QEMU edu) and selected kernel devices; arm64 discovers/probes SMMUv3 but does not enforce translation; other devices pass-through | No arm64 SMMU translation/DMA enforcement or complete DMA policy |
 | Malicious device raises interrupts forever | Bound IRQ line must be held by an owning device cap; ring-3 test driver polls completion | No IRQ storm policy, hardware user-space IRQ delivery or user IRQ event caps |
-| Driver binds to an unauthorized device | Kernel device manager + `FINTE_NODE_DEVMGR` CONTROL; claim requires explicit resource-rights subset; exclusive ownership | Bus matching/ACPI/DTB policy and user-space devmgr service missing |
+| Driver binds to an unauthorized device | Kernel device manager + `FINTE_NODE_DEVMGR` CONTROL; claim requires explicit resource-rights subset; exclusive ownership | Full bus matching/device-tree/ACPI binding and user-space devmgr service missing (arm64 discovery snapshot exists but PCIe/DSDT binding is not wired into the device manager) |
 | Driver crash takes down the kernel | Ring-3 driver host is killed/restarted by init; owner exit revokes VT-d window, clears bus-master, frees DMA/queue pages; kernel-critical drivers still unisolated | No full kernel-driver isolation or recovery framework |
 
 ### Boot and firmware
@@ -99,7 +99,8 @@
 1. **Capability revocation and lifetime.** Needed before user-space drivers and
    broader userland.
 2. **DMA isolation.** x86 VT-d enforces claimed user-space windows and selected
-   kernel devices; arm64 SMMU and remaining pass-through devices still lack
+   kernel devices; arm64 SMMUv3 discovery/probe exists but translation
+   domains/DMA enforcement and remaining pass-through devices still lack
    confinement.
 3. **Boot protocol validation.** A unified handoff must validate every pointer
    and range.

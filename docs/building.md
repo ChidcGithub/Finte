@@ -189,9 +189,10 @@ build/finte-arm64.iso    El Torito EFI FAT16 ESP
 - The x86_64 BIOS ISO entry is a 288 KiB hard-disk-emulation image with an MBR
   CHS geometry below the EBDA. The EFI entry is a 16 MiB FAT16 ESP; El Torito's
   16-bit sector count cannot hold the 64 MiB FAT32 USB image.
-- The arm64 loader allocates the kernel's linked range at `0x40080000`, copies
+- The arm64 loader allocates the kernel's linked range at `0x40200000`, copies
   the ELF `PT_LOAD` segments, exits boot services and jumps to the entry point.
-  It requires UEFI firmware (QEMU `virt` + AAVMF).
+  It requires UEFI firmware (QEMU `virt` + AAVMF). The kernel derives platform
+  addresses from ACPI/DTB (`src/platform/`) with QEMU virt defaults as fallback.
 - The kernel uses its own VGA text console on BIOS and the GOP framebuffer on
   UEFI; serial is mirrored on COM1. Storage uses native ATA/AHCI and input uses
   PS/2/serial; the firmware-service path is inactive for current loaders.
@@ -356,7 +357,7 @@ A Windows process is holding the directory. Close QEMU/editors or remove
 
 ## Test matrix
 
-- WSL Ubuntu 26.04 / GCC 15 / QEMU 10.2 SeaBIOS: 30 host tests, BIOS CLI boot
+- WSL Ubuntu 26.04 / GCC 15 / QEMU 10.2 SeaBIOS: 31 host tests, BIOS CLI boot
   test, boot protocol v1 with E820 and ramdisk module, kernel POST, USB
   mass-storage boot, VGA screenshot, PS/2 keyboard, timer preemption
   (`preempt=OK`), ring-3 `user`/`procs`, 4-CPU SMP boot.

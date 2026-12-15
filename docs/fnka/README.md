@@ -43,10 +43,11 @@ a named platform. "Boots in QEMU AArch64 `virt`" is a narrower claim than
 15. [Driver model](drivers/driver-model.md)
 16. [Device model](drivers/device-model.md)
 17. [DMA model](drivers/dma-model.md)
-18. [x86_64 port](architecture/x86_64.md)
-19. [arm64 port](architecture/arm64.md)
-20. [Security model](security/security-model.md)
-21. [Threat model](security/threat-model.md)
+18. [arm64 SMMUv3 plan](drivers/arm64-smmu.md)
+19. [x86_64 port](architecture/x86_64.md)
+20. [arm64 port](architecture/arm64.md)
+21. [Security model](security/security-model.md)
+22. [Threat model](security/threat-model.md)
 
 Flow Group is an optional organization layer:
 [concepts/flow-group.md](concepts/flow-group.md).
@@ -57,7 +58,7 @@ Flow Group is an optional organization layer:
 - Architectures: x86_64 and AArch64.
 - Primary validation: QEMU x86_64 (SeaBIOS and OVMF) and QEMU AArch64
   `virt` (direct ELF and AAVMF).
-- Core tests: 30 host tests; 422 core checks (9 sections) on x86_64 and arm64;
+- Core tests: 31 host tests; 422 core checks (9 sections) on x86_64 and arm64;
   x86_64 1-CPU process ABI suite; arm64 platform probes for MMU, GIC/timer,
   4-CPU SMP including 4-CPU Serial/Parallel Flow and shared-Fuel checks, EL0
   user mode, the process ABI suite and virtio block storage.
@@ -83,16 +84,16 @@ Flow Group is an optional organization layer:
 | Arena mapping | Partial | Explicit lifetime, revocation, cross-arch user maps | `src/core/arena.c`, both process backends |
 | Scheduler | Partial | Multi-Thread dispatch, work stealing, policies | `src/core/sched.c`; Serial/Parallel dispatch, shared Fuel, suspend/terminate reaping, exit/reap split, orphan reaping, channel waiter cleanup and pipe OFD hold implemented; work stealing still disabled |
 | Physical/virtual memory | Partial | Both architectures own MMU and allocator | PMM; shared process core; Flow-owned refcounted spaces; x86 CR3 + arm64 ASID roots; W^X enforced in `finte_as_map` |
-| Interrupts and timers | Partial | IDT/GIC, timer IRQ, IPI on both | x86 IDT/APIC/PIT; arm64 GICv2/generic timer/PPI 30 |
+| Interrupts and timers | Partial | IDT/GIC, timer IRQ, IPI on both | x86 IDT/APIC/PIT; arm64 GICv2/GICv3 (DTB/ACPI-discovered bases/version), generic timer IRQ (platform timer hwirq, default PPI 30), SGI IPI; no wired SPI/MSI framework |
 | SMP | Partial | Same semantics on both | 4-CPU x86 and 4-CPU arm64 PSCI; stealing disabled |
-| Boot handoff | Implemented | Parse ACPI/DTB in platform services | `boot.h`, `bootinfo.c`, three producers; PMM consumes the map |
+| Boot handoff | Implemented | Parse ACPI/DTB in platform services | `boot.h`, `bootinfo.c`, three producers; PMM consumes the map; `src/platform/` bounded DTB + ACPI MADT/SPCR/IORT parsers select DTB > ACPI > QEMU virt defaults and feed arm64 MMU/HAL/GIC/PSCI/virtio/SMMU probe (host + QEMU tests) |
 | Kernel/user boundary | Partial | Small kernel, isolated drivers/services | `src/core/process.c` + x86/arm64 arch backends; startup roles and namespace views added; kernel-created demo processes remain a bootstrap exception |
-| Driver framework | Partial | Hybrid kernel/user drivers | kernel device registry/manager with explicit `MMIO/IRQ/DMA/QUEUE/RESET` device capabilities, allowlisted x86 PCI discovery (QEMU edu), VT-d window replacement/revocation/fault readback, ring-3 `drvhost.elf` driver host with restricted-rights denial and kill/restart containment (`make driver-test`); kernel-critical storage/filesystem/network/input drivers remain kernel-resident; arm64 has no SMMU and bus matching/hotplug/user-space devmgr service remain open |
+| Driver framework | Partial | Hybrid kernel/user drivers | kernel device registry/manager with explicit `MMIO/IRQ/DMA/QUEUE/RESET` device capabilities, allowlisted x86 PCI discovery (QEMU edu), VT-d window replacement/revocation/fault readback, ring-3 `drvhost.elf` driver host with restricted-rights denial and kill/restart containment (`make driver-test`); kernel-critical storage/filesystem/network/input drivers remain kernel-resident; arm64 has SMMUv3 DTB/IORT discovery and ID-register probe (`arm64-smmu-test`, `arm64-uefi-smmu-test`) but no translation domains/DMA enforcement yet; bus matching/hotplug/user-space devmgr service remain open |
 | Native ABI | Frozen baseline (v1.0) | Stable Finte ABI and native libc/SDK | `finte_abi.h` + syscall 222 `ABI_INFO` version/feature/size negotiation, documented register convention, frozen rights/syscall/struct layouts, `libfinte.a` freestanding libc/service/device wrappers + `crt0`, `make sdk`/`make sdk-test` packaged headers/libs/linker scripts/example run in QEMU for x86_64 with arm64 sample link; dynamic fd table/mmap/mincore/swap/COW fork/waitpid/exec/signals/job control/timers/cap transfer/service discovery/ET_DYN remain; native libc is bounded (not POSIX), Thread/Flow-group ring-3 verbs and ring-3 status/value wrappers remain future work |
 | Linux compatibility runtime | Partial (isolated x86_64 ring3; explicit arm64 scope) | Optional runtime module, capability-backed, explicit architecture policy | `src/compat/{linux_persona,linux_x86_64,linux_stub,linux_guest,compat_runtime}.c`, `src/include/finte/compat_runtime.h`; x86 ring-3 ELF/a.out x86-only with compile/runtime guards, persona/native gate separation, RWX confinement, negative fixture `linux_negative.elf`, arm64 `compat: ... guard=OK` in `arm64-test`/`arm64-uefi-test`; full POSIX/Linux compatibility remains out of scope |
-| Security model | Partial | Capability revocation, DMA isolation, measured TCB | this directory; console/signal/swap/dynsvc gating, namespace-bound path views, explicit device resource capabilities, exclusive claim/owner-exit revoke/free, x86 VT-d confinement for the denied/restarted ring-3 driver host, paired endpoint capabilities with close/peer-death wakeup, namespace-scoped fail-closed service discovery and service audit counters implemented; revocation domains, arm64 SMMU/IOMMU and preemptive device/endpoint revocation remain targets |
+| Security model | Partial | Capability revocation, DMA isolation, measured TCB | this directory; console/signal/swap/dynsvc gating, namespace-bound path views, explicit device resource capabilities, exclusive claim/owner-exit revoke/free, x86 VT-d confinement for the denied/restarted ring-3 driver host, paired endpoint capabilities with close/peer-death wakeup, namespace-scoped fail-closed service discovery and service audit counters implemented; revocation domains, arm64 SMMU translation/DMA enforcement (discovery+probe only) and preemptive device/endpoint revocation remain targets |
 | User-space init/services | Partial | Service supervisor, capability bundles, policy, restart/stop, filesystem/driver services | `src/user/init.c` (`FPROC_ROLE_INIT`, `/init.policy` + `driver` policy line, paired endpoint request/reply channels with server-only caps, tagged RPC, auth-probe denial, kill/restart/stop, devmgr cap delegation only to driver hosts), `echo_svc.elf`, ring-3 filesystem `fs_svc.elf` with namespace normalization and file-capability IPC (`FS_NS_ROOT`/`FS_OPEN`/`FS_STAT`/`FD_FROM_CAP`), isolated `pathsvc.c` compat adapter, ring-3 `drvhost.elf` QEMU edu driver with VT-d DMA/fault/restart verification, `make init-test` and `make driver-test` shell-less boot; writable FS service delegation remains a follow-up |
-| Tests | Partial | Full cross-architecture semantic matrix | 30 host tests; 422 core checks (9 sections); x86 BIOS/UEFI/disk + 1-CPU ABI + 4-CPU `hwtest` + shell-less `init-test` + Q35/Intel VT-d/QEMU edu `driver-test` + `sdk-test`; arm64 MMU/timer/4-CPU SMP including Parallel Flow and init supervisor + user/ABI/disk direct + UEFI; negative tests include malformed native ELF, namespace view/escape/write denial, injected shell pipe/fork failures, console-rights denial, init auth probe/denials, ABI major/feature/short-buffer rejection + tail zero-fill, restricted device-right claim denial, unmapped-DMA VT-d fault, driver kill/restart release, endpoint close/peer-death, blocked-close wake, queued-cap release, service scope/replacement/audit and dead-peer fail-closed lookup; broad SMP stress/lockdep still limited |
+| Tests | Partial | Full cross-architecture semantic matrix | 31 host tests; 422 core checks (9 sections); x86 BIOS/UEFI/disk + 1-CPU ABI + 4-CPU `hwtest` + shell-less `init-test` + Q35/Intel VT-d/QEMU edu `driver-test` + `sdk-test`; arm64 DTB/ACPI discovery, GICv2/GICv3, SMMUv3 probe, MMU/timer/4-CPU SMP including Parallel Flow and init supervisor, user/ABI/disk direct+UEFI (including GICv3/SMMU runs); negative tests include malformed FDT/ACPI rejection without snapshot mutation, malformed native ELF, namespace view/escape/write denial, injected shell pipe/fork failures, console-rights denial, init auth probe/denials, ABI major/feature/short-buffer rejection + tail zero-fill, restricted device-right claim denial, unmapped-DMA VT-d fault, driver kill/restart release, endpoint close/peer-death, blocked-close wake, queued-cap release, service scope/replacement/audit and dead-peer fail-closed lookup; broad SMP stress/lockdep still limited |
 
 ## P0 decisions
 
@@ -137,10 +138,11 @@ system:
   pass host and x86/arm64 kernel tests. Native user Thread/group verbs and
   per-Thread capability restrictions remain future work; Linux `clone(CLONE_VM)`
   keeps its documented separate compatibility-Flow mapping.
-- **Boot Protocol v1 is produced, validated and consumed by the PMM.** ACPI/DTB
-  discovery is passed through but not parsed by the kernel. Both UEFI loaders
-  call `ExitBootServices`; x86 UEFI input is serial/PS/2 until a native USB-HID
-  driver exists.
+- **Boot Protocol v1 is produced, validated and consumed by the PMM.** arm64
+  parses ACPI/DTB through the bounded platform layer (`src/platform/`) into a
+  fixed snapshot for RAM/UART/GIC/timer/PSCI/SMMU/virtio discovery; x86
+  consumes ACPI DMAR for VT-d. Both UEFI loaders call `ExitBootServices`; x86
+  UEFI input is serial/PS/2 until a native USB-HID driver exists.
 - **Both architectures share one process core.** ELF loading, user copy,
   syscall dispatch, fd tables, `mmap`, `fork`, `exec`, signals and cap transfer
   live in `src/core/process.c`; arch files only own page tables, roots, trap
@@ -153,8 +155,9 @@ system:
   pending sets, SIGUSR1/2/SIGCHLD, default TERM/INT/SEGV, SIGSTOP/SIGCONT and
   SIGALRM/SIGVTALRM/SIGPROF timers. Remaining limits are guard pages, stack
   growth, automatic reclaim under PMM pressure and the full Linux
-  libc/TLS/dynamic-linker layer. arm64 still lacks ACPI/DTB parsing and GICv3;
-  static-heap fallback remains for direct `-kernel` boot.
+  libc/TLS/dynamic-linker layer. arm64 now has ACPI/DTB discovery and GICv3;
+  static-heap fallback remains for direct `-kernel` boot, and SMMUv3
+  translation/DMA enforcement remains a documented gap.
 - **The Linux persona is experimental and isolated.** It demonstrates syscall
   translation and a subset of POSIX-shaped operations and is not full Linux
   compatibility. T5.2 isolates the capability persona (`src/compat/linux_persona.c`)
@@ -162,8 +165,9 @@ system:
   persona/architecture gates and ENOSYS stubs on arm64, confines a.out RWX to
   its opt-in address space, and adds negative/security fixtures.
 - **Physical validation is partial.** x86_64 passes `hwtest` on bare metal and
-  under VMware UEFI. Physical arm64 remains blocked on ACPI/DTB platform
-  discovery and GICv3 support.
+  under VMware UEFI. arm64 ACPI/DTB discovery, GICv2/GICv3 and SMMUv3 probe are
+  QEMU-tested; physical arm64 qualification (including RPi5 planning) remains
+  pending in `docs/hardware-validation.md`.
 - **The native ABI v1.0 baseline is frozen and packaged.** `finte_abi.h`,
   syscall `ABI_INFO`, the register/syscall/capability contract and the SDK
   (`make sdk`/`make sdk-test`) define the published baseline; the internal

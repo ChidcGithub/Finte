@@ -7,9 +7,10 @@
   Execution Model** (T3.1/T3.2), **Phase 4 T4.1-T4.4** user-space
   init/service supervisor, filesystem service, driver host/device manager and
   IPC endpoint/discovery improvements, and **Phase 5 T5.1-T5.2** native
-  ABI v1.0/SDK stabilization and compatibility-runtime isolation in the
-  core/userland. Unsupported architecture-specific
-  behavior and partial user-ABI exposure remain documented as limits.
+  ABI v1.0/SDK stabilization, compatibility-runtime isolation and **T5.3**
+  arm64 platform discovery/GICv3/SMMUv3-probe work. Unsupported
+  architecture-specific behavior, SMMU DMA enforcement, physical arm64
+  qualification and partial user-ABI exposure remain documented as limits.
 
 ## Implemented in this pass — Phase 3 Flow execution model
 
@@ -76,9 +77,21 @@
 | Area | Change | Key files | Verification |
 | --- | --- | --- | --- |
 | Compatibility module isolation and compile guards | Moved compatibility code into `src/compat/`: capability persona (`linux_persona.c`), x86_64 ring-3 Linux syscall runtime (`linux_x86_64.c`), arch capability policy (`compat_runtime.c`), arm64 fail-closed stubs (`linux_stub.c`) and guest demo (`linux_guest.c`). Added `compat_runtime.h` (`FINTE_COMPAT_CAP_*`, `finte_compat_*` queries). `linux_x86_64.c` is listed only in x86_64 host/kernel sources and has a compile-time `#error` guard; arm64 builds `linux_stub.c` returning ENOSYS. x86-only Linux ELF/a.out/uselib/initial-stack/clone/fork/exec blocks in `src/core/process.c` are wrapped in `FINTE_ARCH_X86_64` with arm64 stubs; `build-win.bat` updated. | `src/compat/*`, `src/include/finte/compat_runtime.h`, `src/core/process.c`, `Makefile`, `build-win.bat` | `make host`/`make arm64` build; host `test_persona` checks arch caps; arm64 boot tests assert `arm64 compat: persona=supported linux-elf=unsupported a.out32=unsupported guard=OK`. |
-| Runtime boundary enforcement | Kernel native syscall gate rejects Linux-persona flows; Linux syscall entry rejects non-Linux/`abi32` misuse; `finte_linux_call`/`finte_linux_bootstrap` require persona LINUX (native flows cannot enter the translator); `usermode_run_common` returns `FINTE_ERR_NOSYS` for Linux launches on unsupported arches; arm64 SVC handler returns Linux ENOSYS for Linux-persona flows; file/process/memory operations documented as capability-backed trusted translation (namespace path resolver, capability-backed fd/OFD table, owned address space copy/map helpers); a.out RWX strictly opt-in via `allow_rwx` and tested alongside native W^X. | `src/core/process.c`, `src/compat/{linux_x86_64,linux_persona,compat_runtime}.c`, `src/arch/arm64/gic.c`, `src/arch/arm64/kmain_arm64.c`, `src/include/finte/compat_runtime.h` | Host `test_persona`/`test_process_space` negative guards and RWX confinement; arm64 boot guard; existing `make linux-test`/`aout-test` still pass. |
+| Runtime boundary enforcement | Kernel native syscall gate rejects Linux-persona flows; Linux syscall entry rejects non-Linux/`abi32` misuse; `finte_linux_call`/`finte_linux_bootstrap` require persona LINUX (native flows cannot enter the translator); `usermode_run_common` returns `FINTE_ERR_NOSYS` for Linux launches on unsupported arches; arm64 SVC handler returns Linux ENOSYS for Linux-persona flows; file/process/memory operations documented as capability-backed trusted translation (namespace path resolver, capability-backed fd/OFD table, owned address space copy/map helpers); a.out RWX strictly opt-in via `allow_rwx` and tested alongside native W^X. | `src/core/process.c`, `src/compat/{linux_x86_64,linux_persona,compat_runtime}.c`, `src/platform/arm64/gic.c`, `src/arch/arm64/kmain_arm64.c`, `src/include/finte/compat_runtime.h` | Host `test_persona`/`test_process_space` negative guards and RWX confinement; arm64 boot guard; existing `make linux-test`/`aout-test` still pass. |
 | Compatibility negative tests and fixture coverage | Added no-libc static x86_64 negative fixture `tools/linux_negative.c` built as `linux-negative.elf` into the Linux test initrd: checks unknown syscall ENOSYS, invalid user pointer EFAULT, `/../` path escape failure, `ARCH_SET_GS` EINVAL and Linux-persona `int 0x80` native-gate rejection. `qemu_linux_test.sh` runs it and requires `[linux-neg] enosys=1 efault=1 escape=1 arch_gs=1 gate=1 OK`. Existing `aout_badentry.elf` and musl fixture matrix remain covered; arm64 direct/UEFI tests assert unsupported-policy marker. | `tools/linux_negative.c`, `tools/qemu_linux_test.sh`, `Makefile`, `tools/qemu_arm64_uefi_test.sh`, `src/arch/arm64/kmain_arm64.c` | `make linux-test`: `Linux musl test: OK` including `[linux-neg] ... OK`; `make aout-test`: `Linux 1.0 a.out test: OK`; `make arm64-test`/`make arm64-uefi-test`: `arm64 compat: ... guard=OK`. |
 | Docs/status | Added runtime boundary/architecture policy, module matrix, guard/fixture docs and updated path references in compat/architecture/arm64/README/status/testing/security/kernel-boundary docs and UPDATE. | `docs/compat.md`, `docs/architecture.md`, `docs/fnka/README.md`, `docs/fnka/kernel/{testing,kernel-boundary}.md`, `docs/fnka/architecture/arm64.md`, `docs/architecture/implementation-status.md`, `docs/UPDATE.md`, `README.md` | All commands in verification block below executed. |
+
+## Implemented in this pass — Phase 5 T5.3 platform layer and arm64 discovery
+
+| Area | Change | Key files | Verification |
+| --- | --- | --- | --- |
+| Platform abstraction contract and snapshot | Added `src/include/finte/platform.h` + `src/platform/platform.c` defining a fixed `fplatform_info_t` snapshot (discovery source bits, GIC version/bases, timer/IPI hwirqs, CPU count, UART/RAM ranges, PSCI method/function IDs, up to 32 virtio-mmio regions, SMMUv3 base/size/IDRs, model) and arm64 defaults. `finte_platform_init_arm64()` selects **DTB > ACPI > QEMU virt defaults**; parsers commit atomically on success so malformed tables never partially update state. Moved the GIC/timer/exception driver from `src/arch/arm64/gic.c` to `src/platform/arm64/gic.c`. | `src/include/finte/platform.h`, `src/platform/platform.c`, `src/platform/arm64/gic.c`, `Makefile` | Host `platform discovery` test (DTB/ACPI/default selection, malformed rejection preserves snapshot); arm64 DTB/ACPI platform log assertions in direct/UEFI tests. |
+| Bounded FDT parser | Added `src/platform/fdt.c`: validates FDT header/magic/totalsize/block/string bounds with bounded node stack/depth; parses model, root cells, memory, PL011, GICv3 (GICD+GICR), GICv2 (`arm,gic-400`/`arm,cortex-a15-gic`), SMMUv3, `virtio,mmio` transports, timer PPI interrupts (prefer non-secure physical PPI 14 → hwirq 30), PSCI `method`/`cpu_on`/`system_off` and CPU nodes. FDT discovery replaces the default virtio list. | `src/platform/fdt.c` | Synthetic FDT host test covers all node types, property ordering (`reg` before `compatible`), timer/PSCI/virtio fields and truncated/invalid rejection; live QEMU DTB tested in `arm64-test`, `arm64-gicv3-test`, `arm64-smmu-test`. |
+| Bounded ACPI parser | Added `src/platform/acpi.c`: RSDP checksum/revision validation, XSDT/RSDT bounds/checksum and entry stride checks, MADT GICD/GICC/GICR/CPU parsing (GICv2 and GICv3), SPCR ARM PL011 GAS parsing, IORT node walk locating SMMUv3 (type 4) base addresses; no AML interpreter. A default IORT without an SMMUv3 node does not claim an SMMU. | `src/platform/acpi.c` | Synthetic ACPI host test (RSDP→XSDT→MADT GICv3+SPCR+IORT SMMUv3) plus malformed IORT/checksum rejection; AAVMF ACPI GICv2/GICv3 and SMMUv3 tests (`arm64-uefi-test`, `arm64-uefi-smmu-test`). |
+| arm64 integration and address removal | Kernel relinked at `0x40200000` (2 MiB gap for the QEMU bare-metal DTB at `0x40000000`), UEFI loader reserves the same base; direct ELF boot detects FDT at RAM base or Linux-protocol `x0`; UEFI boot parses `bi->dtb_addr`/`bi->acpi_addr`. HAL/MMU/GIC/virtio-mmio/PSCI consume platform info instead of hard-coded QEMU addresses (platform defaults live in `src/platform/`). MMU maps discovered RAM/device/virtio-mmio/SMMU blocks. PSCI HVC/SMC method and CPU_ON/SYSTEM_OFF IDs come from DTB. | `src/arch/arm64/{kernel.ld,kmain_arm64.c,hal_arm64.c,mmu.c}`, `src/drivers/virtio_blk.c`, `src/uefi/loader_arm64.c`, `src/platform/arm64/gic.c` | `make arm64-test`, `make arm64-gicv3-test`, `make arm64-smmu-test`, `make arm64-uefi-test`, `make arm64-uefi-smmu-test`, `make arm64-disk-test`, `make arm64-uefi-disk-test`. |
+| GICv2/GICv3 support | Extended GIC driver for discovered bases/version/timer hwirq: GICv2 distributor/CPU interface/enable/targets; GICv3 GICD ARE_NS/EnableGrp1NS (preserve DS), GICR `WAKER` wake, SGI-frame group/priority/enable setup, ICC system-register CPU interface (`ICC_SRE_EL1`/`PMR`/`CTLR`/`BPR1`/`IGRPEN1`/`IAR1`/`EOIR1`/`SGI1R_EL1`), GICv3 SGI IPI and timer PPI handling. `hal_timer_start_cpu()` accepts v2 or v3. | `src/platform/arm64/gic.c`, `src/arch/arm64/hal_arm64.c` | `arm64-gicv3-test` (DTB GICv3 timer ticks=9, 4-CPU SMP, full ABI suite); `arm64-uefi-smmu-test` (ACPI MADT GICv3 timer ticks=9, 4-CPU SMP, full ABI suite); GICv2 regressions `arm64-test`/`arm64-uefi-test`. |
+| SMMUv3 discovery/probe and plan | Added `src/platform/arm64/smmu.c`: validates discovered SMMUv3 IDR0/IDR1/IDR5 and records `smmu_probed`/IDR snapshot; fail-closed on degenerate ID blocks. Added `docs/fnka/drivers/arm64-smmu.md` describing target stream-table/stage-2/queue/device-manager contract and QEMU/physical test plan. Translation domains/DMA enforcement are explicitly **not** implemented yet. | `src/platform/arm64/smmu.c`, `src/include/finte/platform.h`, `docs/fnka/drivers/arm64-smmu.md` | `arm64-smmu-test` (DTB `smmu=probed`) and `arm64-uefi-smmu-test` (ACPI IORT `smmu=probed`); default configs assert `smmu=absent`; docs/status honest about remaining DMA gap. |
+| Tests, scripts, CI and docs | Added host `platform discovery` test (31 host tests total), new QEMU scripts `tools/qemu_arm64_platform_test.sh` and UEFI script env switches for machine/GIC/SMMU/log, Makefile targets `arm64-gicv3-test`, `arm64-smmu-test`, `arm64-uefi-smmu-test`, CI steps; updated arm64/boot/memory/interrupt/testing/driver/DMA/SMMU/security/threat/hardware-validation/status/README/UPDATE docs and loader address references. Kernel self-check remains 9 sections/422 checks. | `src/tests/test_main.c`, `tools/qemu_arm64_platform_test.sh`, `tools/qemu_arm64_uefi_test.sh`, `Makefile`, `.github/workflows/build.yml`, `docs/**`, `README.md` | All verification commands below executed. |
 
 ## Previously implemented (retained)
 
@@ -106,7 +119,7 @@
 
 ```text
 make test
-  30 passed, 0 failed
+  31 passed, 0 failed
 
 ./build/finte selfcheck
   [post] self-check PASS: 9 sections, 422 checks
@@ -183,8 +196,27 @@ make qemu-test
 make qemu-uefi-test
   UEFI CLI boot test: OK
 
+make arm64-gicv3-test
+  arm64 platform test (gicv3): OK
+  arm64 platform: source=dtb ... gic=v3 ... gicr=0x80a0000 smmu=absent psci=hvc virtio=32
+  arm64 timer: gic=v3 ticks=9
+  arm64 self-check: PASS (9 sections, 422 checks, 0 failures)
+  arm64 abi: PASS
+
+make arm64-smmu-test
+  arm64 platform test (smmu): OK
+  arm64 platform: source=dtb ... gic=v3 ... smmu=probed ... virtio=32
+  arm64 timer: gic=v3 ticks=9
+
 make arm64-uefi-test
   arm64 UEFI test: OK
+  arm64 platform: source=acpi ... gic=v2 ... gicc=0x8010000 smmu=absent psci=hvc virtio=32
+  arm64 timer: gic=v2 ticks=9
+
+make arm64-uefi-smmu-test
+  arm64 UEFI test: OK
+  arm64 platform: source=acpi ... gic=v3 ... gicr=0x80a0000 smmu=probed psci=hvc virtio=32
+  arm64 timer: gic=v3 ticks=9
 
 make account-test
   account isolation test: OK
@@ -242,25 +274,31 @@ make account-test
   self-contained SDK with a QEMU-run sample app; remaining limits are separate
   unidirectional endpoint objects, move semantics, preemptive endpoint
   revocation, native Thread/Flow-group ring-3 verbs, ring-3 status/value
-  wrapper, wider driver/platform/SMMU coverage and later roadmap phases (T5.3
-  platform/arm64 discovery/SMMU, T5.4 governance) noted in the
-  driver/threat/platform docs. The compatibility runtime boundary (`T5.2`) is
+  wrapper, wider driver/platform/SMMU enforcement coverage and later roadmap
+  phase T5.4 governance noted in the driver/threat/platform docs. The
+  compatibility runtime boundary (`T5.2`) is
   isolated under `src/compat/`: the capability persona translates through
   capability-checked adapters; the x86_64-only ring-3 ELF/a.out runtime has
   compile/runtime/persona guards, negative fixtures and arm64 explicit
   unsupported-policy tests; full POSIX/Linux compatibility and writable FS
-  service delegation remain out of scope.
+  service delegation remain out of scope. The platform layer and arm64
+  discovery (`T5.3`) are implemented in `src/platform/`: bounded DTB/ACPI
+  parsers select a fixed snapshot (DTB > ACPI > QEMU virt defaults) that feeds
+  arm64 MMU/HAL/GICv2/GICv3/PSCI/virtio-mmio/SMMUv3 probe; host and QEMU
+  GICv2/GICv3/SMMUv3-probe tests pass. SMMUv3 translation domains/DMA
+  enforcement, ACPI DSDT/PCIe binding, full device topology and physical
+  arm64/RPi5 validation remain open (`docs/fnka/drivers/arm64-smmu.md`).
 - **Drivers/platform:** kernel-critical drivers remain kernel-resident (ATA/
   AHCI/NVMe/xHCI/virtio/console/input/network/filesystems); x86 VT-d protects
-  driver windows and the user-space edu driver is tested under QEMU VT-d, while
-  arm64 has no SMMU/IOMMU equivalent and the user-space driver test is x86
-  QEMU-only (arm64 still builds/runs the shared core/device registry selftest
-  and init supervisor); PCI I/O-port devices, hotplug/bus matching, and a
-  user-space device manager service remain future work. arm64 lacks ACPI/DTB/
-  GICv3/SMMU and physical hardware validation; Linux compatibility is
-  x86_64-only for ELF/a.out and still partly separate from Flow capability
-  accounting. The default interactive image keeps the kernel shell as
-  recovery/debug CLI; the init-test/driver-test images prove shell-less init
-  startup.
+  driver windows and the user-space edu driver is tested under QEMU VT-d.
+  arm64 has ACPI/DTB platform discovery, GICv2/GICv3 and SMMUv3 discovery/ID
+  probe, but no SMMU translation/DMA enforcement yet, so the user-space driver
+  test remains x86 QEMU-only (arm64 builds/runs the shared core/device registry
+  selftest and init supervisor); PCIe enumeration, hotplug/bus matching, wired
+  SPI/MSI, and a user-space device-manager service remain future work. Physical
+  arm64 validation is pending; Linux compatibility is x86_64-only for
+  ELF/a.out and still partly separate from Flow capability accounting. The
+  default interactive image keeps the kernel shell as recovery/debug CLI; the
+  init-test/driver-test images prove shell-less init startup.
 - **Governance:** further ADRs, doc reconciliation, coding-standard enforcement
   checks and negative/stress CI expansion remain in the assessment plan.

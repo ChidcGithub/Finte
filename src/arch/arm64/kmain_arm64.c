@@ -4,6 +4,7 @@
 #include "finte/initrd.h"
 #include "finte/selftest.h"
 #include "finte/compat_runtime.h"
+#include "finte/platform.h"
 
 extern char __bss_end[];
 extern void arm64_mmu_init(const fboot_info_t *bi);
@@ -298,10 +299,16 @@ static void pmm_boot_reserve(const fboot_info_t *bi)
     if (!bi) {
         return;
     }
-    if (pmm_init(bi, 0x40000000ull, 0x100000000ull) != 0) {
+    const fplatform_info_t *pi = finte_platform_info();
+    uint64_t ram_base = (pi && pi->initialized && pi->ram_base)
+                            ? pi->ram_base
+                            : finte_platform_default_ram_base_arm64();
+    /* The arm64 identity map covers 4 GiB (ARM64_MAP_GB); PMM stays inside
+     * that mapped window even on machines with memory above 4 GiB. */
+    if (pmm_init(bi, ram_base, 0x100000000ull) != 0) {
         return;
     }
-    uint64_t kbase = 0x40080000ull;
+    uint64_t kbase = 0x40200000ull;
     uint64_t kend = (uint64_t)(uintptr_t)__bss_end + 0x20000ull;
     if (kend > kbase) {
         (void)pmm_reserve(kbase, (size_t)(kend - kbase));
@@ -336,6 +343,15 @@ static void pmm_boot_reserve(const fboot_info_t *bi)
     }
 }
 
+static int fdt_magic_at(uint64_t addr)
+{
+    if (!addr || (addr & 3ull) != 0) {
+        return 0;
+    }
+    const volatile uint8_t *p = (const volatile uint8_t *)(uintptr_t)addr;
+    return p[0] == 0xD0u && p[1] == 0x0Du && p[2] == 0xFEu && p[3] == 0xEDu;
+}
+
 void kmain_arm64(uint64_t boot_arg, uint64_t magic)
 {
     const fboot_info_t *bi = NULL;
@@ -347,7 +363,19 @@ void kmain_arm64(uint64_t boot_arg, uint64_t magic)
             bi = candidate;
         }
     }
-
+    uint64_t direct_dtb = 0;
+    if (!bi && magic != FINTE_BOOT_MAGIC) {
+        /* Linux-protocol direct boot passes the DTB in x0; QEMU ELF/bare-metal
+         * boot places the generated DTB at the start of RAM and leaves x0=0. */
+        uint64_t ram_base = finte_platform_default_ram_base_arm64();
+        if (boot_arg >= ram_base && boot_arg < ram_base + 256ull * 1024u * 1024u &&
+            fdt_magic_at(boot_arg)) {
+            direct_dtb = boot_arg;
+        } else if (fdt_magic_at(ram_base)) {
+            direct_dtb = ram_base;
+        }
+    }
+    finte_platform_init_arm64(bi, direct_dtb);
     hal_init();
     pmm_boot_reserve(bi);
     arm64_mmu_init(bi);
@@ -362,9 +390,11 @@ void kmain_arm64(uint64_t boot_arg, uint64_t magic)
         }
         uint64_t kpa = 0;
         uint64_t dev_pa = 0;
-        if (arm64_translates(0x40080000ull, &kpa) &&
-            arm64_translates(0x09000000ull, &dev_pa) &&
-            kpa == 0x40080000ull && dev_pa == 0x09000000ull) {
+        const fplatform_info_t *mpi = finte_platform_info();
+        uint64_t uart = mpi ? mpi->uart_base : 0;
+        if (arm64_translates(0x40200000ull, &kpa) && uart &&
+            arm64_translates(uart, &dev_pa) &&
+            kpa == 0x40200000ull && dev_pa == uart) {
             aputs("mmu: identity translations ok\n");
         } else {
             aputs("mmu: identity translations FAILED\n");
@@ -404,6 +434,33 @@ void kmain_arm64(uint64_t boot_arg, uint64_t magic)
                              "boot: invalid boot info (%d)\n", boot_error);
         if (n > 0) {
             hal_console_write(err, (size_t)n);
+        }
+    }
+    {
+        const fplatform_info_t *pi = finte_platform_info();
+        const char *src = (pi->sources & FPLATFORM_SRC_FDT) ? "dtb"
+                          : (pi->sources & FPLATFORM_SRC_ACPI) ? "acpi"
+                          : "default";
+        const char *smmu = pi->smmu_probed ? "probed"
+                           : pi->has_smmu ? "discovered" : "absent";
+        const char *psci = pi->psci_method == FPLATFORM_PSCI_SMC ? "smc"
+                           : pi->psci_method == FPLATFORM_PSCI_HVC ? "hvc"
+                           : "unknown";
+        char pbuf[320];
+        int n = finte_format(pbuf, sizeof(pbuf),
+                             "arm64 platform: source=%s model=%s gic=v%u "
+                             "cpus=%u timer_irq=%u uart=0x%llx "
+                             "gicd=0x%llx gicc=0x%llx gicr=0x%llx "
+                             "smmu=%s psci=%s virtio=%u\n",
+                             src, pi->model, pi->gic_version, pi->cpu_count,
+                             pi->timer_irq,
+                             (unsigned long long)pi->uart_base,
+                             (unsigned long long)pi->gicd_base,
+                             (unsigned long long)pi->gicc_base,
+                             (unsigned long long)pi->gicr_base,
+                             smmu, psci, pi->virtio_mmio_count);
+        if (n > 0) {
+            hal_console_write(pbuf, (size_t)n);
         }
     }
 

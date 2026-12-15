@@ -122,7 +122,8 @@ duplicated device caps fail even if the same process later reclaims the
 device, and marks the device stopped/faulted, allowing a restarted driver to
 claim it cleanly without duplicated authority. On x86 the platform hook discovers the QEMU `edu` PCI device (BAR,
 IRQ line, 4 DMA pages max); other device classes remain kernel-resident in
-this stage and arm64 has no SMMU/IOMMU equivalent yet (documented limitation).
+this stage; arm64 has SMMUv3 discovery/ID probe only and no translation/DMA
+enforcement yet (documented limitation, see `docs/fnka/drivers/arm64-smmu.md`).
 
 `src/user/drvhost.c` (`drvhost.elf`) is the first isolated user-space driver
 host/driver. It holds the device-manager cap and narrowed endpoint capabilities,

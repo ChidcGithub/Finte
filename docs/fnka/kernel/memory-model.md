@@ -37,10 +37,11 @@ The old static heaps remain as fallback only:
 | x86_64 | 32 MiB `.bss` heap + page/stack caches when no boot memory map exists |
 | arm64 | 8 MiB `.bss` heap + page cache for direct `-kernel` boot |
 
-The kernel image is linked at 64 MiB on x86_64 and at `0x40080000` on arm64.
+The kernel image is linked at 64 MiB on x86_64 and at `0x40200000` on arm64.
 The x86_64 boot path identity-maps the first 1 GiB with 2 MiB pages. The arm64
 MMU maps 4 GiB with 2 MiB blocks and selects a 48-bit or 39-bit VA root based
-on the firmware TCR.
+on the firmware TCR. The 2 MiB arm64 gap below the kernel leaves room for the
+QEMU bare-metal DTB at `0x40000000`.
 
 ## 2. x86_64 virtual layout
 
@@ -76,13 +77,13 @@ checks.
 
 ## 3. arm64 virtual layout
 
-The arm64 port is linked at `0x40080000`. `src/arch/arm64/mmu.c` builds a
-static identity map with 2 MiB blocks:
+The arm64 port is linked at `0x40200000`. `src/arch/arm64/mmu.c` builds a
+static identity map with 2 MiB blocks using the platform snapshot:
 
-- RAM from the v1 memory map (or `0x40000000`–`0x80000000` for direct boot) is
-  Normal WB, inner-shareable, executable;
-- `0x08000000`–`0x0A100000` (GIC, PL011, virtio-mmio window) is Device-nGnRnE,
-  non-executable;
+- RAM from the v1 memory map (or the DTB-discovered memory range / platform
+  default for direct boot) is Normal WB, inner-shareable, executable;
+- discovered device ranges (PL011, GICv2 GICD/GICC, GICv3 GICD/GICR, SMMUv3,
+  discovered virtio-mmio transports) are Device-nGnRnE, non-executable;
 - the root is L0 for 48-bit VA or L1 for 39-bit VA, selected from the current
   firmware TCR; `TTBR1` is disabled;
 - the BSP and APs share the same tables; secondary CPUs load the saved
@@ -196,12 +197,15 @@ The target contract requires:
   raw block swap device and faults restore the page. There is no automatic
   reclaim under PMM pressure yet.
 - x86 VT-d provides per-device DMA windows for claimed user-space devices
-  (QEMU edu) and selected kernel DMA devices; arm64 has no SMMU/IOMMU and
+  (QEMU edu) and selected kernel DMA devices; arm64 discovers/probes SMMUv3
+  but has no SMMU translation domain or DMA enforcement yet, and
   pass-through devices have no DMA address-space isolation.
 - The x86 user low identity map covers 4 GiB supervisor, not a minimal kernel
   window.
-- ACPI/DTB are passed and reserved but not parsed by the allocator or platform
-  layer.
+- ACPI/DTB are parsed by the bounded platform layer (`src/platform/`) into a
+  fixed snapshot for RAM/device/GIC/UART/PSCI/SMMU discovery; the arm64 MMU
+  uses that snapshot. UEFI ACPI/DTB ranges remain boot tables (reserved by the
+  boot memory map/loader); direct-boot DTB lives in the low 2 MiB gap.
 
 ## 10. Open questions
 

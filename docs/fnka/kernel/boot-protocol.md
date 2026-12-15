@@ -119,13 +119,20 @@ serial and PS/2. Firmware Block I/O and ConIn are no longer used.
 
 `src/uefi/loader_arm64.c`:
 
-- loads the ELF at `0x40080000`;
+- loads the ELF at `0x40200000` (2 MiB above the QEMU virt RAM base, leaving
+  room for a bare-metal DTB);
 - converts the UEFI memory map into `boot_mmap[]`;
 - copies ACPI and Device Tree pointers from the UEFI configuration table when
   present;
 - captures GOP framebuffer geometry when available;
 - fills the same `fboot_info_t`;
 - calls `ExitBootServices` and passes the structure in `x0`, magic in `x1`.
+
+On arm64 the kernel parses the provided DTB first, then ACPI (RSDP → XSDT/
+RSDT → MADT/SPCR/IORT), then uses QEMU virt platform defaults if neither
+yields a usable snapshot. Direct ELF boot finds the QEMU bare-metal DTB at
+the start of RAM (`0x40000000`) or follows a Linux-protocol DTB pointer in
+`x0`.
 
 ## 4. Validation
 
@@ -178,14 +185,20 @@ entry. It is available for future allocator integration.
 
 - `src/tests/test_main.c`: `boot protocol` validates a good structure, rejects
   bad magic/version/map entries and checks usable-range lookup.
-- `make test`: 30 host tests pass.
+- `make test`: 31 host tests pass (including `platform discovery` synthetic
+  FDT/ACPI parsing and DTB > ACPI > defaults selection).
 - `make qemu-test`: x86 BIOS, E820 map, ramdisk module, 422 core checks plus
   4-CPU `hwtest` rerun of the 9-section suite.
 - `make qemu-uefi-test`: x86 UEFI, memory map, modules, `fw=0`, 422 checks.
 - `make qemu-uefi-disk-test`: AHCI after `ExitBootServices`.
-- `make arm64-test`: direct ELF boot without a boot structure; embedded arm64
-  initrd, MMU/timer/SMP probes, 4-CPU Parallel/Serial Flow and shared-Fuel
-  checks, EL0 `init.elf`, the `procs` demo and 422 core checks.
+- `make arm64-test`: direct ELF boot without a boot structure; DTB platform
+  discovery, embedded arm64 initrd, MMU/timer/SMP probes, 4-CPU
+  Parallel/Serial Flow and shared-Fuel checks, EL0 `init.elf`, the `procs`
+  demo and 422 core checks.
+- `make arm64-gicv3-test` / `make arm64-smmu-test`: QEMU direct-boot DTB
+  discovery for GICv3 and SMMUv3 probe.
+- `make arm64-uefi-test` / `make arm64-uefi-smmu-test`: UEFI boot protocol v1
+  with ACPI MADT GICv2/GICv3 and IORT SMMUv3 discovery through AAVMF.
 - arm64 AAVMF ISO/IMG: protocol v1, memory map, ACPI pointer, PMM counts,
   MMU/GIC/timer/SMP, 4-CPU Flow execution, EL0 user/procs and 422 checks.
 - x86_64 BIOS/UEFI ISO and arm64 ISO/IMG boot checks pass locally; arm64 also

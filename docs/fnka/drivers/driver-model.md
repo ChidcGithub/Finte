@@ -4,7 +4,8 @@
 > explicit MMIO/IRQ/DMA/queue/reset resource grants and a ring-3 driver host
 > exist; the first isolated non-critical driver (QEMU `edu`) runs in user
 > space with VT-d confinement and restart tests. Kernel-critical storage/
-> console/network/input drivers remain kernel-resident; arm64 has no SMMU.
+> console/network/input drivers remain kernel-resident; arm64 has SMMUv3
+> discovery/ID probe but no SMMU-backed DMA enforcement yet.
 >
 > **Normative for:** where drivers run, how they receive resources, their
 > lifecycle and their failure boundaries.
@@ -31,7 +32,7 @@ Every kernel-resident driver increases the trusted computing base.
 | Legacy ATA PIO | Kernel | BIOS/SeaBIOS path |
 | AHCI / NVMe | Kernel | q35/UEFI path, DMA command lists; optional x86 VT-d protections |
 | xHCI USB | Kernel | Boot HID keyboard and USB BOT storage on x86 UEFI; optional VT-d protection |
-| Virtio-mmio | Kernel | arm64 QEMU virt legacy/modern block; no IOMMU/SMMU |
+| Virtio-mmio | Kernel | arm64 legacy/modern block enumerated from platform discovery; pass-through DMA (SMMUv3 discovery/probe only) |
 | PCnet NIC | Kernel | Polled x86 PCI network driver; optional VT-d protection |
 | QEMU edu test device | User space (`drvhost.elf`) | First non-critical user-space driver: explicit MMIO/IRQ/DMA/queue caps, VT-d window, fault/restart containment |
 | Disk manager / partitions | Kernel | MBR/GPT parsing |
@@ -48,9 +49,12 @@ enumeration/claim/mapping/allocation/IRQ/fault-info/release/reset; VT-d device
 window replacement/revocation/fault readback; and a ring-3 driver host
 (`src/user/drvhost.c`) driving QEMU `edu` with restricted-rights denial,
 DMA confinement, and kill/restart containment. Kernel-critical drivers remain
-kernel-resident; PCI I/O-port devices, hotplug, arm64 SMMU, and a user-space
-device-manager service remain open. x86 VT-d confines claimed device windows;
-unclaimed devices keep their bring-up placement and arm64 has no SMMU yet.
+kernel-resident; PCI I/O-port devices, hotplug, arm64 SMMU translation/
+enforcement, and a user-space device-manager service remain open. x86 VT-d
+confines claimed device windows; unclaimed devices keep their bring-up
+placement. arm64 platform discovery records and probes SMMUv3 (DTB/IORT) but
+does not yet attach devices to translation domains; see
+[arm64-smmu.md](arm64-smmu.md).
 
 ## 3. Target placement
 
@@ -166,7 +170,8 @@ different call and IPC mechanisms.
   manager service exists yet (init delegates the manager cap to driver hosts).
 - The user-space driver test is x86 QEMU-only (Q35 + Intel VT-d + QEMU edu);
   PCI I/O-port devices need a resource grant for port ranges, hotplug/bus
-  matching is absent, and arm64 has no SMMU/IOMMU equivalent.
+  matching is absent, and arm64 has SMMUv3 discovery/ID probe only (no
+  translation-domain/DMA enforcement yet; see `arm64-smmu.md`).
 - IRQ grants validate/reserve the line and expose bind/ack; hardware INTx/MSI
   delivery into user-space event queues is not implemented yet (the edu driver
   uses MMIO/DMA status while acknowledging its bound IRQ).

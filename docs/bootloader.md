@@ -146,10 +146,12 @@ separate FAT16 ESP because El Torito stores the boot-image sector count in 16
 bits, which is too small for the 64 MiB FAT32 USB image.
 
 The arm64 loader (`src/uefi/loader_arm64.c`) reads `\EFI\FINTE\KERNEL.ELF`,
-allocates its physical range at `0x40080000`, copies the `PT_LOAD` segments,
+allocates its physical range at `0x40200000`, copies the `PT_LOAD` segments,
 flushes the instruction cache, calls `ExitBootServices`, disables interrupts and
 branches to the ELF entry point. It requires UEFI firmware such as AAVMF; there
-is no arm64 BIOS path.
+is no arm64 BIOS path. The kernel parses ACPI/DTB from the boot info through
+the bounded platform layer (`src/platform/`, see
+`docs/fnka/architecture/arm64.md`).
 
 ## Boot info
 

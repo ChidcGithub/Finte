@@ -68,6 +68,7 @@ CORE_SRC := src/core/util.c src/core/object.c src/core/cap.c src/core/arena.c sr
             src/core/bootinfo.c src/core/pmm.c src/core/process.c src/core/service.c \
             src/core/net.c src/core/fat.c src/core/account.c
 HOST_SRC := $(CORE_SRC) src/compat/linux_x86_64.c \
+            src/platform/platform.c src/platform/fdt.c src/platform/acpi.c \
             src/host/hal_host.c src/host/blk_host.c src/host/process_host.c \
             src/host/main.c src/host/bench.c src/tests/test_main.c
 
@@ -86,9 +87,12 @@ KERNEL_OBJ := $(patsubst %.c,$(BUILD)/kobj/%.o,$(KERNEL_SRC)) \
               $(patsubst %.S,$(BUILD)/kobj/asm/%.o,$(KERNEL_ASM))
 
 ARM64_SRC := $(CORE_SRC) src/compat/linux_stub.c \
+             src/platform/platform.c src/platform/fdt.c src/platform/acpi.c \
+             src/platform/arm64/gic.c src/platform/arm64/smmu.c \
+             src/drivers/virtio_blk.c \
              src/arch/arm64/kmain_arm64.c src/arch/arm64/hal_arm64.c \
-             src/arch/arm64/mmu.c src/arch/arm64/gic.c src/arch/arm64/process.c \
-             src/arch/arm64/virtio_blk.c src/arch/arm64/string.c
+             src/arch/arm64/mmu.c src/arch/arm64/process.c \
+             src/arch/arm64/string.c
 ARM64_ASM := src/arch/arm64/entry.S src/arch/arm64/context.S \
              src/arch/arm64/ap_entry.S src/arch/arm64/usermode.S
 ARM64_OBJ := $(patsubst %.c,$(BUILD)/arm64/obj/%.o,$(ARM64_SRC)) \
@@ -103,7 +107,8 @@ ARM64_OBJ := $(patsubst %.c,$(BUILD)/arm64/obj/%.o,$(ARM64_SRC)) \
         account-test net-iommu-test fat-test recovery-test sign-loader signed-images \
         update-test iommu-test install-test capacity-test linux-test linux-fixtures \
         user clean FORCE usersh-test init-test driver-test sdk sdk-test aout-test \
-        arm64 arm64-test arm64-uefi-test arm64-disk-test arm64-uefi-disk-test \
+        arm64 arm64-test arm64-uefi-test arm64-gicv3-test arm64-smmu-test \
+        arm64-uefi-smmu-test arm64-disk-test arm64-uefi-disk-test \
         abi-test qemu-arm64 images iso vmware nvme-test nvme-iommu-test \
         xhci-test xhci-iommu-test
 
@@ -196,6 +201,22 @@ arm64-test: arm64 $(BUILD)/disk-test.img $(BUILD)/swap.img
 arm64-uefi-test: $(BUILD)/finte-arm64.iso $(BUILD)/disk-test.img $(BUILD)/swap.img
 	bash tools/retry.sh env AAVMF_CODE=$(AAVMF_CODE) \
 	  AAVMF_VARS=$(AAVMF_VARS) bash tools/qemu_arm64_uefi_test.sh
+
+arm64-gicv3-test: arm64 $(BUILD)/disk-test.img $(BUILD)/swap.img
+	bash tools/retry.sh env QEMU_ARM64=$(QEMU_ARM64) \
+	  bash tools/qemu_arm64_platform_test.sh gicv3
+
+arm64-smmu-test: arm64 $(BUILD)/disk-test.img $(BUILD)/swap.img
+	bash tools/retry.sh env QEMU_ARM64=$(QEMU_ARM64) \
+	  bash tools/qemu_arm64_platform_test.sh smmu
+
+arm64-uefi-smmu-test: $(BUILD)/finte-arm64.iso $(BUILD)/disk-test.img $(BUILD)/swap.img
+	bash tools/retry.sh env QEMU_ARM64=$(QEMU_ARM64) \
+	  QEMU_ARM64_MACHINE=virt,gic-version=3,iommu=smmuv3 \
+	  EXPECT_GIC=v3 EXPECT_SMMU=probed \
+	  QEMU_ARM64_UEFI_LOG=$(BUILD)/arm64-uefi-smmu.log \
+	  AAVMF_CODE=$(AAVMF_CODE) AAVMF_VARS=$(AAVMF_VARS) \
+	  bash tools/qemu_arm64_uefi_test.sh
 
 abi-test: $(BUILD)/finte-bios.img $(BUILD)/disk-test.img $(BUILD)/swap.img
 	bash tools/retry.sh bash tools/qemu_abi_test.sh

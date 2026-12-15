@@ -305,7 +305,7 @@ signals, threads, file descriptors, synchronization and networking semantics.
 
 ## 11. Test evidence
 
-- Host `src/tests/test_main.c` (`ABI contract`): 30 host tests pass; verifies
+- Host `src/tests/test_main.c` (`ABI contract`): 31 host tests pass; verifies
   frozen constants, structure size/feature mask and every published `FINTE_SYS_*`
   number against the kernel `FPROC_SYS_*` definitions.
 - `make sdk-test`: assembles `build/finte-sdk`, compiles

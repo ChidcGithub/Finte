@@ -3,8 +3,10 @@
 > **Status:** Partial/implemented core — x86 VT-d provides per-claimed-device
 > DMA windows for explicit DMA/queue capability grants, and the ring-3 QEMU
 > edu driver host exercises pinned user-space DMA with fault confinement and
-> teardown. arm64 has no SMMU/IOMMU equivalent, kernel-resident AHCI still uses
-> static buffers, and there is no general dynamic DMA-buffer API.
+> teardown. arm64 has SMMUv3 discovery (DTB/ACPI IORT) and ID-register probing
+> but no stream-table/stage-2 translation or DMA enforcement yet;
+> kernel-resident AHCI still uses static buffers, and there is no general
+> dynamic DMA-buffer API.
 >
 > **Normative for:** DMA buffer ownership, device address spaces, cache
 > coherency and teardown.
@@ -36,7 +38,10 @@
   `finte_iommu_protect()` remains available for selected kernel devices.
 - The arm64 virtio-mmio block driver passes physical descriptor/data addresses
   to the device and polls for completion; it assumes QEMU's coherent DMA and
-  has no cache-maintenance, SMMU or IOMMU path of its own.
+  has no cache-maintenance, SMMU or IOMMU path of its own. Platform discovery
+  records an SMMUv3 base from DTB `arm,smmu-v3` or ACPI IORT and probes its ID
+  registers (`smmu_probed`), but no translation domains or stream-table
+  attachment are programmed (plan in [arm64-smmu.md](arm64-smmu.md)).
 
 On x86 QEMU the user-space driver path is confined by VT-d and tested for
 DMA fault/restart teardown. On arm64 and for kernel-resident pass-through
@@ -106,8 +111,9 @@ DMA therefore needs:
 
 ## 5. Current limitations
 
-- IOMMU coverage is x86 QEMU VT-d only; there is no AMD-Vi support and arm64
-  has no SMMU equivalent yet. Unclaimed/pass-through devices are outside the
+- IOMMU enforcement coverage is x86 QEMU VT-d only; there is no AMD-Vi
+  support. arm64 has SMMUv3 discovery/probe but no translation-domain or
+  stream-table enforcement yet. Unclaimed/pass-through devices are outside the
   per-device window policy.
 - Pinning is limited to the device-manager page-grant API for a claimed
   device (up to the device's `dma_max_pages`, one queue page); there is no
@@ -125,8 +131,9 @@ DMA therefore needs:
 
 ## 6. Open questions
 
-- AMD-Vi support and arm64 SMMU translation (plus non-coherent cache
-  maintenance rules).
+- AMD-Vi support and arm64 SMMUv3 translation domains/stream tables (plus
+  non-coherent cache maintenance rules); see
+  [arm64-smmu.md](arm64-smmu.md).
 - General buffer pinning/import/revocation API beyond the claimed-device
   DMA/queue allocation path.
 - DMA-buf-like sharing between drivers; scatter/gather and iova allocation.
@@ -143,3 +150,7 @@ DMA therefore needs:
   `MMIO|IRQ|DMA|QUEUE|RESET`, completes a queue->internal->DMA-page transfer,
   triggers an unmapped-DMA VT-d fault (`driver edu0 iommu=OK`), has grants
   revoked/freed on kill and reclaims the device on restart (`restart #1 OK`).
+- `make arm64-smmu-test` / `make arm64-uefi-smmu-test`: QEMU
+  `virt,iommu=smmuv3` discovers SMMUv3 via DTB/ACPI IORT and validates ID
+  registers (`smmu=probed`); these are probe tests, not DMA confinement tests
+  (arm64 virtio-mmio is not behind the PCIe-only QEMU SMMU).

@@ -1,14 +1,19 @@
-/* QEMU virt arm64 platform: PL011 console, generic counter, PSCI, EL1. */
+/* arm64 HAL: PL011 console, generic counter, PSCI, EL1. Platform addresses
+ * (UART/GIC/CPUs) come from finte_platform_info() discovery with QEMU virt
+ * defaults as the fallback when firmware provides no tables. */
 #include "finte/finte.h"
+#include "finte/platform.h"
 
-#define PL011_BASE 0x09000000u
-#define PL011_DR   (*(volatile uint32_t *)(PL011_BASE + 0x00))
-#define PL011_FR   (*(volatile uint32_t *)(PL011_BASE + 0x18))
-#define PL011_IBRD (*(volatile uint32_t *)(PL011_BASE + 0x24))
-#define PL011_FBRD (*(volatile uint32_t *)(PL011_BASE + 0x28))
-#define PL011_LCRH (*(volatile uint32_t *)(PL011_BASE + 0x2C))
-#define PL011_CR   (*(volatile uint32_t *)(PL011_BASE + 0x30))
-#define PL011_ICR  (*(volatile uint32_t *)(PL011_BASE + 0x44))
+static uint64_t g_uart_base;
+static int g_uart_ready;
+#define PL011(off) (*(volatile uint32_t *)(uintptr_t)(g_uart_base + (off)))
+#define PL011_DR   PL011(0x00)
+#define PL011_FR   PL011(0x18)
+#define PL011_IBRD PL011(0x24)
+#define PL011_FBRD PL011(0x28)
+#define PL011_LCRH PL011(0x2C)
+#define PL011_CR   PL011(0x30)
+#define PL011_ICR  PL011(0x44)
 
 #define ARM64_HEAP_BYTES (8u * 1024u * 1024u)
 #define FLOW_STACK_BYTES (32u * 1024u)
@@ -103,16 +108,24 @@ void hal_irq_restore(uint64_t flags)
 
 static void uart_init(void)
 {
+    if (!g_uart_base) {
+        g_uart_ready = 0;
+        return;
+    }
     PL011_CR = 0;
     PL011_ICR = 0x7FF;
     PL011_IBRD = 13;
     PL011_FBRD = 1;
     PL011_LCRH = 0x70;
     PL011_CR = 0x301;
+    g_uart_ready = 1;
 }
 
 static void uart_putc(char c)
 {
+    if (!g_uart_ready) {
+        return;
+    }
     while (PL011_FR & (1u << 5)) {
         __asm__ volatile("yield");
     }
@@ -216,7 +229,7 @@ void hal_console_clear_line(void)
 
 int hal_console_trykey(void)
 {
-    if (PL011_FR & (1u << 4)) {
+    if (!g_uart_ready || (PL011_FR & (1u << 4))) {
         return -1;
     }
     return (int)(PL011_DR & 0xFFu);
@@ -447,7 +460,7 @@ void hal_cpu_idle(void)
 
 void hal_timer_start_cpu(void)
 {
-    if (gic_version() != 2) {
+    if (gic_version() != 2 && gic_version() != 3) {
         return;
     }
     uint64_t freq = hal_cycles_per_sec();
@@ -481,10 +494,20 @@ void hal_yield(void)
     __asm__ volatile("wfi");
 }
 
+static int psci_use_smc(void)
+{
+    const fplatform_info_t *pi = finte_platform_info();
+    return pi && pi->psci_method == FPLATFORM_PSCI_SMC;
+}
+
 static void psci_call(uint64_t function)
 {
     register uint64_t x0 __asm__("x0") = function;
-    __asm__ volatile("hvc #0" : "+r"(x0) : : "memory");
+    if (psci_use_smc()) {
+        __asm__ volatile("smc #0" : "+r"(x0) : : "memory");
+    } else {
+        __asm__ volatile("hvc #0" : "+r"(x0) : : "memory");
+    }
 }
 
 static uint64_t psci_call4(uint64_t function, uint64_t a1, uint64_t a2,
@@ -494,9 +517,27 @@ static uint64_t psci_call4(uint64_t function, uint64_t a1, uint64_t a2,
     register uint64_t x1 __asm__("x1") = a1;
     register uint64_t x2 __asm__("x2") = a2;
     register uint64_t x3 __asm__("x3") = a3;
-    __asm__ volatile("hvc #0" : "+r"(x0) : "r"(x1), "r"(x2), "r"(x3)
-                     : "memory");
+    if (psci_use_smc()) {
+        __asm__ volatile("smc #0" : "+r"(x0) : "r"(x1), "r"(x2), "r"(x3)
+                         : "memory");
+    } else {
+        __asm__ volatile("hvc #0" : "+r"(x0) : "r"(x1), "r"(x2), "r"(x3)
+                         : "memory");
+    }
     return x0;
+}
+
+static uint64_t psci_cpu_on_id(void)
+{
+    const fplatform_info_t *pi = finte_platform_info();
+    return (pi && pi->psci_cpu_on) ? pi->psci_cpu_on : 0xC4000003ull;
+}
+
+static uint64_t psci_system_off_id(void)
+{
+    const fplatform_info_t *pi = finte_platform_info();
+    return (pi && pi->psci_system_off) ? pi->psci_system_off
+                                       : 0x84000008ull;
 }
 
 static uint64_t read_mpidr(void)
@@ -543,8 +584,15 @@ int arm64_smp_init(void)
     __asm__ volatile("dsb sy" : : : "memory");
 
     uint32_t started = 0;
-    for (uint32_t i = 1; i < FINTE_MAX_CPUS; i++) {
-        uint64_t rc = psci_call4(0x84000003ull, i,
+    const fplatform_info_t *pi = finte_platform_info();
+    uint32_t max_cpus = FINTE_MAX_CPUS;
+    if (pi && pi->initialized && pi->cpu_count &&
+        pi->cpu_count < max_cpus) {
+        max_cpus = pi->cpu_count;
+    }
+    uint64_t cpu_on = psci_cpu_on_id();
+    for (uint32_t i = 1; i < max_cpus; i++) {
+        uint64_t rc = psci_call4(cpu_on, i,
                                  (uint64_t)(uintptr_t)arm64_ap_entry, i);
         if (rc != 0) {
             break;
@@ -561,7 +609,7 @@ int arm64_smp_init(void)
 void hal_exit(int code)
 {
     (void)code;
-    psci_call(0x84000008ull); /* PSCI SYSTEM_OFF */
+    psci_call(psci_system_off_id()); /* PSCI SYSTEM_OFF */
     for (;;) {
         __asm__ volatile("wfi");
     }
@@ -679,6 +727,8 @@ void finte_hal_bootstrap(void)
 void hal_init(void)
 {
     uint64_t flags = irq_save();
+    const fplatform_info_t *pi = finte_platform_info();
+    g_uart_base = pi ? pi->uart_base : 0;
     uart_init();
     g_freq = read_cntfrq();
     if (g_freq == 0) {

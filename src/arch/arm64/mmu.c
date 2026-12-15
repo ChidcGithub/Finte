@@ -1,17 +1,14 @@
-/* Early AArch64 identity map for QEMU virt.
+/* Early AArch64 identity map.
  *
  * 39-bit or 48-bit VA (from the firmware TCR), 4 KiB granule, 2 MiB identity
- * blocks. RAM and the PL011/GIC/virtio device window are mapped; everything
- * else is left invalid. The kernel runs from its link address, so the map is
- * deliberately simple and static.
+ * blocks. RAM ranges come from the UEFI memory map or the discovered platform
+ * snapshot; device blocks (PL011, GICv2/v3, SMMUv3, discovered virtio-mmio
+ * transports) come from platform discovery. Everything else is left invalid.
  */
 #include "finte/finte.h"
+#include "finte/platform.h"
 
-#define ARM64_RAM_DEFAULT_BASE 0x40000000ull
-#define ARM64_RAM_DEFAULT_END  0x80000000ull
-#define ARM64_DEV_BASE         0x08000000ull
-#define ARM64_DEV_END          0x0A100000ull
-#define ARM64_MAP_GB           4u
+#define ARM64_MAP_GB 4u
 
 _Static_assert(sizeof(uint64_t) == 8, "AArch64 page tables need 64-bit entries");
 
@@ -44,8 +41,34 @@ static int is_ram(const fboot_info_t *bi, uint64_t base, uint64_t len)
         }
         return 0;
     }
-    return overlaps(base, len, ARM64_RAM_DEFAULT_BASE,
-                    ARM64_RAM_DEFAULT_END - ARM64_RAM_DEFAULT_BASE);
+    const fplatform_info_t *pi = finte_platform_info();
+    if (pi && pi->initialized && pi->ram_base && pi->ram_size) {
+        return overlaps(base, len, pi->ram_base, pi->ram_size);
+    }
+    return 0;
+}
+
+static int is_device_block(const fboot_info_t *bi, uint64_t base, uint64_t len)
+{
+    (void)bi;
+    const fplatform_info_t *pi = finte_platform_info();
+    if (!pi || !pi->initialized) {
+        return 0;
+    }
+    if (overlaps(base, len, pi->uart_base, pi->uart_size) ||
+        overlaps(base, len, pi->gicd_base, pi->gicd_size) ||
+        overlaps(base, len, pi->gicc_base, pi->gicc_size) ||
+        overlaps(base, len, pi->gicr_base, pi->gicr_size) ||
+        overlaps(base, len, pi->smmu_base, pi->smmu_size)) {
+        return 1;
+    }
+    for (uint32_t i = 0; i < pi->virtio_mmio_count; i++) {
+        if (overlaps(base, len, pi->virtio_mmio[i].base,
+                     pi->virtio_mmio[i].size)) {
+            return 1;
+        }
+    }
+    return 0;
 }
 
 static uint32_t dcache_line(void)
@@ -94,8 +117,7 @@ void arm64_mmu_init(const fboot_info_t *bi)
             uint64_t base = (uint64_t)g * 0x40000000ull +
                             (uint64_t)i * 0x200000ull;
             uint64_t len = 0x200000ull;
-            if (overlaps(base, len, ARM64_DEV_BASE,
-                         ARM64_DEV_END - ARM64_DEV_BASE)) {
+            if (is_device_block(bi, base, len)) {
                 /* Device-nGnRnE, AF, EL1 RW, no execute. */
                 g_l2[g][i] = base | 0x1u | (1u << 2) | (1u << 10) |
                              (1ull << 53) | (1ull << 54);

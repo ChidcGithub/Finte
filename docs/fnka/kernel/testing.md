@@ -1,8 +1,9 @@
 # Testing contract
 
-> **Status:** Partial — the core suite runs on both architectures and the x86
-> boot/disk paths are covered. arm64 lacks interrupt, SMP, MMU and user-mode
-> tests.
+> **Status:** Partial — the core suite runs on both architectures and x86/arm64
+> QEMU boot, platform-discovery, interrupt, SMP, MMU, user-mode and disk paths
+> are covered. Physical arm64 qualification and arm64 SMMU DMA-enforcement
+> tests are still missing.
 >
 > **Normative for:** what a support claim means, which tests define it, and
 > which architecture/feature combinations are currently covered.
@@ -27,7 +28,7 @@ a named platform.
 | Level | Purpose | Current examples |
 | --- | --- | --- |
 | Compile-time | Types, warnings, architecture builds | `make all`, `make images`, `build-win.bat` |
-| Unit tests | Objects, caps, queues, allocators, boot protocol, PMM, address spaces, Flow execution model | `make test` (30 host tests) |
+| Unit tests | Objects, caps, queues, allocators, boot protocol, PMM, address spaces, Flow execution model, platform FDT/ACPI parsers | `make test` (31 host tests) |
 | Kernel self-tests | Controlled kernel environment | 422 checks, 9 sections |
 | QEMU boot tests | Startup, shell, exceptions, timers | `make qemu-test`, `make qemu-uefi-test` |
 | Integration tests | Userland, IPC, storage, drivers | `make qemu-disk-test`, `procs`, `services` |
@@ -37,7 +38,7 @@ a named platform.
 ## 3. Current commands
 
 ```bash
-make test                 # 30 host tests
+make test                 # 31 host tests
 make selfcheck            # 422 core checks (9 sections) on the host
 make qemu-test            # BIOS boot and CLI checks
 make qemu-uefi-test       # UEFI/OVMF boot and CLI checks
@@ -59,8 +60,11 @@ make sdk                  # assemble packaged native SDK under build/finte-sdk
 make sdk-test             # build SDK example (x86_64+aarch64) and run x86_64 QEMU SDK probe
 make init-test            # dedicated initrd: boot directly into native init/service supervisor (no shell)
 make driver-test          # Q35+Intel VT-d+QEMU edu ring-3 driver host, grant denial/restart/IOMMU fault checks
-make arm64-test           # arm64 4 CPUs: MMU/timer/SMP + Serial/Parallel Flow + init supervisor + EL0 user/procs/ABI + core checks
-make arm64-uefi-test      # same arm64 platform checks under AAVMF
+make arm64-test           # arm64 4 CPUs: DTB discovery + GICv2 timer/SMP + Serial/Parallel Flow + init supervisor + EL0 user/procs/ABI + core checks + disks
+make arm64-gicv3-test     # arm64 DTB discovery + GICv3 timer/SMP + full ABI/procs/init/disk suite
+make arm64-smmu-test      # arm64 virt,gic-version=3,iommu=smmuv3 DTB SMMUv3 discovery/probe + full suite
+make arm64-uefi-test      # arm64 ACPI discovery + GICv2 under AAVMF + PMM/MMU/ABI suite
+make arm64-uefi-smmu-test # arm64 ACPI MADT GICv3 + IORT SMMUv3 probe under AAVMF
 make arm64-disk-test      # arm64 virtio-mmio legacy + modern lfc1/ext4/NTFS
 make arm64-uefi-disk-test # arm64 UEFI virtio disk boot under AAVMF
 make images               # x86_64 and arm64 IMG/ISO release media
@@ -87,14 +91,15 @@ matrix.
 | Physical allocator | Passing | Passing | Shared PMM from boot map; static-heap fallback |
 | Virtual memory | Partial | Partial | Shared process core; per-process roots, NX/RO, anonymous mmap on both |
 | Exception handling | Passing | Passing | arm64 user faults, IRQ and SVC return; EL1 sync panics |
-| Interrupt dispatch | Passing | Passing | x86 IDT/APIC; arm64 GICv2 |
-| Timer operation | Passing | Passing | x86 PIT/LAPIC; arm64 PPI 30 at 100 Hz |
-| SMP startup | Passing | Passing | x86 and arm64 up to 8 CPUs; 4-CPU tests |
+| Platform discovery | ACPI/VT-d x86 | Passing (DTB + ACPI MADT/SPCR/IORT) | `platform discovery` host test + arm64 DTB/ACPI logs; DTB > ACPI > QEMU virt defaults |
+| Interrupt dispatch | Passing | Passing | x86 IDT/APIC; arm64 GICv2 and GICv3 from discovered bases |
+| Timer operation | Passing | Passing | x86 PIT/LAPIC; arm64 platform timer PPI (default 30) at 100 Hz |
+| SMP startup | Passing | Passing | x86 and arm64 up to 8 CPUs (discovery-bounded); 4-CPU tests |
 | Work stealing | Disabled | N/A | `steal_one()` guarded by `&& 0` |
 | Flow lifecycle | Passing | Passing | Core checks cover states, illegal transitions, suspend/resume, terminate quiescence, Flow Groups; `hwtest` reruns on 4-CPU x86 |
 | Thread execution entity | Passing | Passing | Bounded Flow Thread sets, Serial/Parallel, shared Fuel, join/exit/fault; arm64 4-CPU `arm64 smp flow` PASS; native user Thread verbs partial |
 | Capability validation | Passing | Passing | Core checks; `ABI contract` checks frozen rights/feature/syscall constants |
-| Native ABI/SDK | Passing (`sdk-test`, `ABI contract`) | Passing (arm64 init `abi=OK` + aarch64 SDK sample link/build) | ABI v1.0 negotiation (positive + rejected major/feature/short buffer, tail zero-fill), SDK-only x86_64 QEMU sample run (`[sdk] PASS`), 30 host tests |
+| Native ABI/SDK | Passing (`sdk-test`, `ABI contract`) | Passing (arm64 init `abi=OK` + aarch64 SDK sample link/build) | ABI v1.0 negotiation (positive + rejected major/feature/short buffer, tail zero-fill), SDK-only x86_64 QEMU sample run (`[sdk] PASS`), 31 host tests |
 | Linux compatibility runtime | Passing (`linux-test`, `aout-test`, host `test_persona`) | Passing explicit-unsupported policy: arm64 boot marker `compat: ... guard=OK`; capability persona shared selftest | x86_64 static/dynamic musl + `linux_negative.elf` (ENOSYS/EFAULT/escape/ARCH_SET_GS/native-gate closure), a.out 1994/negative bad-entry + RWX confinement, persona/module guards; no arm64 ring-3 Linux ELF/a.out by design |
 | Channel behavior | Passing | Passing | Core checks; paired endpoint close/peer-death, blocked-close wake, queued-cap release, 32-bit tags and service fail-closed lookup covered by host/init/kernel tests |
 | Arena mapping | Passing | Passing | Page-scoped arena caps on both user demos |
@@ -103,14 +108,15 @@ matrix.
 | Init/service supervisor | Passing (`make init-test`, shell-less) | Passing (init role in arm64 boot) | policy-driven start, paired endpoint request/reply channels with server-only caps, tagged RPC/data+cap replies, namespace-scoped fail-closed service discovery/audit, echo/fs capability narrowing, auth-probe/grant/write/console denial, SIGKILL reap/restart with fresh endpoints, stop cleanup |
 | Filesystem service/path policy | Passing | Passing (shared self-check + arm64 init selftest) | isolated `pathsvc.c` compat adapter, user-space fs service namespace normalization + escape/write denial, file-capability stat/read-only/recovery/restart, race-safe rename/replace/unlink capability transitions |
 | IPC endpoints/tags/service lifecycle | Passing (`make init-test`, host, kernel, arm64 init) | Passing (init selftest on arm64; shared kernel self-check) | paired endpoints, independent close/peer-death, blocked receiver wake, queued-cap release, request/reply tags (data+cap), namespace-scoped fail-closed service lookup, replacement rules and audit counters, supervisor endpoint pair bundles |
-| User-space driver framework | Passing (`make driver-test`, VT-d + edu) | Shared registry/device-grant self-check builds/passes; no SMMU/edu hardware on arm64 (documented) | device registry/rights, restricted MMIO-only child denial, MMIO/DMA/queue/IRQ binds, edu DMA window, unmapped DMA VT-d fault, kill/restart grant release/reclaim, no shell |
-| Block storage | Passing | Passing | x86 ATA/AHCI + polled NVMe (UEFI) + USB BOT; arm64 virtio-mmio legacy + modern |
+| User-space driver framework | Passing (`make driver-test`, VT-d + edu) | Shared registry/device-grant self-check builds/passes; SMMUv3 discovery/probe only (`arm64-smmu-test`, `arm64-uefi-smmu-test`); no SMMU DMA enforcement test yet (documented) | device registry/rights, restricted MMIO-only child denial, MMIO/DMA/queue/IRQ binds, edu DMA window, unmapped DMA VT-d fault, kill/restart grant release/reclaim, no shell |
+| Block storage | Passing | Passing | x86 ATA/AHCI + polled NVMe (UEFI) + USB BOT; arm64 virtio-mmio legacy + modern enumerated from platform discovery |
 | ISO/IMG boot | Passing | Passing | Local checks and CI arm64 targets |
-| Hardware validation | Passing (bare metal + VMware UEFI) | Pending | x86_64 `hwtest`; arm64 needs ACPI/DTB/GICv3 |
+| Hardware validation | Passing (bare metal + VMware UEFI) | Pending (discovery/GICv3 prerequisites implemented) | x86_64 `hwtest`; arm64 physical checklist in `docs/hardware-validation.md` |
 
 ## 5. Current coverage gaps
 
-- No arm64 GICv3, ACPI/DTB or physical-hardware test. x86_64 bare metal and
+- No arm64 physical-hardware validation yet; QEMU covers DTB/ACPI discovery,
+  GICv2/GICv3, SMMUv3 discovery/probe and virtio disks. x86_64 bare metal and
   VMware UEFI `hwtest` pass.
 - No fd-table stress test beyond 256 descriptors or across concurrent closes;
   the 80-file disk test covers the former capability-slot limit.
@@ -137,8 +143,10 @@ matrix.
   arm64 explicitly asserts ring-3 Linux ELF/a.out unsupported (no `svc`
   Linux persona or 32-bit entry); signed a.out signals, `readdir`, `select`
   and a.out `execve` remain limits.
-- arm64 has no SMMU/IOMMU DMA isolation test; x86 IOMMU coverage is partial
-  (QEMU VT-d device windows and selected kernel devices; no AMD-Vi).
+- arm64 SMMUv3 discovery/probe is tested, but there is no arm64 DMA
+  translation/confinement test yet (plan in `docs/fnka/drivers/arm64-smmu.md`);
+  x86 IOMMU coverage is partial (QEMU VT-d device windows and selected kernel
+  devices; no AMD-Vi).
 - No unified boot-protocol conformance test.
 - x86_64 physical and VMware UEFI validation pass; arm64 physical
   qualification remains.

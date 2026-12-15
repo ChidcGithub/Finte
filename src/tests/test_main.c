@@ -1,6 +1,7 @@
 #include "finte/finte.h"
 #include "finte/abi.h"
 #include "finte/compat_runtime.h"
+#include "finte/platform.h"
 #include "finte/ansi.h"
 #include "finte/boot.h"
 #include "finte/demo.h"
@@ -2210,6 +2211,366 @@ static void test_process_space(void)
     CHECK(finte_as_live_spaces() == 0);
 }
 
+static void fdt_w32(uint8_t *b, size_t *p, uint32_t v)
+{
+    b[(*p)++] = (uint8_t)(v >> 24);
+    b[(*p)++] = (uint8_t)(v >> 16);
+    b[(*p)++] = (uint8_t)(v >> 8);
+    b[(*p)++] = (uint8_t)v;
+}
+
+static void fdt_aligned(size_t *p)
+{
+    *p = (*p + 3u) & ~3u;
+}
+
+static uint32_t fdt_add_string(uint8_t *strs, size_t *slen, const char *s)
+{
+    uint32_t off = (uint32_t)*slen;
+    size_t n = finte_strlen(s) + 1u;
+    finte_memcpy(strs + *slen, s, n);
+    *slen += n;
+    return off;
+}
+
+static void fdt_node(uint8_t *b, size_t *p, const char *name)
+{
+    fdt_w32(b, p, 1);
+    size_t n = finte_strlen(name) + 1u;
+    finte_memcpy(b + *p, name, n);
+    *p += n;
+    fdt_aligned(p);
+}
+
+static void fdt_end_node(uint8_t *b, size_t *p)
+{
+    fdt_w32(b, p, 2);
+}
+
+static void fdt_prop(uint8_t *b, size_t *p, uint32_t nameoff,
+                     const void *data, uint32_t len)
+{
+    fdt_w32(b, p, 3);
+    fdt_w32(b, p, len);
+    fdt_w32(b, p, nameoff);
+    if (len) {
+        finte_memcpy(b + *p, data, len);
+    }
+    *p += len;
+    fdt_aligned(p);
+}
+
+static void fdt_be64(uint8_t *out, uint64_t v)
+{
+    for (int i = 7; i >= 0; i--) {
+        out[7 - i] = (uint8_t)(v >> (i * 8));
+    }
+}
+
+static void acpi_fix_checksum(uint8_t *p, size_t len, size_t off)
+{
+    p[off] = 0;
+    uint8_t sum = 0;
+    for (size_t i = 0; i < len; i++) {
+        sum = (uint8_t)(sum + p[i]);
+    }
+    p[off] = (uint8_t)(0u - sum);
+}
+
+static void test_platform_discovery(void)
+{
+    /* Synthetic FDT: PL011, GICv3 (2 reg entries), SMMUv3, memory, timer,
+     * PSCI (SMC), virtio-mmio and 4 CPUs. Property reg appears before
+     * compatible to exercise node finalization. */
+    uint8_t fdt[1536];
+    uint8_t strs[256];
+    finte_memset(fdt, 0, sizeof(fdt));
+    finte_memset(strs, 0, sizeof(strs));
+    size_t slen = 0;
+    uint32_t n_model = fdt_add_string(strs, &slen, "model");
+    uint32_t n_compat = fdt_add_string(strs, &slen, "compatible");
+    uint32_t n_reg = fdt_add_string(strs, &slen, "reg");
+    uint32_t n_ac = fdt_add_string(strs, &slen, "#address-cells");
+    uint32_t n_sc = fdt_add_string(strs, &slen, "#size-cells");
+    uint32_t n_dt = fdt_add_string(strs, &slen, "device_type");
+    uint32_t n_intr = fdt_add_string(strs, &slen, "interrupts");
+    uint32_t n_method = fdt_add_string(strs, &slen, "method");
+    uint32_t n_cpu_on = fdt_add_string(strs, &slen, "cpu_on");
+    uint32_t n_sys_off = fdt_add_string(strs, &slen, "system_off");
+    size_t p = 56;
+    fdt_node(fdt, &p, "");
+    const char model[] = "test,board";
+    fdt_prop(fdt, &p, n_model, model, sizeof(model));
+    const char compat[] = "test,board";
+    fdt_prop(fdt, &p, n_compat, compat, sizeof(compat));
+    uint8_t cells2[4] = { 0, 0, 0, 2 };
+    fdt_prop(fdt, &p, n_ac, cells2, 4);
+    fdt_prop(fdt, &p, n_sc, cells2, 4);
+    fdt_node(fdt, &p, "memory@40000000");
+    uint8_t reg_mem[16];
+    fdt_be64(reg_mem, 0x40000000ull);
+    fdt_be64(reg_mem + 8, 0x20000000ull);
+    fdt_prop(fdt, &p, n_reg, reg_mem, 16);
+    const char dtmem[] = "memory";
+    fdt_prop(fdt, &p, n_dt, dtmem, sizeof(dtmem));
+    fdt_end_node(fdt, &p);
+    fdt_node(fdt, &p, "pl011@9000000");
+    uint8_t reg_uart[16];
+    fdt_be64(reg_uart, 0x09000000ull);
+    fdt_be64(reg_uart + 8, 0x1000ull);
+    fdt_prop(fdt, &p, n_reg, reg_uart, 16);
+    const char c_pl011[] = "arm,pl011\0arm,primecell";
+    fdt_prop(fdt, &p, n_compat, c_pl011, sizeof(c_pl011));
+    fdt_end_node(fdt, &p);
+    fdt_node(fdt, &p, "intc@8000000");
+    uint8_t reg_gic[32];
+    fdt_be64(reg_gic, 0x08000000ull);
+    fdt_be64(reg_gic + 8, 0x10000ull);
+    fdt_be64(reg_gic + 16, 0x080A0000ull);
+    fdt_be64(reg_gic + 24, 0x80000ull);
+    fdt_prop(fdt, &p, n_reg, reg_gic, 32);
+    const char c_gic3[] = "arm,gic-v3";
+    fdt_prop(fdt, &p, n_compat, c_gic3, sizeof(c_gic3));
+    fdt_end_node(fdt, &p);
+    fdt_node(fdt, &p, "smmu@8080000");
+    uint8_t reg_smmu[16];
+    fdt_be64(reg_smmu, 0x08080000ull);
+    fdt_be64(reg_smmu + 8, 0x20000ull);
+    fdt_prop(fdt, &p, n_reg, reg_smmu, 16);
+    const char c_smmu[] = "arm,smmu-v3";
+    fdt_prop(fdt, &p, n_compat, c_smmu, sizeof(c_smmu));
+    fdt_end_node(fdt, &p);
+    fdt_node(fdt, &p, "timer");
+    uint8_t intr[48];
+    size_t ip = 0;
+    fdt_w32(intr, &ip, 1); fdt_w32(intr, &ip, 13); fdt_w32(intr, &ip, 4);
+    fdt_w32(intr, &ip, 1); fdt_w32(intr, &ip, 14); fdt_w32(intr, &ip, 4);
+    fdt_w32(intr, &ip, 1); fdt_w32(intr, &ip, 11); fdt_w32(intr, &ip, 4);
+    fdt_w32(intr, &ip, 1); fdt_w32(intr, &ip, 10); fdt_w32(intr, &ip, 4);
+    fdt_prop(fdt, &p, n_intr, intr, sizeof(intr));
+    const char c_timer[] = "arm,armv8-timer";
+    fdt_prop(fdt, &p, n_compat, c_timer, sizeof(c_timer));
+    fdt_end_node(fdt, &p);
+    fdt_node(fdt, &p, "psci");
+    const char m_smc[] = "smc";
+    fdt_prop(fdt, &p, n_method, m_smc, sizeof(m_smc));
+    uint8_t psci_cpu_on[4];
+    size_t pp = 0;
+    fdt_w32(psci_cpu_on, &pp, 0x84000003u);
+    fdt_prop(fdt, &p, n_cpu_on, psci_cpu_on, 4);
+    uint8_t psci_sys_off[4];
+    pp = 0;
+    fdt_w32(psci_sys_off, &pp, 0x8400000Fu);
+    fdt_prop(fdt, &p, n_sys_off, psci_sys_off, 4);
+    fdt_end_node(fdt, &p);
+    fdt_node(fdt, &p, "virtio_mmio@a000000");
+    uint8_t reg_virtio[16];
+    fdt_be64(reg_virtio, 0x0A000000ull);
+    fdt_be64(reg_virtio + 8, 0x200ull);
+    fdt_prop(fdt, &p, n_reg, reg_virtio, 16);
+    const char c_virtio[] = "virtio,mmio";
+    fdt_prop(fdt, &p, n_compat, c_virtio, sizeof(c_virtio));
+    fdt_end_node(fdt, &p);
+    fdt_node(fdt, &p, "cpus");
+    uint8_t cells1[4] = { 0, 0, 0, 1 };
+    uint8_t cells0[4] = { 0, 0, 0, 0 };
+    fdt_prop(fdt, &p, n_ac, cells1, 4);
+    fdt_prop(fdt, &p, n_sc, cells0, 4);
+    for (int i = 0; i < 4; i++) {
+        char cname[8] = { 'c', 'p', 'u', '@', (char)('0' + i), 0 };
+        fdt_node(fdt, &p, cname);
+        uint8_t regv[4] = { 0, 0, 0, (uint8_t)i };
+        fdt_prop(fdt, &p, n_reg, regv, 4);
+        fdt_end_node(fdt, &p);
+    }
+    fdt_end_node(fdt, &p);
+    fdt_end_node(fdt, &p);
+    fdt_w32(fdt, &p, 9); /* FDT_END */
+    size_t struct_len = p - 56;
+    size_t strings_off = p;
+    finte_memcpy(fdt + strings_off, strs, slen);
+    size_t totalsize = strings_off + slen;
+    fdt[0] = 0xD0; fdt[1] = 0x0D; fdt[2] = 0xFE; fdt[3] = 0xED;
+    uint32_t hdr[10] = {
+        0xD00DFEEDu, (uint32_t)totalsize, 56, (uint32_t)strings_off, 40, 17, 16,
+        0, (uint32_t)slen, (uint32_t)struct_len
+    };
+    for (int i = 0; i < 10; i++) {
+        fdt[i * 4 + 0] = (uint8_t)(hdr[i] >> 24);
+        fdt[i * 4 + 1] = (uint8_t)(hdr[i] >> 16);
+        fdt[i * 4 + 2] = (uint8_t)(hdr[i] >> 8);
+        fdt[i * 4 + 3] = (uint8_t)hdr[i];
+    }
+    /* DTB header magic is stored big-endian; bytes 0..3 must be D0 0D FE ED. */
+    fdt[0] = 0xD0; fdt[1] = 0x0D; fdt[2] = 0xFE; fdt[3] = 0xED;
+
+    fplatform_info_t pi;
+    finte_platform_defaults_arm64(&pi);
+    pi.timer_irq = 99;
+    CHECK(finte_platform_parse_fdt(fdt, totalsize, &pi) == 0);
+    CHECK(pi.gic_version == 3);
+    CHECK(pi.gicd_base == 0x08000000ull && pi.gicr_base == 0x080A0000ull);
+    CHECK(pi.uart_base == 0x09000000ull);
+    CHECK(pi.ram_base == 0x40000000ull && pi.ram_size == 0x20000000ull);
+    CHECK(pi.cpu_count == 4);
+    CHECK(pi.timer_irq == 30);
+    CHECK(pi.psci_method == FPLATFORM_PSCI_SMC &&
+          pi.psci_cpu_on == 0x84000003ull &&
+          pi.psci_system_off == 0x8400000Full);
+    CHECK(pi.virtio_mmio_count == 1 &&
+          pi.virtio_mmio[0].base == 0x0A000000ull &&
+          pi.virtio_mmio[0].size == 0x200ull);
+    CHECK(pi.has_smmu == 1 && pi.smmu_base == 0x08080000ull &&
+          (pi.smmu_discovery & FPLATFORM_SMMU_DTB) != 0);
+    CHECK(finte_strcmp(pi.model, "test,board") == 0);
+    CHECK(finte_platform_parse_fdt(fdt, totalsize - 8u, &pi) < 0);
+    /* Failed parses leave the committed snapshot untouched. */
+    CHECK(pi.gic_version == 3 && pi.virtio_mmio_count == 1 &&
+          pi.timer_irq == 30);
+    CHECK(finte_platform_parse_fdt(fdt, 39u, &pi) < 0);
+    CHECK(finte_platform_parse_fdt(NULL, totalsize, &pi) < 0);
+
+    /* Synthetic ACPI: RSDP -> XSDT -> MADT(GICD v3, GICR, 2 GICC) + SPCR + IORT. */
+    uint8_t madt[256];
+    finte_memset(madt, 0, sizeof(madt));
+    finte_memcpy(madt, "APIC", 4);
+    size_t mlen = 44 + 80 + 80 + 24 + 16;
+    madt[4] = (uint8_t)mlen; madt[5] = (uint8_t)(mlen >> 8);
+    madt[8] = 5;
+    for (int c = 0; c < 2; c++) {
+        size_t o = 44 + (size_t)c * 80u;
+        madt[o] = 11;
+        madt[o + 1] = 80;
+        madt[o + 4] = (uint8_t)c;
+        madt[o + 8] = (uint8_t)c;
+        madt[o + 12] = 1; /* enabled */
+        madt[o + 32] = 0x00; madt[o + 33] = 0x00;
+        madt[o + 34] = 0x01; madt[o + 35] = 0x08; /* GICC 0x08010000 */
+    }
+    size_t gd = 44 + 160;
+    madt[gd] = 12; madt[gd + 1] = 24;
+    madt[gd + 8] = 0x00; madt[gd + 9] = 0x00; madt[gd + 10] = 0x00;
+    madt[gd + 11] = 0x08; madt[gd + 12] = 0x00; madt[gd + 13] = 0x00;
+    madt[gd + 14] = 0x00; madt[gd + 15] = 0x00; /* GICD 0x08000000 */
+    madt[gd + 20] = 3;
+    size_t gr = gd + 24;
+    madt[gr] = 14; madt[gr + 1] = 16;
+    madt[gr + 4] = 0x00; madt[gr + 5] = 0x00; madt[gr + 6] = 0x0A;
+    madt[gr + 7] = 0x08; madt[gr + 8] = 0x00; madt[gr + 9] = 0x00;
+    madt[gr + 10] = 0x00; madt[gr + 11] = 0x00; /* GICR 0x080A0000 */
+    madt[gr + 12] = 0x00; madt[gr + 13] = 0x00; madt[gr + 14] = 0x08;
+    madt[gr + 15] = 0x00; /* size 0x80000 */
+    madt[4] = (uint8_t)mlen; madt[5] = (uint8_t)(mlen >> 8);
+    madt[9] = 0;
+    acpi_fix_checksum(madt, mlen, 9);
+    uint8_t spcr[52];
+    finte_memset(spcr, 0, sizeof(spcr));
+    finte_memcpy(spcr, "SPCR", 4);
+    spcr[4] = 52; spcr[8] = 2;
+    spcr[36] = 3; /* ARM PL011 */
+    spcr[40] = 0; /* memory space */
+    spcr[44] = 0x00; spcr[45] = 0x00; spcr[46] = 0x00; spcr[47] = 0x09;
+    spcr[48] = 0; spcr[49] = 0; spcr[50] = 0; spcr[51] = 0;
+    acpi_fix_checksum(spcr, sizeof(spcr), 9);
+    uint8_t iort[128];
+    finte_memset(iort, 0, sizeof(iort));
+    finte_memcpy(iort, "IORT", 4);
+    uint32_t ilen = 48u + 68u;
+    iort[4] = (uint8_t)ilen; iort[5] = (uint8_t)(ilen >> 8);
+    iort[8] = 1;
+    iort[36] = 1;             /* one IORT node */
+    iort[40] = 48;            /* node array offset */
+    /* SMMUv3 node (type 4, 68 bytes) at offset 48, base at node+16. */
+    iort[48] = 4;
+    iort[49] = 68; iort[50] = 0;
+    iort[51] = 4;
+    iort[64] = 0x00; iort[65] = 0x00; iort[66] = 0x05; iort[67] = 0x09;
+    iort[68] = 0x00; iort[69] = 0x00; iort[70] = 0x00; iort[71] = 0x00;
+    acpi_fix_checksum(iort, ilen, 9);
+    uint8_t xsdt[64];
+    finte_memset(xsdt, 0, sizeof(xsdt));
+    finte_memcpy(xsdt, "XSDT", 4);
+    uint32_t xlen = 36 + 3 * 8;
+    xsdt[4] = (uint8_t)xlen; xsdt[8] = 1;
+    uintptr_t tbls[3] = { (uintptr_t)madt, (uintptr_t)spcr, (uintptr_t)iort };
+    for (int i = 0; i < 3; i++) {
+        uint64_t v = (uint64_t)tbls[i];
+        for (int j = 0; j < 8; j++) {
+            xsdt[36 + i * 8 + j] = (uint8_t)(v >> (j * 8));
+        }
+    }
+    acpi_fix_checksum(xsdt, xlen, 9);
+    uint8_t rsdp[36];
+    finte_memset(rsdp, 0, sizeof(rsdp));
+    finte_memcpy(rsdp, "RSD PTR ", 8);
+    rsdp[15] = 2;
+    rsdp[20] = 36;
+    uint64_t xaddr = (uint64_t)(uintptr_t)xsdt;
+    for (int j = 0; j < 8; j++) {
+        rsdp[24 + j] = (uint8_t)(xaddr >> (j * 8));
+    }
+    acpi_fix_checksum(rsdp, 20, 8);
+    acpi_fix_checksum(rsdp, 36, 32);
+    finte_platform_defaults_arm64(&pi);
+    CHECK(finte_platform_parse_acpi(rsdp, sizeof(rsdp), &pi) == 0);
+    CHECK((pi.sources & FPLATFORM_SRC_ACPI) != 0);
+    CHECK(pi.gic_version == 3 && pi.gicd_base == 0x08000000ull &&
+          pi.gicr_base == 0x080A0000ull && pi.cpu_count == 2);
+    CHECK(pi.uart_base == 0x09000000ull);
+    CHECK(pi.has_smmu == 1 && pi.smmu_base == 0x09050000ull &&
+          pi.smmu_size == 0x20000ull &&
+          (pi.smmu_discovery & FPLATFORM_SMMU_IORT) != 0);
+    /* Malformed IORT node length fails the whole parse and leaves the
+     * previous snapshot untouched. */
+    iort[49] = 0; iort[50] = 0;
+    acpi_fix_checksum(iort, ilen, 9);
+    CHECK(finte_platform_parse_acpi(rsdp, sizeof(rsdp), &pi) < 0);
+    CHECK(pi.smmu_base == 0x09050000ull);
+    iort[49] = 68; acpi_fix_checksum(iort, ilen, 9);
+
+    /* Platform init selection: DTB > ACPI > QEMU virt defaults. */
+    fboot_info_t bi;
+    finte_memset(&bi, 0, sizeof(bi));
+    bi.flags = FINTE_BOOT_FLAG_DTB | FINTE_BOOT_FLAG_ACPI;
+    bi.dtb_addr = (uint64_t)(uintptr_t)fdt;
+    bi.acpi_addr = (uint64_t)(uintptr_t)rsdp;
+    finte_platform_reset();
+    finte_platform_init_arm64(&bi, 0);
+    const fplatform_info_t *gpi = finte_platform_info();
+    CHECK(gpi->initialized == 1);
+    CHECK((gpi->sources & FPLATFORM_SRC_FDT) != 0);
+    CHECK((gpi->sources & FPLATFORM_SRC_ACPI) == 0);
+    CHECK(gpi->dtb_addr == bi.dtb_addr && gpi->acpi_addr == 0);
+    CHECK(finte_strcmp(gpi->model, "test,board") == 0);
+    CHECK(gpi->gic_version == 3 && gpi->gicr_base == 0x080A0000ull);
+    CHECK(gpi->has_smmu == 1 && gpi->smmu_base == 0x08080000ull);
+
+    bi.flags = FINTE_BOOT_FLAG_ACPI;
+    finte_platform_init_arm64(&bi, 0);
+    gpi = finte_platform_info();
+    CHECK((gpi->sources & FPLATFORM_SRC_ACPI) != 0);
+    CHECK((gpi->sources & FPLATFORM_SRC_FDT) == 0);
+    CHECK(gpi->acpi_addr == bi.acpi_addr && gpi->dtb_addr == 0);
+    CHECK(gpi->gic_version == 3 && gpi->gicr_base == 0x080A0000ull);
+    CHECK(gpi->has_smmu == 1 && gpi->smmu_base == 0x09050000ull);
+    CHECK(finte_strcmp(gpi->model, "qemu-virt-default") == 0);
+
+    bi.flags = 0; bi.dtb_addr = 0; bi.acpi_addr = 0;
+    finte_platform_init_arm64(&bi, 0);
+    gpi = finte_platform_info();
+    CHECK((gpi->sources & FPLATFORM_SRC_DEFAULT) != 0);
+    CHECK((gpi->sources & (FPLATFORM_SRC_FDT | FPLATFORM_SRC_ACPI)) == 0);
+    CHECK(gpi->gic_version == 2 && gpi->uart_base == 0x09000000ull);
+    CHECK(gpi->virtio_mmio_count == FPLATFORM_MAX_VIRTIO_MMIO);
+
+    rsdp[8] ^= 0xFF;
+    CHECK(finte_platform_parse_acpi(rsdp, sizeof(rsdp), &pi) < 0);
+    fdt[0] = 0;
+    CHECK(finte_platform_parse_fdt(fdt, totalsize, &pi) < 0);
+    finte_platform_reset();
+    CHECK(finte_platform_info()->initialized == 0);
+}
+
 static void test_boot_protocol(void)
 {
     fboot_info_t bi;
@@ -2538,6 +2899,7 @@ static const struct testcase g_tests[] = {
     { "PMM churn and fragmentation", test_pmm_churn },
     { "process address spaces", test_process_space },
     { "ABI contract", test_abi_contract },
+    { "platform discovery", test_platform_discovery },
     { "network packet parsing", test_net_packet_parsing },
     { "formatter", test_format },
 };

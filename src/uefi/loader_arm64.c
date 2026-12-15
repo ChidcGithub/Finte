@@ -1,6 +1,6 @@
 /* Minimal AArch64 UEFI loader: load Finte's arm64 ELF kernel and jump.
  *
- * The kernel is linked for QEMU's virt machine at 0x40080000 and expects to
+ * The kernel is linked for QEMU's virt machine at 0x40200000 and expects to
  * run with the firmware's identity map still active.  The loader therefore
  * allocates that exact physical range, copies the PT_LOAD segments, exits boot
  * services and branches to the ELF entry point.
@@ -8,7 +8,7 @@
 #include "finte/uefi.h"
 #include "finte/boot.h"
 
-#define KERNEL_BASE 0x40080000ull
+#define KERNEL_BASE 0x40200000ull
 #define KERNEL_FILE_MAX (4u * 1024u * 1024u)
 #define MEMORY_MAP_MAX (64u * 1024u)
 #define ELF_PT_LOAD 1u

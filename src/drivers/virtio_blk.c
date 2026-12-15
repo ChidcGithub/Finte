@@ -1,14 +1,12 @@
-/* Virtio-mmio block driver for QEMU virt.
+/* Virtio-mmio block driver.
  *
- * Scans the 32 virtio-mmio transports at 0x0A000000, supports both the
- * legacy (version 1) and modern (version 2) transports, and exposes one
- * polled virtqueue as a 512-byte-sector block device through hal_blk_*.
+ * Enumerates the virtio-mmio transports discovered by the platform layer
+ * (DTB virtio,mmio nodes or the QEMU virt default board description), supports
+ * both the legacy (version 1) and modern (version 2) transports, and exposes
+ * one polled virtqueue as a 512-byte-sector block device through hal_blk_*.
  */
 #include "finte/finte.h"
-
-#define VIO_MMIO_BASE   0x0A000000ull
-#define VIO_MMIO_STRIDE 0x200u
-#define VIO_MMIO_SLOTS  32u
+#include "finte/platform.h"
 
 #define VIO_MAGIC               0x000u
 #define VIO_VERSION             0x004u
@@ -133,11 +131,9 @@ static void vio_rmb(void)
     __asm__ volatile("dmb ish" : : : "memory");
 }
 
-static int vio_probe(uint32_t slot)
+static int vio_probe(uint32_t slot, uint64_t base)
 {
-    volatile uint32_t *mmio =
-        (volatile uint32_t *)(uintptr_t)(VIO_MMIO_BASE +
-                                         (uint64_t)slot * VIO_MMIO_STRIDE);
+    volatile uint32_t *mmio = (volatile uint32_t *)(uintptr_t)base;
     if (vio_rd(mmio, VIO_MAGIC) != VIO_MAGIC_VALUE) {
         return 0;
     }
@@ -251,8 +247,17 @@ static void vio_init(void)
     hal_spin_lock(&g_vio_init_lock);
     if (!g_vio_ready) {
         g_vio_count = 0;
-        for (uint32_t i = 0; i < VIO_MMIO_SLOTS; i++) {
-            (void)vio_probe(i);
+        const fplatform_info_t *pi = finte_platform_info();
+        if (pi && pi->initialized) {
+            uint32_t slots = pi->virtio_mmio_count;
+            if (slots > FPLATFORM_MAX_VIRTIO_MMIO) {
+                slots = FPLATFORM_MAX_VIRTIO_MMIO;
+            }
+            for (uint32_t i = 0; i < slots && g_vio_count < FBLK_MAX; i++) {
+                if (pi->virtio_mmio[i].base) {
+                    (void)vio_probe(i, pi->virtio_mmio[i].base);
+                }
+            }
         }
         __atomic_store_n(&g_vio_ready, 1, __ATOMIC_RELEASE);
     }

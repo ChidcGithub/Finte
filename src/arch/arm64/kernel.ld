@@ -1,7 +1,9 @@
 ENTRY(_start)
 SECTIONS
 {
-    . = 0x40080000;
+    /* Leave 2 MiB at the base of QEMU virt RAM for the bare-metal DTB
+     * (QEMU 10.x generates a 1 MiB padded blob at 0x40000000). */
+    . = 0x40200000;
 
     .text : {
         *(.text.boot)

@@ -47,20 +47,22 @@ Finte is a from-scratch x86_64/arm64 system core and a small CLI OS. It has its 
 - **Shared process core**: ELF loading, user-copy validation, syscall dispatch, fault policy, demand-paged anonymous and file-backed mappings, `mincore`, `MADV_PAGEOUT`, raw-block swap, dynamic per-process fd tables with shared open-file descriptions, `dup`/`dup2`/`fcntl(F_DUPFD)`, `mmap`/`munmap`, copy-on-write `fork`, `waitpid` with child reaping, `exec`, signal masks, pending sets, default actions, SIGSTOP/SIGCONT job control, process groups with `setpgid`/`getpgrp` and group `kill`/`waitpid`, SIGALRM and CPU-time interval timers (`alarm`/`setitimer`/`getitimer`), user-to-user cap transfer, a capability-based service registry, fixed-address ET_DYN shared-object loading and the `init`/`procs` orchestration live in `src/core/process.c`; x86_64 and arm64 keep only page-table, root-switch, trap-frame and EL0/ring-3 entry backends.
 - **Flow-owned address spaces**: a refcounted `faddr_space_t` is owned by the Flow. Flow exit queues it for release after switching to the scheduler root, so page tables are freed even if the caller forgets `proc_destroy()`. arm64 uses per-process ASIDs and ASID/TLB invalidation; x86_64 relies on non-global user PTEs and CR3 reload on every root switch. User pages are RX/RW-NX with read-only code mappings.
 - **3-strike watchdog**: unexpected user faults, scheduler deadlocks and disk-sync failures add a strike. On the third, the kernel prints a red panic and powers off. `selfcheck` and the expected `procs` fault are excluded. `watchdog` shows the state, `watchdog test` injects a strike, and `watchdog reset` clears it.
-- **Portable HAL**: the core builds against a platform-neutral `finte/hal.h`. The x86_64 backend keeps VGA/GOP, PIT/LAPIC/TSC, CR3 and ATA/AHCI; the arm64 QEMU `virt` backend has MMU/page tables, exception vectors, GICv2, the generic timer IRQ, PSCI CPU_ON, per-CPU state, EL0 processes with `svc #0`, and a legacy/modern virtio-mmio block driver. `make arm64-test` runs 4 CPUs, the 422 core checks, MMU/timer/SMP probes, per-CPU flow distribution, a 4-CPU Serial/Parallel/shared-Fuel Flow test, `init.elf` at EL0 and the full `procs` IPC demo. `make arm64-uefi-test` runs the same platform checks under AAVMF; `make arm64-disk-test` and `make arm64-uefi-disk-test` mount lfc1/ext4/NTFS over virtio.
+- **Portable HAL and platform layer**: the core builds against a platform-neutral `finte/hal.h`; `src/platform/` contains bounded DTB and ACPI (RSDP/XSDT/RSDT, MADT/SPCR/IORT) parsers plus a fixed platform snapshot selected as DTB > ACPI > QEMU virt defaults. The x86_64 backend keeps VGA/GOP, PIT/LAPIC/TSC, CR3 and ATA/AHCI; the arm64 backend has MMU/page tables, exception vectors, GICv2/GICv3 from discovered bases, generic timer IRQ, PSCI CPU_ON (HVC/SMC and function IDs from DTB), per-CPU state, EL0 processes with `svc #0`, SMMUv3 discovery/ID-register probe, and a legacy/modern virtio-mmio block driver enumerated from platform discovery. `make arm64-test` runs 4 CPUs with DTB discovery, the 422 core checks, MMU/timer/SMP probes, per-CPU flow distribution, a 4-CPU Serial/Parallel/shared-Fuel Flow test, `init.elf` at EL0 and the full `procs` IPC demo. `make arm64-gicv3-test` and `make arm64-smmu-test` cover GICv3 and SMMUv3-probe machine configurations; `make arm64-uefi-test` and `make arm64-uefi-smmu-test` run ACPI GICv2/GICv3 (+IORT) under AAVMF; `make arm64-disk-test` and `make arm64-uefi-disk-test` mount lfc1/ext4/NTFS over virtio. SMMUv3 translation domains/DMA enforcement remain planned (not implemented).
 - **Ring 3 / ELF64**: `user` loads `init.elf` from the initrd as an isolated process, enters CPL3 through a GDT/TSS and `int 0x80` gate, and returns to the shell when the process exits.
-- **Boot Protocol v1**: x86 BIOS, x86 UEFI and arm64 UEFI produce one validated structure with kernel/ramdisk, E820 or UEFI memory map, ACPI/DTB, modules and framebuffer. Both UEFI loaders call `ExitBootServices`; the kernel no longer uses firmware Block I/O or ConIn.
+- **Boot Protocol v1**: x86 BIOS, x86 UEFI and arm64 UEFI produce one validated structure with kernel/ramdisk, E820 or UEFI memory map, ACPI/DTB, modules and framebuffer. Both UEFI loaders call `ExitBootServices`; the kernel no longer uses firmware Block I/O or ConIn. arm64 consumes ACPI/DTB through the platform layer (no AML interpreter; QEMU ACPI-only virtio-mmio uses the platform board default list).
 - **Physical page allocator**: PMM consumes the v1 memory map, reserves the kernel, ramdisk/modules, boot info, descriptor arrays, ACPI/DTB, framebuffer and page tables, and backs `hal_pages_alloc/free`. Flow stacks and process page tables return to the PMM on teardown; the static heaps and stack caches remain only as a no-boot-info fallback. `make test` includes a churn/fragmentation suite.
 - Runs the **same producer/transform/sink pipeline** in the host simulator and on the metal image.
 - Runs the **Linux x86_64 persona** in both environments.
 - Native Windows host build uses Win32 fibers; Linux uses `ucontext`.
 
-**Physical-hardware status:** verified under QEMU BIOS/UEFI, VMware UEFI and a
-physical x86_64 machine (`hwtest`). The UEFI path has native AHCI, polled NVMe
-and xHCI USB HID/storage. A production Secure Boot signing key exists outside
-the tree; tagged and nightly CI media are signed when the release secrets are
-configured, while local default builds are unsigned. Sign the loader and enroll
-its certificate, or disable Secure Boot.
+**Physical-hardware status:** verified under QEMU BIOS/UEFI/arm64 `virt`,
+VMware UEFI and a physical x86_64 machine (`hwtest`). The UEFI path has native
+AHCI, polled NVMe and xHCI USB HID/storage. arm64 discovery/GICv3/SMMUv3 probe
+are validated on QEMU only; physical arm64 validation remains pending (checklist
+in [hardware-validation.md](docs/hardware-validation.md)). A production Secure
+Boot signing key exists outside the tree; tagged and nightly CI media are
+signed when the release secrets are configured, while local default builds are
+unsigned. Sign the loader and enroll its certificate, or disable Secure Boot.
 
 ## Quick start
 
@@ -123,8 +125,11 @@ make nvme-test      # x86_64 UEFI + polled NVMe + lfc1 mount/read/write
 make nvme-iommu-test # same NVMe read/write with the queues behind VT-d
 make xhci-test      # x86_64 UEFI + USB HID keyboard + USB storage
 make xhci-iommu-test # same USB HID/storage test with xHCI behind VT-d
-make arm64-test     # 4-CPU MMU/timer/SMP + Parallel/Serial Flow + EL0 user/procs/ABI + 422 core checks
-make arm64-uefi-test # same platform checks through AAVMF
+make arm64-test     # 4-CPU DTB discovery + GICv2 MMU/timer/SMP + Flow + EL0 user/procs/ABI + 422 core checks + disks
+make arm64-gicv3-test # DTB discovery + GICv3 timer/SMP + full ABI/user/disk suite
+make arm64-smmu-test # virt,gic-version=3,iommu=smmuv3 DTB SMMUv3 discovery/probe + full suite
+make arm64-uefi-test # ACPI discovery + GICv2 checks through AAVMF
+make arm64-uefi-smmu-test # ACPI GICv3 + IORT SMMUv3 probe through AAVMF
 make arm64-disk-test # arm64 virtio-mmio lfc1/ext4/NTFS (legacy + modern)
 make arm64-uefi-disk-test # arm64 UEFI disk boot through AAVMF
 make qemu-arm64     # interactive 4-CPU arm64 serial console
@@ -158,8 +163,10 @@ flag.
 | `build/finte-arm64.iso` | UEFI; boot as a CD-ROM (QEMU `virt` + AAVMF) |
 
 The arm64 media use a small AArch64 UEFI loader (`BOOTAA64.EFI`) that loads
-`KERNEL.ELF` at `0x40080000` and jumps to it. The same kernel is also available
-as `build/finte-arm64.elf` for `qemu-system-aarch64 -kernel`.
+`KERNEL.ELF` at `0x40200000` and jumps to it. The same kernel is also available
+as `build/finte-arm64.elf` for `qemu-system-aarch64 -kernel`; it discovers
+PL011/GICv2/GICv3/SMMUv3/PSCI/virtio-mmio/RAM from DTB or ACPI with bounded
+platform parsers (QEMU virt defaults as fallback).
 
 ```bash
 cp /usr/share/AAVMF/AAVMF_VARS.fd build/AAVMF_VARS.fd
@@ -731,8 +738,9 @@ The performance argument is structural: handles are direct indexes, capability c
   `uname` on a USB keyboard and mounts and writes USB storage with VT-d on.
 - **Physical arm64 validation.** x86_64 `hwtest` passes on real hardware and
   under VMware Workstation UEFI; see
-  [hardware-validation.md](docs/hardware-validation.md). Physical arm64 still
-  needs DTB/ACPI platform discovery.
+  [hardware-validation.md](docs/hardware-validation.md). arm64 ACPI/DTB
+  discovery, GICv2/GICv3 and SMMUv3 probe are implemented and QEMU-tested, but
+  physical arm64 qualification and SMMU DMA enforcement remain pending.
 - **Full Linux ABI.** Static-pie binaries, in-window and standard non-PIE
   ET_EXEC binaries, musl `PT_INTERP` dynamic binaries and shared libraries
   from `/lib` or a configured `/etc/ld-musl-x86_64.path` run.
@@ -768,7 +776,9 @@ The performance argument is structural: handles are direct indexes, capability c
 
 Roadmap order: IPv6 router discovery/SLAAC and external-listener testing →
 ext4 journal replay → ACLs and a PAM-style login stack → per-core scheduler
-shards → arm64 ACPI/DTB + GICv3.
+shards → arm64 SMMUv3 translation domains/DMA enforcement and physical
+hardware validation (ACPI/DTB discovery + GICv3 are now implemented and
+tested; see `docs/fnka/architecture/arm64.md`).
 
 ## Repository map
 
@@ -777,14 +787,16 @@ and generated `build/` output stay outside it.
 
 ```
 src/                 all system source
-  include/finte/     public ABI: base, HAL, objects, verbs, persona, boot, UEFI, disk, ANSI
+  include/finte/     public ABI: base, HAL, objects, verbs, persona, boot, platform, UEFI, disk, ANSI
   core/              object table, caps, channels, arenas, scheduler, SMP locks, persona, initrd, disk/fs, file handles, CAS, ANSI
+  platform/          bounded DTB/ACPI discovery, fixed platform snapshot, arm64 GICv2/v3 and SMMUv3 probe
+  drivers/           platform-discovered driver modules (arm64 virtio-mmio block host)
   host/              host HAL, CLI, benchmarks, guest program, image block devices
   tests/             core self-tests
   boot/              own BIOS boot sector + CHS stage2
   uefi/              own PE32+ UEFI loader
   arch/x86_64/       long mode, context switch, IDT, timer/APIC, SMP bring-up, VGA, GOP, input, ATA/AHCI/firmware block, user mode, shell
-  arch/arm64/        QEMU virt PL011 console, generic counter, PSCI, EL1 contexts and exception vectors, core self-check boot
+  arch/arm64/        PL011 HAL, generic counter, PSCI, MMU/page tables, EL1 contexts and exception vectors, virtio-mmio block, core self-check boot
   user/              native ring-3 apps, lib/ (libfinte.a) and sh.c/wc.c/ucat.c
   ramdisk/           files packed by tools/mkinitrd.py
 tools/               image/FAT32/initrd builders, lfc1 builder/checker, QEMU tests,

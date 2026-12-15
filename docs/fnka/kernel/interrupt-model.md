@@ -1,9 +1,10 @@
 # Interrupt and exception model
 
 > **Status:** Partial — x86_64 has an IDT, exceptions, PIT/LAPIC timers and
-> IPIs. arm64 has exception vectors, GICv2, generic timer IRQs and SGI IPIs.
-> User-mode exception delivery and ACPI/DTB interrupt discovery are still
-> missing.
+> IPIs. arm64 has exception vectors, GICv2/GICv3 (bases, version and timer
+> hwirq discovered from DTB/ACPI), generic timer IRQs and SGI IPIs. User-mode
+> signal/exception delivery, wired SPI drivers and an MSI/MSI-X framework are
+> still missing.
 >
 > **Normative for:** exception entry, interrupt dispatch, timer and IPI
 > mechanisms, and the boundary between the core and platform interrupt
@@ -65,18 +66,32 @@
 - Before PSCI `CPU_ON`, the BSP cleans page tables, MMU state and AP stacks to
   the point of coherency; APs invalidate their I-cache after enabling the MMU.
 - `hal_irq_disable()` / `hal_irq_enable()` manipulate `DAIF`.
-- GICv2 at `0x08000000`/`0x08010000`: distributor/CPU interface init, SGI 0
-  for reschedule IPIs, PPI 30 for the EL1 physical timer.
+- Platform discovery (`src/platform/fdt.c`, `src/platform/acpi.c`) fills the
+  GIC version/bases (GICD/GICC for GICv2; GICD/GICR + redistributor stride for
+  GICv3), timer PPI hwirq (DTB timer node or default PPI 30) and PSCI method
+  into `fplatform_info_t`; `src/platform/arm64/gic.c` consumes that snapshot.
+- GICv2: distributor/CPU interface init, priority `0xA0`, discovered SGI for
+  reschedule IPIs (default SGI 0), discovered PPI for the EL1 physical timer
+  (default PPI 30).
+- GICv3: distributor ARE_NS/EnableGrp1NS (preserving firmware DS), per-CPU
+  redistributor `GICR_WAKER` wake, SGI-frame Group 1 NS routing/priorities/
+  enables, system-register CPU interface (`ICC_SRE_EL1`, `ICC_PMR_EL1`,
+  `ICC_CTLR_EL1`, `ICC_BPR1_EL1`, `ICC_IGRPEN1_EL1`, `ICC_IAR1_EL1`/
+  `ICC_EOIR1_EL1`, `ICC_SGI1R_EL1`).
 - The generic timer runs at 100 Hz; the handler rearms `CNTP_TVAL_EL0`, EOIs,
   increments per-CPU ticks, calls `finte_sched_tick()` and may preempt.
-- PSCI over HVC covers `SYSTEM_OFF` and `CPU_ON`; APs initialize their GIC CPU
-  interface and timer, then join the per-CPU scheduler.
+- PSCI uses the DTB-discovered method (HVC or SMC) and `SYSTEM_OFF`/`CPU_ON`
+  function IDs; APs initialize their GIC CPU interface and timer, then join the
+  per-CPU scheduler.
 - The arm64 virtio-mmio block path is polled; SPI delivery and a block IRQ
   completion path are future work.
 - The UEFI loader calls `ExitBootServices` and disables interrupts before
   jumping; the kernel reinitializes GIC/timer state.
 
-GICv3 is not implemented; the QEMU targets pin the GICv2 machine model.
+`make arm64-test` covers GICv2; `make arm64-gicv3-test` covers direct-boot DTB
+GICv3; `make arm64-uefi-test`/`make arm64-uefi-smmu-test` cover ACPI GICv2 and
+GICv3 respectively. SMMUv3 discovery/probe and its plan are in
+[arm64-smmu.md](../drivers/arm64-smmu.md).
 
 ## 3. Target model
 
@@ -112,12 +127,15 @@ own controller discovery and configuration:
 
 ## 5. Current limitations
 
-- arm64 has no MSI framework or GICv3 support; its user-mode path covers SVC
-  and fault termination, not a full signal/exception ABI.
+- arm64 has no MSI/MSI-X framework, ITS driver, or wired SPI device IRQ path
+  yet; its user-mode path covers SVC and fault termination, not a full
+  signal/exception ABI.
 - No user-space IRQ delivery.
-- No IRQ capabilities.
-- No MSI/MSI-X framework.
+- No IRQ capabilities (device IRQ bind/ack exists for the x86 edu test path
+  and polls completion).
 - No interrupt affinity policy beyond per-CPU timers.
+- GICR selection uses CPU index × redistributor stride; MPIDR affinity
+  matching for sparse topologies awaits physical-hardware validation.
 - x86 keeps the firmware IDT switch path because UEFI services remain in use.
 - No formal nesting/reentrancy policy beyond interrupt disable windows.
 - No interrupt storm accounting or rate limiting.

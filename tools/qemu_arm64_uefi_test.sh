@@ -4,6 +4,10 @@ set -u
 cd "$(dirname "$0")/.." || exit 1
 mkdir -p build
 
+QEMU=${QEMU_ARM64:-qemu-system-aarch64}
+MACHINE=${QEMU_ARM64_MACHINE:-virt}
+EXPECT_SMMU=${EXPECT_SMMU:-absent}
+EXPECT_GIC=${EXPECT_GIC:-v2}
 CODE=${AAVMF_CODE:-/usr/share/AAVMF/AAVMF_CODE.fd}
 VARS_SRC=${AAVMF_VARS:-/usr/share/AAVMF/AAVMF_VARS.fd}
 if [ ! -f "$CODE" ] || [ ! -f "$VARS_SRC" ]; then
@@ -12,9 +16,9 @@ if [ ! -f "$CODE" ] || [ ! -f "$VARS_SRC" ]; then
 fi
 
 cp "$VARS_SRC" build/AAVMF_VARS_TEST.fd
-LOG=build/arm64-uefi.log
+LOG=${QEMU_ARM64_UEFI_LOG:-build/arm64-uefi.log}
 rm -f "$LOG"
-timeout 60 qemu-system-aarch64 -M virt -cpu cortex-a57 -m 512M -smp 4 \
+timeout 60 "$QEMU" -M "$MACHINE" -cpu cortex-a57 -m 512M -smp 4 \
     -nographic -monitor none -no-reboot -snapshot \
     -drive if=pflash,format=raw,unit=0,file="$CODE",readonly=on \
     -drive if=pflash,format=raw,unit=1,file=build/AAVMF_VARS_TEST.fd \
@@ -30,7 +34,7 @@ for pat in \
     'boot: protocol v1' \
     'pmm: usable=' \
     'mmu: identity translations ok' \
-    'arm64 timer: gic=v2 ticks=' \
+    'arm64 platform: source=acpi' \
     'arm64 smp: 3 application processor(s) online, 4 cpu(s) total' \
     'arm64 smp: hits=2/2/2/2' \
     'arm64 user: init.elf PASS' \
@@ -42,12 +46,16 @@ for pat in \
         ok=0
     fi
 done
+if ! grep -Eq 'arm64 platform: source=acpi .* gic='"$EXPECT_GIC"' cpus=4 timer_irq=[0-9]+ uart=0x[1-9a-f].* gicd=0x[1-9a-f].* gicr=0x[0-9a-f]+ smmu='"$EXPECT_SMMU"' psci=hvc virtio=32' "$LOG"; then
+    echo "missing: ACPI platform discovery (gic=$EXPECT_GIC smmu=$EXPECT_SMMU)"
+    ok=0
+fi
 if ! grep -Eq 'mmu: (39|48)-bit identity map enabled' "$LOG"; then
     echo "missing: MMU identity map"
     ok=0
 fi
-if ! grep -Eq 'arm64 timer: gic=v2 ticks=[1-9]' "$LOG"; then
-    echo "missing: nonzero timer ticks"
+if ! grep -Eq 'arm64 timer: gic='"$EXPECT_GIC"' ticks=[1-9]' "$LOG"; then
+    echo "missing: nonzero timer ticks (gic=$EXPECT_GIC)"
     ok=0
 fi
 if ! grep -Fq 'procs] ipc=OK isolation=OK shm=OK arena=OK time=OK preempt=OK fault=OK' "$LOG"; then

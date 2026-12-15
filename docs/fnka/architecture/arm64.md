@@ -1,17 +1,60 @@
 # arm64 port
 
-> **Status:** Partial — builds, boots under QEMU `virt` and AAVMF, produces boot
-> protocol v1, and has MMU/page tables, exception dispatch, GICv2, generic
-> timer IRQs, PSCI CPU_ON, per-CPU state, 4-CPU scheduling, EL0 user processes
-> with `svc #0`, and a legacy/modern virtio-mmio block driver. The user layer is
-> the shared `src/core/process.c` core with fd/mmio/fork/exec/signal support and
-> per-process ASIDs. It still lacks full POSIX process semantics, ACPI/DTB
-> parsing and GICv3.
+> **Status:** Partial — builds and boots under QEMU `virt` (direct ELF and
+> AAVMF UEFI), produces boot protocol v1, discovers its platform from Device
+> Tree or ACPI (bounded parsers in `src/platform/`), supports GICv2 and GICv3,
+> generic timer IRQs, PSCI over HVC/SMC, per-CPU state, 4-CPU scheduling,
+> EL0 user processes with `svc #0`, and legacy/modern virtio-mmio block
+> devices enumerated from platform discovery. SMMUv3 discovery and ID-register
+> probing are implemented and tested; SMMU translation domains/DMA enforcement
+> and physical-hardware validation remain open.
 >
-> **Scope:** AArch64-specific boot, CPU, memory and interrupt mechanisms.
+> **Scope:** AArch64-specific boot, CPU, memory and interrupt mechanisms,
+> plus the arm64 platform discovery snapshot in `src/include/finte/platform.h`.
 > Shared semantics are in the concept and kernel documents.
 
-## 1. Boot paths
+## 1. Platform layer and discovery (T5.3)
+
+Platform discovery is separated from the CPU HAL and core:
+
+- `src/include/finte/platform.h` defines the fixed `fplatform_info_t`
+  snapshot: source bits (`DEFAULT`/`FDT`/`ACPI`), GIC version and bases
+  (GICD/GICC or GICD/GICR + redistributor stride), timer/IPI hwirqs, CPU
+  count, UART base/size, RAM base/size, PSCI method/function IDs, up to 32
+  discovered `virtio,mmio` transports, SMMUv3 base/size/ID registers and model.
+- `src/platform/fdt.c` is a bounded FDT walker (header/struct/strings
+  bounds, bounded node stack, depth limit) parsing `memory`, `arm,pl011`,
+  `arm,gic-v3`, `arm,gic-400`/`arm,cortex-a15-gic`, `arm,smmu-v3`,
+  `virtio,mmio`, `arm,armv8-timer` interrupts, PSCI `method`/`cpu_on`/
+  `system_off`, CPU nodes and root `#address-cells`/`#size-cells`.
+- `src/platform/acpi.c` validates the RSDP checksums/revision and walks
+  XSDT/RSDT tables with length/checksum bounds: MADT (GICD/GICC/GICR/CPU
+  entries), SPCR (ARM PL011 GAS), and IORT (locating SMMUv3 base addresses at
+  node type 4). No AML interpreter is used.
+- Both parsers work on a temporary copy and commit only on success, so a
+  malformed/truncated table leaves the previous snapshot untouched and falls
+  through to the next source.
+- `src/platform/platform.c` selects **DTB > ACPI > QEMU virt defaults**.
+  The defaults describe QEMU virt (PL011 `0x09000000`, GICv2
+  `0x08000000`/`0x08010000`, RAM `0x40000000`, PSCI HVC, 32 virtio-mmio slots
+  at `0x0A000000`); they are used when firmware supplies no usable table and
+  for ACPI-only QEMU virt boot, where virtio-mmio transports are not in the
+  tables parsed. FDT/ACPI replace the fields they describe.
+- `src/platform/arm64/gic.c`, `src/arch/arm64/hal_arm64.c`,
+  `src/arch/arm64/mmu.c` and `src/drivers/virtio_blk.c` consume the
+  snapshot instead of hard-coding QEMU addresses. `src/platform/arm64/smmu.c`
+  probes SMMUv3 IDR0/IDR1/IDR5 and marks `smmu_probed`; translation domains
+  and device attachment are not implemented yet.
+
+Boot-time discovery is reported on the console:
+
+```text
+arm64 platform: source=dtb model=linux,dummy-virt gic=v3 cpus=4 timer_irq=30 \
+  uart=0x9000000 gicd=0x8000000 gicc=0x0 gicr=0x80a0000 smmu=probed \
+  psci=hvc virtio=32
+```
+
+## 2. Boot paths
 
 ### Direct ELF
 
@@ -21,17 +64,26 @@ qemu-system-aarch64 -M virt -cpu cortex-a57 -m 256M -smp 4 \
   -nographic -kernel build/finte-arm64.elf
 ```
 
-- The ELF is linked at `0x40080000`.
+- The ELF is linked at `0x40200000`, leaving 2 MiB at the base of QEMU virt
+  RAM for the generated DTB (QEMU 10.x places a 1 MiB padded blob at
+  `0x40000000` for bare-metal ELF boot; 2 MiB also leaves margin for older
+  trees). The linker script defines the address; `src/uefi/loader_arm64.c`
+  reserves the same range.
 - `_start` preserves the boot arguments, reads `MPIDR_EL1`, parks secondary
   CPUs, installs the vector table, sets the stack, zeroes `.bss` and calls
   `kmain_arm64(boot_arg, magic)`.
-- The kernel uses PL011 at `0x09000000`, the generic counter, GICv2 at
-  `0x08000000`/`0x08010000`, and PSCI over HVC.
-- An arm64 initrd (`init.elf`, `ipc.elf`, plus the ramdisk files) is embedded in
-  the kernel image with `tools/mkbinarray.py`, so both direct and UEFI boots
+- Direct boot recognizes a Linux-protocol DTB pointer in `x0` and otherwise
+  checks the start of RAM (`finte_platform_default_ram_base_arm64()`) for an
+  FDT magic. A bare-metal ELF boot gets the generated QEMU DTB this way.
+- Platform discovery runs before the MMU is enabled and before `hal_init()`;
+  the discovered UART/GIC/CPU/timer/PSCI data is then used for the rest of
+  boot. The initial MMU identity map uses the discovered RAM/device ranges
+  (and maps discovered virtio-mmio/SMMU blocks as Device-nGnRnE).
+- An arm64 initrd (`init.elf`, `ipc.elf`, plus the ramdisk files) is embedded
+  in the kernel image with `tools/mkbinarray.py`, so both direct and UEFI boots
   have the user demo without a loader ramdisk module.
-- No Device Tree is parsed. The platform is hard-coded QEMU `virt`; the
-  direct-boot path has no boot memory map and uses the static-heap fallback.
+- Direct `-kernel` boot has no boot memory map and uses the 8 MiB static-heap
+  fallback.
 
 ### UEFI
 
@@ -40,7 +92,7 @@ qemu-system-aarch64 -M virt -cpu cortex-a57 -m 256M -smp 4 \
 1. Opens the ESP with `EFI_SIMPLE_FILE_SYSTEM_PROTOCOL`.
 2. Reads `\EFI\FINTE\KERNEL.ELF`.
 3. Validates the ELF64/AArch64 header and program headers.
-4. Allocates the kernel's physical range at its link address (`0x40080000`).
+4. Allocates the kernel's physical range at its link address (`0x40200000`).
 5. Zeroes the allocation and copies the `PT_LOAD` segments.
 6. Cleans the loaded image to the point of coherency (`CTR_EL0` line sizes,
    `dc civac`, `dsb ish`) and invalidates the instruction cache (`ic ivau` or
@@ -52,8 +104,9 @@ qemu-system-aarch64 -M virt -cpu cortex-a57 -m 256M -smp 4 \
    in `x0` and `FINTE_BOOT_MAGIC` in `x1`.
 
 The loader uses `EFI_LOADER_CODE` for the kernel allocation, which is required
-for executable permissions under AAVMF. AAVMF currently exposes ACPI but not a
-Device Tree table in the tested configuration; the protocol carries either.
+for executable permissions under AAVMF. AAVMF exposes ACPI (tested with both
+GICv2 and GICv3 plus optional SMMUv3 IORT); the protocol carries either ACPI
+or a Device Tree table, and the kernel prefers DTB when both are present.
 
 ### ISO and IMG
 
@@ -73,37 +126,49 @@ qemu-system-aarch64 -M virt -cpu cortex-a57 -m 512M -nographic \
   -cdrom build/finte-arm64.iso
 ```
 
-## 2. CPU, exceptions and interrupts
+## 3. CPU, exceptions and interrupts
 
 - Runs at EL1; `VBAR_EL1` points to the 2 KiB vector table.
 - IRQ/SERROR/FIQ/sync entries save a 288-byte frame (x0–x30, ELR, SPSR, ESR,
   FAR, SP_EL0), call C, and `eret` through the same frame.
 - EL0 uses the lower-EL AArch64 vector slots. SVC (`EC=0x15`) dispatches the
-  native syscall table with `x8` as the number and `x0`–`x2` as arguments;
+  native syscall table with `x8` as the number and `x0`–`x5` as arguments;
   SVC's preferred return address already points past the instruction. Data,
   instruction, alignment and BRK faults from EL0 call `finte_user_fault()`,
   which kills the process (the expected `procs` fault is contained). EL1 sync
   faults print ESR/FAR/ELR/SPSR and panic.
 - `SP_EL0` is saved in both the exception frame and the context-switch frame so
   blocking syscalls and timer preemption preserve the user stack pointer.
-- GICv2 distributor/CPU interface: Group 0 control, priority `0xA0`, SGI 0 for
-  reschedule IPIs, PPI 30 for the EL1 physical timer.
+- **GICv2 and GICv3** are driven from platform-discovered bases:
+  - GICv2: distributor/CPU interface, Group 0 control, priority `0xA0`, SGI
+    for reschedule IPIs, PPI for the EL1 physical timer.
+  - GICv3: GICD ARE_NS/EnableGrp1NS (preserving firmware DS), per-CPU
+    redistributor `GICR_WAKER` wake, SGI-frame Group 1 NS routing, priorities
+    and enables, system-register CPU interface (`ICC_SRE_EL1`, `ICC_PMR_EL1`,
+    `ICC_CTLR_EL1`, `ICC_BPR1_EL1`, `ICC_IGRPEN1_EL1`,
+    `ICC_IAR1_EL1`/`ICC_EOIR1_EL1`, `ICC_SGI1R_EL1`).
+- Timer hwirq defaults to architectural PPI 30 (EL1 non-secure physical timer,
+  PPI 14) and is overridden from the DTB timer node when present; IPI is SGI 0
+  (from the platform snapshot).
 - The generic timer runs at 100 Hz; the handler rearms `CNTP_TVAL_EL0`, EOIs,
-  ticks, then preempts the current Thread if the scheduler is active.
-- PSCI HVC: `SYSTEM_OFF` and `CPU_ON` (`0x84000003`). APs enter
-  `arm64_ap_entry`, load the BSP MMU state, run `arm64_ap_main`, initialize their
-  GIC CPU interface and timer, and join `finte_sched_ap_run()`.
+  increments per-CPU ticks, calls `finte_sched_tick()` and may preempt.
+- PSCI uses the DTB-discovered method (HVC or SMC) and `cpu_on`/`system_off`
+  function IDs (defaults HVC, `0xC4000003`/`0x84000008`). `SYSTEM_OFF` and
+  `CPU_ON` are implemented; APs enter `arm64_ap_entry`, load the BSP MMU
+  state, run `arm64_ap_main`, initialize their GIC CPU interface and timer,
+  and join `finte_sched_ap_run()`.
 - Before `CPU_ON`, the BSP cleans the page tables, MMU globals, and AP stacks to
   the point of coherency with `CTR_EL0`-based `dc civac`/`dsb`; APs invalidate
   their I-cache after enabling the MMU.
 - TPIDR_EL1 holds the per-CPU `fcpu_t`; scheduler contexts and active contexts
   are per-CPU arrays.
 
-## 3. Memory
+## 4. Memory
 
-- Kernel linked at `0x40080000`; 4 GiB identity map with 2 MiB blocks.
+- Kernel linked at `0x40200000`; 4 GiB identity map with 2 MiB blocks.
 - 48-bit VA (L0 root) or 39-bit VA (L1 root), selected from the firmware TCR.
-  RAM is Normal WB; GIC/PL011/virtio MMIO is Device-nGnRnE.
+  RAM is Normal WB; discovered PL011/GIC/SMMU/virtio-mmio regions are
+  Device-nGnRnE.
 - PMM consumes the UEFI boot memory map; direct boot uses the 8 MiB static
   heap fallback.
 - 32 KiB Flow stacks, 16 KiB static AP stacks, PMM-backed pages on UEFI.
@@ -122,37 +187,43 @@ qemu-system-aarch64 -M virt -cpu cortex-a57 -m 512M -nographic \
 - User pages use AP[1]=EL0, PXN, and per-mapping UXN; code is RX, data/stack/
   shared/arena/mmap pages are RW-NX. Read-only code rejects write translation.
 
-## 4. Current capabilities
+## 5. Current capabilities
 
 | Capability | Status |
 | --- | --- |
-| PL011 console | Implemented |
+| PL011 console | Implemented (platform-discovered base) |
 | Generic counter time | Implemented |
-| PSCI shutdown | Implemented |
+| PSCI shutdown/CPU_ON | Implemented (HVC/SMC + function IDs from DTB) |
 | Exception vectors | Implemented (user sync faults, IRQ/SVC return) |
-| MMU / page tables | Implemented (identity kernel + per-process user roots) |
-| GIC / interrupts | Implemented (GICv2) |
-| Timer interrupt | Implemented (100 Hz, PPI 30) |
+| MMU / page tables | Implemented (platform RAM/device identity map + per-process user roots) |
+| ACPI / Device Tree parsing | Implemented (bounded FDT + ACPI MADT/SPCR/IORT; synthetic host tests + live QEMU DTB/AAVMF ACPI) |
+| GIC / interrupts | Implemented (GICv2 and GICv3; timer PPI and SGI IPI; platform bases) |
+| Timer interrupt | Implemented (100 Hz, platform timer hwirq, default PPI 30) |
 | IPI | Implemented (SGI 0) |
-| SMP startup | Implemented (PSCI CPU_ON, 4 CPUs) |
+| SMP startup | Implemented (PSCI CPU_ON, discovery-bounded CPU count, 4 CPUs) |
 | User mode | Implemented (EL0, `svc #0`, shared process ABI) |
 | User address space | Implemented (4–5 GiB, per-process TTBR0 + ASID) |
 | Process ABI | Partial (dynamic fd table with dup/dup2/fcntl and shared open-file descriptions, mmap, file-backed mmap, COW fork, waitpid, exec, signal masks/pending sets/defaults, SIGSTOP/SIGCONT job control, process groups via setpgid/getpgrp and group kill/waitpid, SIGALRM and CPU-time timers, cap transfer, service registry, ET_DYN load) |
-| Block devices | Implemented (virtio-mmio legacy + modern) |
-| ACPI / Device Tree parsing | Missing (pointers passed only) |
-| GICv3 | Missing |
+| Block devices | Implemented (virtio-mmio legacy + modern enumerated from platform discovery; QEMU virt ACPI fallback list) |
+| SMMUv3 | Partial (DTB/ACPI IORT discovery + IDR probe; no stream-table/stage-2 translation or device attachment) |
+| Physical hardware | Not yet validated (checklist in `docs/hardware-validation.md`) |
 
-## 5. Next priorities
+## 6. Next priorities
 
-1. ACPI/DTB parsing for platform discovery and physical arm64 boot.
-2. GICv3 support if a target requires it.
-3. Virtio IRQ/feature work and a reusable DMA/block framework.
-4. Cache-maintenance validation for AP startup on real silicon.
-5. Physical arm64 qualification.
+1. SMMUv3 translation domains/stream tables and DMA enforcement for devices
+   behind an SMMU (PCIe/virtio-pci test path); see
+   [arm64 SMMU plan](../drivers/arm64-smmu.md).
+2. Virtio IRQ/feature work, PCIe enumeration and a reusable DMA/block
+   framework; replace the QEMU virt ACPI virtio fallback list with real
+   firmware/DSDT or PCIe discovery.
+3. Cache-maintenance and GICR affinity-mapping validation for AP startup on
+   real silicon.
+4. Physical arm64 qualification per `docs/hardware-validation.md` (including
+   Raspberry Pi 5 planning).
 
 Do not claim cross-architecture parity until the corresponding tests exist.
 
-## 6. Known gaps
+## 7. Known gaps
 
 - Fork shares pages read-only and copies on the first write (COW). Anonymous
   mappings are capped at 64 pages per mapping. Signals cover masks, pending
@@ -170,41 +241,53 @@ Do not claim cross-architecture parity until the corresponding tests exist.
 - The x86 process ABI suite is pinned to the BSP; arm64 runs the same suite on
   4 CPUs. Simultaneous fork/sleep/migration is not stress-tested.
 - Virtio-mmio is polled, single-queue and QEMU-focused; there is no generic
-  block IRQ/DMA framework.
-- QEMU `virt` assumptions are hard-coded in the HAL.
-- No arm64 ACPI/DTB, GICv3 or physical-hardware validation.
+  block IRQ/DMA framework. ACPI-only QEMU virt still uses the platform
+  default virtio-mmio window because the parser does not interpret DSDT AML.
+- QEMU `virt` defaults remain as a board description in `src/platform/` when
+  firmware provides no usable table; real boards need their own defaults or
+  complete firmware description (e.g., ACPI DSDT/PCIe enumeration for RPi5).
+- SMMUv3 translation/domain enforcement is not implemented; arm64 DMA still
+  assumes coherent pass-through devices. The QEMU virt machine SMMU applies to
+  the PCIe topology only, while the polled block driver uses virtio-mmio.
+- No physical-hardware validation yet (Raspberry Pi 5 plan is documented but
+  not executed).
 - Static-heap fallback remains for direct `-kernel` boot.
+- GICR frame selection uses CPU index × redistributor stride; MPIDR affinity
+  matching for sparse/non-linear affinity topologies is part of physical
+  hardware validation.
 
-## 7. Test evidence
+## 8. Test evidence
 
-- `make arm64-test`: QEMU `virt`, 4 CPUs, MMU identity translations, GICv2
-  timer ticks, SMP flow distribution, `init.elf` at EL0, the full
-  `procs` IPC/shared-memory/arena/time/preemption/fault demo, and the shared
-  process ABI suite (dynamic fd table with dup/dup2/fcntl and shared
-  open-file descriptions, mmap, file-backed mmap, COW fork, waitpid, exec,
-  signal masks/sigset, job control, process groups, SIGALRM timers, cap
-  transfer, service registry, ET_DYN load, churn, blocked-flow abort),
-  user-space init/service supervisor checks (`[init] PASS`, including paired
-  endpoint close/peer-death/tag, `[init] abi=OK`, service fail-closed checks,
-  `arm64 user: init.elf PASS`), the explicit compatibility policy marker
+- `make arm64-test`: QEMU `virt`, 4 CPUs, DTB platform discovery
+  (`source=dtb gic=v2 ... virtio=32`), MMU identity translations, GICv2 timer
+  ticks, SMP flow distribution, `init.elf` at EL0, the full `procs` demo and
+  shared process ABI suite, compatibility policy marker
   `arm64 compat: persona=supported linux-elf=unsupported a.out32=unsupported
-  guard=OK`, 4-CPU Serial/Parallel/shared-Fuel Flow checks (`arm64 smp
-  flow: serial=OK parallel=OK fuel=OK status=OK max=4 cpus=f`) and 422 core
-  checks (9 sections), PASS.
-- `make arm64-uefi-test`: AAVMF ISO, boot protocol v1, PMM, MMU, GICv2, timer
-  ticks, 4 CPUs, `hits=2/2/2/2`, `init.elf`, `procs` and the full ABI suite,
-  PASS.
-- `make arm64-disk-test`: direct boot with a virtio-mmio `disk-test.img` in
-  both legacy and modern transports; mounts `hd0p1` lfc1, `hd0p2` ext4 and
-  `hd0p3` NTFS and reads their files, PASS.
-- `make arm64-uefi-disk-test`: the same disk checks through the AAVMF ISO,
-  PASS.
+  guard=OK`, 4-CPU Serial/Parallel/shared-Fuel Flow checks, 422 core checks
+  (9 sections), and disk mounts, PASS.
+- `make arm64-gicv3-test`: QEMU `virt,gic-version=3`, DTB discovery
+  `gic=v3 ... gicr=0x80a0000 ... smmu=absent`, GICv3 timer ticks, SMP, full
+  ABI/procs/init/compat suite and disks, PASS.
+- `make arm64-smmu-test`: QEMU `virt,gic-version=3,iommu=smmuv3`, DTB
+  discovery `smmu=probed` (SMMUv3 IDR0/IDR1/IDR5 validated), full GICv3/SMP/
+  ABI/disk suite, PASS.
+- `make arm64-uefi-test`: AAVMF ISO, boot protocol v1, PMM, MMU, ACPI
+  discovery (`source=acpi gic=v2 smmu=absent`), GICv2 timer ticks, 4 CPUs,
+  `init.elf`, `procs` and full ABI suite, PASS.
+- `make arm64-uefi-smmu-test`: AAVMF ISO with
+  `virt,gic-version=3,iommu=smmuv3`, ACPI MADT GICv3 discovery and ACPI IORT
+  SMMUv3 base discovery (`source=acpi gic=v3 ... smmu=probed`), GICv3 timer
+  ticks, full suite, PASS.
+- `make arm64-disk-test` / `make arm64-uefi-disk-test`: virtio-mmio
+  `disk-test.img` legacy+modern transports, mounts `hd0p1` lfc1, `hd0p2` ext4
+  and `hd0p3` NTFS and reads their files, PASS.
+- Host `make test`: `platform discovery` test builds synthetic FDT (PL011,
+  GICv3, SMMUv3, memory, timer, PSCI SMC, virtio-mmio, 4 CPUs) and ACPI
+  (RSDP/XSDT/MADT/SPCR/IORT) tables, checks malformed/truncated rejection
+  without snapshot mutation, and verifies DTB > ACPI > defaults selection.
 - `make images`: arm64 IMG and ISO built; both boot under AAVMF.
-- Direct and UEFI boots report `mmu: 48-bit identity map enabled`,
-  `arm64 timer: gic=v2 ticks=9`, `arm64 smp: 3 application processor(s)
-  online, 4 cpu(s) total`, `arm64 user: init.elf PASS`, `arm64 procs: PASS`
-  and `arm64 compat: persona=supported linux-elf=unsupported a.out32=unsupported
-  guard=OK`. Ring-3 Linux ELF, Linux 1.0 a.out and 32-bit compatibility are
-  explicitly unsupported on arm64: x86-only sources are excluded, ENOSYS stubs
-  link in their place, the EL0 SVC handler rejects Linux-persona flows, and
-  `finte_usermode_linux_run()` returns `FINTE_ERR_NOSYS`.
+
+Ring-3 Linux ELF, Linux 1.0 a.out and 32-bit compatibility are explicitly
+unsupported on arm64: x86-only sources are excluded, ENOSYS stubs link in their
+place, the EL0 SVC handler rejects Linux-persona flows, and
+`finte_usermode_linux_run()` returns `FINTE_ERR_NOSYS`.

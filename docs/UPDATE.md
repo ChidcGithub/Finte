@@ -2,6 +2,38 @@
 
 Short notes only. GitHub releases carry the per-commit changes.
 
+## 2026-12-16 — Platform layer, arm64 DTB/ACPI discovery and GICv3 (Phase 5 T5.3)
+- Added `src/include/finte/platform.h` and `src/platform/`: fixed
+  `fplatform_info_t` snapshot, arm64 defaults, and bounded FDT/ACPI parsers.
+  FDT parses memory, PL011, GICv2/GICv3, SMMUv3, virtio-mmio, timer PPI,
+  PSCI method/IDs and CPU nodes; ACPI validates RSDP/XSDT/RSDT checksums and
+  parses MADT (GICD/GICC/GICR/CPUs), SPCR (PL011) and IORT (SMMUv3 base).
+  Discovery selects DTB > ACPI > QEMU virt defaults; parsers commit
+  atomically and reject malformed/truncated tables.
+- Relinked the arm64 kernel at `0x40200000` (UEFI loader updated) leaving a
+  2 MiB gap for QEMU's bare-metal DTB at `0x40000000`; direct ELF boot finds
+  the DTB at RAM base or in Linux-protocol `x0`, UEFI passes ACPI/DTB via
+  `fboot_info`. MMU/HAL/GIC/virtio-mmio/PSCI consume the platform snapshot;
+  hard-coded QEMU addresses moved out of the HAL/driver into platform
+  defaults and discovered virtio-mmio slots replace the fixed scan.
+- Moved the arm64 GIC/exception driver to `src/platform/arm64/gic.c` and
+  added GICv3 support: GICD ARE_NS/EnableGrp1NS, GICR wake/SGI-frame setup,
+  ICC system-register CPU interface, GICv3 SGIs and timer PPI; GICv2 path
+  preserved. `hal_timer_start_cpu()` accepts v2/v3 and PSCI uses
+  DTB-derived HVC/SMC and CPU_ON/SYSTEM_OFF IDs.
+- Moved the arm64 virtio-mmio block host from `src/arch/arm64/virtio_blk.c`
+  to `src/drivers/virtio_blk.c`; it enumerates the snapshot's virtio-mmio
+  regions instead of scanning a fixed QEMU window.
+- Added SMMUv3 discovery (DTB `arm,smmu-v3` and ACPI IORT type 4) plus
+  IDR0/IDR1/IDR5 probe (`src/platform/arm64/smmu.c`) and the arm64 SMMU
+  implementation plan in `docs/fnka/drivers/arm64-smmu.md`; translation
+  domains/DMA enforcement remain explicitly unimplemented and documented.
+- Added host `platform discovery` test (31 host tests total), new targets
+  `arm64-gicv3-test`, `arm64-smmu-test`, `arm64-uefi-smmu-test` (UEFI script
+  now covers ACPI GICv3+IORT SMMU), CI steps, and updated arm64/boot/memory/
+  interrupt/testing/driver/DMA/security/threat/hardware-validation/status/
+  README docs. SMMU probe tests are not DMA-confinement tests.
+
 ## 2026-12-16 — Linux compatibility runtime boundary and isolation (Phase 5 T5.2)
 - Moved the compatibility runtime out of core into `src/compat/`
   (`linux_persona.c`, `linux_x86_64.c`, `linux_stub.c`, `linux_guest.c`,

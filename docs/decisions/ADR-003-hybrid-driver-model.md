@@ -2,12 +2,16 @@
 
 - **Status:** Accepted architecture direction; implementation partial (v0.0.2)
 - **Date:** 2026-12-15
-- **Implementation note (T4.3):** the kernel device registry/manager now
+- **Implementation note (T4.3/T5.3):** the kernel device registry/manager now
   provides explicit `MMIO`/`IRQ`/`DMA`/`QUEUE`/`RESET` device capability grants
   and the QEMU `edu` driver host runs in ring 3 under x86 VT-d with fault and
-  restart containment (`make driver-test`). Most drivers remain kernel-resident,
-  no user-space device-manager service exists, and arm64 has no SMMU yet; the
-  context below records the pre-T4.3 starting point.
+  restart containment (`make driver-test`). Most drivers remain kernel-resident
+  and no user-space device-manager service exists. arm64 has bounded ACPI/DTB
+  platform discovery, GICv2/GICv3 and SMMUv3 discovery/ID probe
+  (`arm64-smmu-test`, `arm64-uefi-smmu-test`) but no SMMU translation domains
+  or DMA enforcement yet; see
+  [arm64-smmu.md](../fnka/drivers/arm64-smmu.md). The context below records the
+  pre-T4.3 starting point.
 - **Related:** [Driver contract](../fnka/drivers/driver-model.md), [Device model](../fnka/drivers/device-model.md), [DMA model](../fnka/drivers/dma-model.md), [Assessment](../architecture/assessment-and-plan.md)
 
 ## Context

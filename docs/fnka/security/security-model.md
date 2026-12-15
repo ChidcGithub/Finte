@@ -45,7 +45,7 @@
 | --- | --- |
 | Ring 3/EL0 → kernel syscall | x86_64 ring 3 and arm64 EL0; user pointers validated |
 | Kernel → firmware | Boot-time only; both UEFI loaders exit Boot Services |
-| Kernel → device | Kernel-critical drivers are in-kernel; x86 VT-d confines selected kernel DMA devices and claimed user-space device windows (QEMU edu driver host), arm64 has no SMMU/IOMMU yet |
+| Kernel → device | Kernel-critical drivers are in-kernel; x86 VT-d confines selected kernel DMA devices and claimed user-space device windows (QEMU edu driver host); arm64 discovers/probes SMMUv3 but has no SMMU translation/DMA enforcement yet |
 | Bootloader → kernel | Boot Protocol v1 validated by the kernel; Secure Boot signing/A-B update paths exist when keys are configured |
 | Flow → Flow | Capability and page-table isolation |
 | Service → service | Channels and explicit Arena caps |
@@ -151,7 +151,9 @@ map arbitrary physical memory or program arbitrary device registers.
   uses the provisional v0.1 rights vocabulary.
 - x86 VT-d protects selected kernel DMA devices (PCnet/AHCI/NVMe/xHCI) and
   claimed user-space driver windows (QEMU edu); other devices remain
-  pass-through and arm64 has no SMMU/IOMMU yet.
+  pass-through. arm64 discovers/probes SMMUv3 via DTB/IORT but translation
+  domains and DMA enforcement are not implemented yet, so arm64 devices remain
+  pass-through.
 - The first isolated user-space driver host drives only the allowlisted QEMU
   edu test device. Kernel-critical storage/network/input/console drivers remain
   kernel-resident; there is no user-space device-manager service, PCI I/O-port
@@ -161,9 +163,11 @@ map arbitrary physical memory or program arbitrary device registers.
   revocation/audit trail for device grants beyond state counters.
 - Secure Boot/signing and signed A/B update paths exist but depend on external
   production keys; local default builds are unsigned.
-- Boot Protocol v1 is validated and PMM consumes the memory map; ACPI/DTB
-  discovery is not yet parsed into a full platform/device model, and arm64
-  lacks ACPI/DTB/GICv3/SMMU support for physical hardware.
+- Boot Protocol v1 is validated and PMM consumes the memory map; arm64 parses
+  ACPI/DTB through bounded platform parsers into a fixed platform snapshot
+  (RAM/UART/GICv2/GICv3/timer/PSCI/SMMUv3-probe/virtio-mmio), while a full
+  device model (PCIe/DSDT/AML, stream-ID topology) and physical-hardware
+  validation remain open.
 - Compatibility runtimes are isolated under `src/compat/` with compile/persona
   guards: the Linux translator requires `FINTE_PERSONA_LINUX`; the x86_64
   ring-3 runtime routes file/process/memory operations through
@@ -188,7 +192,8 @@ map arbitrary physical memory or program arbitrary device registers.
 6. A queued message's attached nodes remain alive until delivery or release.
 7. A dead Flow's capabilities are dropped before final release.
 8. A claimed device behind x86 VT-d cannot access memory outside its granted
-   DMA/queue window; arm64 has no SMMU enforcement yet (documented gap).
+   DMA/queue window; arm64 has SMMUv3 discovery/probe only, with no SMMU
+   translation/DMA enforcement yet (documented gap).
 9. A user-space driver cannot claim/map MMIO, allocate DMA/queue or bind IRQs
    without the corresponding device capability authority.
 10. A released/faulted driver cannot retain DMA authority across restart (old

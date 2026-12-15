@@ -10,9 +10,12 @@ make images
 ```
 
 Write `build/finte.img` to a USB device (the disk image boots on BIOS and UEFI
-x86_64). For arm64, write `build/finte-arm64.img`; current arm64 physical boot
-still needs platform DTB support, so validated targets are x86_64 laptops and
-desktops with AHCI/ATA storage and legacy or UEFI serial/PS2 input.
+x86_64). For arm64, write `build/finte-arm64.img`; the kernel now discovers
+PL011/GICv2/GICv3/timer/PSCI/SMMUv3/RAM/virtio-mmio from DTB or ACPI with
+QEMU virt defaults as fallback, so physical arm64 validation is no longer
+blocked on platform discovery, but real-board firmware/UART/storage coverage
+and the RPi5 plan still need execution (QEMU remains the only validated arm64
+platform).
 
 For VMware, build a ready-to-open bundle:
 
@@ -63,6 +66,36 @@ device (`hd1`) for the swap test.
 - [ ] `shutdown` powers the machine off.
 - [ ] Capture the serial log and machine model/firmware version.
 
+## arm64 physical validation checklist (plan; not yet executed)
+
+QEMU validates the software paths; these items require real arm64 hardware
+(initial target: UEFI/ACPI arm64 board with PL011 console and a DTB-capable
+boot path; Raspberry Pi 5 bring-up needs its own firmware DTB/board notes
+because its memory/UART/PSCI topology differs from QEMU virt defaults):
+
+- [ ] Build `make images` and write `build/finte-arm64.img` to USB (or boot
+      `build/finte-arm64.iso`/UEFI media); confirm firmware loads
+      `EFI/FINTE/KERNEL.ELF`.
+- [ ] Capture the serial log. Confirm `arm64 platform: source=dtb` or
+      `source=acpi` (not `source=default`) and that model/UART/GICD/GICR/GICC/
+      CPU count/timer IRQ match the board manual/firmware tables.
+- [ ] Confirm `mmu: (39|48)-bit identity map enabled` and
+      `mmu: identity translations ok` with the board's actual UART address.
+- [ ] Confirm `arm64 timer: gic=v2` or `gic=v3` has nonzero ticks and that
+      `arm64 smp:` brings up all firmware-described CPUs (verify PSCI method
+      HVC vs SMC from `/psci` or ACPI FADT). If GICv3 APs fail, verify the
+      GICR frame ordering vs MPIDR affinity topology.
+- [ ] If the board has an SMMU, confirm `smmu=probed`; remember DMA
+      enforcement is not implemented yet, so devices are still pass-through.
+- [ ] Attach block storage supported on that platform (virtio-mmio on QEMU;
+      PCIe/AHCI or USB on real boards requires the corresponding driver/bus
+      work) and verify `disks`/`mount`/read/write.
+- [ ] Run the kernel self-check/selftest and the init/service supervisor flow;
+      verify PSCI system-off/reboot behavior and watchdog/reset recovery.
+- [ ] Record board model, firmware version, DTB/ACPI source, GIC version,
+      CPU count, console output and any cache-maintenance/GICR/PSCI quirks in
+      the results table below.
+
 ## Recorded results
 
 | Platform | Firmware | Result | Notes |
@@ -71,7 +104,11 @@ device (`hd1`) for the swap test.
 | QEMU q35 (OVMF, AHCI) | OVMF | PASS | `make qemu-uefi-test`, `make qemu-uefi-disk-test` |
 | QEMU q35 + NVMe (UEFI) | OVMF | PASS | `make nvme-test`: mount lfc1, read/write/sync |
 | QEMU q35 + xHCI USB2 | OVMF | PASS | `make xhci-test`: USB keyboard `uname`, USB storage mount/read/write |
-| QEMU virt (AAVMF) | AAVMF | PASS | `make arm64-test`, `make arm64-uefi-test` |
+| QEMU virt (direct DTB, GICv2) | QEMU | PASS | `make arm64-test`: DTB discovery, GICv2 timer, 4-CPU SMP, init/procs/ABI, disks |
+| QEMU virt,gic-version=3 (direct DTB) | QEMU | PASS | `make arm64-gicv3-test`: GICv3 discovery/timer/4-CPU SMP/full suite |
+| QEMU virt,gic-version=3,iommu=smmuv3 (direct DTB) | QEMU | PASS | `make arm64-smmu-test`: `smmu=probed`, full GICv3/SMP/ABI/disk suite |
+| QEMU virt (AAVMF, ACPI GICv2) | AAVMF | PASS | `make arm64-uefi-test`: ACPI MADT discovery, PMM/MMU/4-CPU/ABI |
+| QEMU virt,gic-version=3,iommu=smmuv3 (AAVMF) | AAVMF | PASS | `make arm64-uefi-smmu-test`: ACPI GICv3 MADT + IORT SMMUv3 probe, full suite |
 | VMware Workstation, 2 vCPU | VMware UEFI | PASS | `Finte-UEFI.vmx`: `[hw] PASS`, 422 checks, procs/user OK |
 | Physical x86_64 | user hardware | PASS | `hwtest` passed on real hardware (user-reported) |
-| Physical arm64 | | blocked | Needs DTB/ACPI platform discovery |
+| Physical arm64 / Raspberry Pi 5 | | pending | Checklist above; discovery/GICv3 implemented, physical hardware not yet executed |

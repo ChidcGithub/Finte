@@ -268,7 +268,7 @@ Next stages / partial items:
 
 ## 11. Test evidence
 
-- `src/tests/test_main.c`: 30 host tests, including `flow/thread split`,
+- `src/tests/test_main.c`: 31 host tests, including `flow/thread split`,
   `flow lifecycle`, `flow threads/fuel`, `flow suspend/cancel` and
   `flow groups`; they verify Serial non-overlap, Parallel overlap, shared
   capability context, shared Fuel/epoch math, join codes and deadlock
