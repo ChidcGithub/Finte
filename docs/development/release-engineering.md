@@ -32,7 +32,10 @@ Before merging a change:
 1. **Builds:** host (`make all` where applicable), x86_64 BIOS/UEFI kernel,
    arm64 kernel/UEFI where affected, and native user archive/apps where affected
    build without new warnings.
-2. **Core tests:** `make test` and `./build/finte selfcheck` pass.
+2. **Core tests and docs:** `make test`, `./build/finte selfcheck` and
+   `make docs-check` pass (the docs gate checks governance files, ADRs,
+   status-matrix rows, host test count, stale claims, platform-layer address
+   boundaries and relative Markdown links).
 3. **Affected QEMU tests:** run the relevant targets from `README.md`/`Makefile`
    — at minimum `abi-test`, `usersh-test`, `aout-test`, `linux-test`,
    `qemu-test`, `qemu-uefi-test`, `sdk-test`, and `arm64-test` for broad changes; disk,
@@ -55,11 +58,31 @@ Before merging a change:
   `finte.exe` (Windows host), and signed media when `SB_KEY`/`SB_CERT` secrets
   are configured.
 - Ensure CI covers all five test layers required by the architecture plan:
-  unit, kernel, integration, compatibility, and stress/negative tests. A test
-  that only runs on one CPU/architecture must be labelled accordingly.
-- Host sanitizer/assertion builds (ASan/UBSan where feasible), ELF/boot/disk
-  parser fuzz harnesses, and lock-order assertions are target additions; do not
-  claim they exist until wired into CI.
+  - **Unit:** `make test` (31 host tests, including PMM churn/fragmentation
+    and platform parser tests) and `./build/finte selfcheck` (422 core checks
+    in 9 sections on the host).
+  - **Kernel/ABI:** `make abi-test`, `make usersh-test`, `make init-test`,
+    `make sdk-test` (ABI negotiation/packaged SDK), and the arm64 kernel boot,
+    UEFI and GICv3/SMMU3-probe targets (`make arm64-test`,
+    `make arm64-uefi-test`, `make arm64-gicv3-test`, `make arm64-smmu-test`,
+    `make arm64-uefi-smmu-test`, plus disk tests).
+  - **Integration:** `make qemu-test`, `make qemu-uefi-test`, disk/filesystem
+    (`ext4-write-test`, `ntfs-write-test`, `qemu-ntfs-write-test`,
+    `fat-test`, `journal-test`, `capacity-test`), network, account, recovery,
+    update, installer, NVMe, xHCI, IOMMU and driver-host tests.
+  - **Compatibility:** `make linux-test` (musl/pthread/futex/network matrix and
+    `linux_negative.elf`) and `make aout-test` (Linux 1.0 a.out fixtures and
+    bad-entry rejection).
+  - **Negative/stress:** malformed ELF/DTB/ACPI rejection, namespace escape/
+    write denial, service auth denial, injected shell pipe/fork failures,
+    restricted device claims and unmapped-DMA VT-d fault/restart tests, plus
+    PMM churn/fragmentation. Broad sustained SMP stress/lockdep and sanitizer
+    builds remain target additions; do not claim they exist until wired into CI.
+  A test that only runs on one CPU/architecture must be labelled accordingly.
+- `make docs-check` runs in CI as the documentation/status-matrix gate; it
+  validates required governance documents, ADR presence, status rows, current
+  host test count, stale-claim removal, platform-address boundaries and
+  relative links.
 
 ## Signing, updates and recovery
 

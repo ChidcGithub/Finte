@@ -103,3 +103,7 @@ architecture plan. They do not authorize a broad rewrite of working code.
 4. Keep comments focused on invariants, ownership, and failure semantics; do
    not leave undocumented hidden coupling between locks, wait queues, or
    object lifetimes.
+5. Run `make docs-check` for documentation/status consistency and update
+   ADRs/contracts when decisions or limits change. Keep platform/board
+   addresses in `src/platform/` discovery/defaults, not in arch HAL/driver
+   code (`tools/check_docs.py` enforces the arm64 QEMU-address rule).

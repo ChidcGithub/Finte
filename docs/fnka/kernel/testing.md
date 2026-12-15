@@ -28,17 +28,19 @@ a named platform.
 | Level | Purpose | Current examples |
 | --- | --- | --- |
 | Compile-time | Types, warnings, architecture builds | `make all`, `make images`, `build-win.bat` |
+| Documentation gate | Governance files, ADRs, status matrix, test-count/stale-claim/platform-layering checks, links | `make docs-check` |
 | Unit tests | Objects, caps, queues, allocators, boot protocol, PMM, address spaces, Flow execution model, platform FDT/ACPI parsers | `make test` (31 host tests) |
 | Kernel self-tests | Controlled kernel environment | 422 checks, 9 sections |
-| QEMU boot tests | Startup, shell, exceptions, timers | `make qemu-test`, `make qemu-uefi-test` |
-| Integration tests | Userland, IPC, storage, drivers | `make qemu-disk-test`, `procs`, `services` |
-| Stress tests | Concurrency, allocation pressure, repeated teardown | PMM churn/fragmentation host test; no SMP allocator stress suite |
-| Hardware qualification | Selected physical systems | not started |
+| QEMU boot tests | Startup, shell, exceptions, timers, platform discovery/GIC/SMMU probe | `make qemu-test`, `make qemu-uefi-test`, `make arm64-test`, `make arm64-gicv3-test`, `make arm64-smmu-test`, `make arm64-uefi-test`, `make arm64-uefi-smmu-test` |
+| Integration tests | Userland, IPC, storage, drivers | `make qemu-disk-test`, `procs`, `services`, arm64 disk tests |
+| Stress/negative tests | Concurrency, allocation pressure, repeated teardown, malformed input, denial paths | PMM churn/fragmentation host test, malformed ELF/DTB/ACPI, namespace/auth/device denials, VT-d fault/restart; no sustained SMP/lockdep suite |
+| Hardware qualification | Selected physical systems | x86_64 bare metal/VMware recorded; arm64 checklist pending |
 
 ## 3. Current commands
 
 ```bash
 make test                 # 31 host tests
+make docs-check           # documentation governance, ADR/status/claim/link consistency gate
 make selfcheck            # 422 core checks (9 sections) on the host
 make qemu-test            # BIOS boot and CLI checks
 make qemu-uefi-test       # UEFI/OVMF boot and CLI checks

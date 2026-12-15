@@ -52,6 +52,9 @@ a named platform. "Boots in QEMU AArch64 `virt`" is a narrower claim than
 Flow Group is an optional organization layer:
 [concepts/flow-group.md](concepts/flow-group.md).
 
+Governance: [decision records](../decisions/), [coding standards](../development/coding-standards.md)
+and [release engineering](../development/release-engineering.md).
+
 ## Current baseline
 
 - Version: `0.0.2`, built as `0.0.2-<short commit>`.

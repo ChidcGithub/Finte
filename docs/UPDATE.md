@@ -2,6 +2,25 @@
 
 Short notes only. GitHub releases carry the per-commit changes.
 
+## 2026-12-16 — Governance completion and CI regression gates (Phase 5 T5.4)
+- Added ADR-004 (namespace-bound filesystem authority and user-space FS
+  service) and ADR-005 (compatibility runtime boundary/architecture policy),
+  and referenced all ADRs, coding standards, release-engineering and
+  hardware-validation docs from README and the FNKA contract index.
+- Added `tools/check_docs.py` / `make docs-check` and a CI step validating
+  required governance/contract files, ADR headings/status, README references,
+  FNKA status labels/matrix rows, current host test count against the source
+  table, stale-claim removal, platform-address layering (QEMU addresses only
+  in `src/platform/`), and relative documentation links.
+- Documented the five CI test layers (unit, kernel/ABI, integration,
+  compatibility, negative/stress) with concrete targets in release
+  engineering, added coding-standard/docs-gate notes, and added arm64 GICv3 /
+  SMMUv3 / UEFI-SMMU tests to CI alongside the existing matrix.
+- Reconciled status/limits across arm64, memory, boot, interrupt, driver/DMA/
+  SMMU, security/threat, testing, hardware-validation, README and status docs;
+  SMMU translation/DMA enforcement, physical arm64 qualification, writable FS
+  service delegation and broad SMP stress remain explicitly open.
+
 ## 2026-12-16 — Platform layer, arm64 DTB/ACPI discovery and GICv3 (Phase 5 T5.3)
 - Added `src/include/finte/platform.h` and `src/platform/`: fixed
   `fplatform_info_t` snapshot, arm64 defaults, and bounded FDT/ACPI parsers.

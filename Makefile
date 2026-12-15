@@ -100,7 +100,7 @@ ARM64_OBJ := $(patsubst %.c,$(BUILD)/arm64/obj/%.o,$(ARM64_SRC)) \
              $(BUILD)/arm64/obj/src/arch/arm64/initrd_blob.o
 
 .PHONY: all host kernel kernel-elf image uefi bootloader initrd test selfcheck \
-        bench demo compat qemu qemu-uefi qemu-uefi-test qemu-kernel qemu-test \
+        bench demo compat docs-check qemu qemu-uefi qemu-uefi-test qemu-kernel qemu-test \
         disk-image disk-test qemu-disk-test qemu-uefi-disk-test \
         qemu-uefi-disk-iommu-test journal-test \
         ext4-write-test ntfs-write-test qemu-ntfs-write-test net-test \
@@ -818,6 +818,9 @@ $(BUILD)/finte-arm64.iso: $(BUILD)/esp-arm64.img tools/mkiso.py
 
 test: host
 	./$(BUILD)/finte test
+
+docs-check:
+	$(PYTHON) tools/check_docs.py
 
 selfcheck: host
 	./$(BUILD)/finte selfcheck

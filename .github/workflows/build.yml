@@ -94,6 +94,8 @@ jobs:
         run: |
           make test
           ./build/finte selfcheck
+      - name: Check documentation governance and consistency
+        run: make docs-check
       - name: Run Linux static musl test
         run: make linux-test
       - name: Run multi-user account test

@@ -88,7 +88,8 @@ make iso            # both ISO images only
 make user           # build native user apps + build/libfinte.a (packed into the initrd)
 make sdk            # assemble packaged native SDK (headers, x86_64/arm64 libs, linker scripts, examples)
 make sdk-test       # compile SDK example (both arches) and run shell-less x86_64 QEMU ABI probe
-make test           # 30 extended core self-tests
+make test           # 31 extended core self-tests
+make docs-check     # documentation/ADR/status-matrix/link/claim governance gate
 make selfcheck      # startup POST/self-check suite
 make qemu           # BIOS boot, serial console (4 CPUs by default)
 make qemu-uefi      # UEFI/OVMF boot, serial console
@@ -620,7 +621,7 @@ The performance argument is structural: handles are direct indexes, capability c
   `libc.so.4.5.23`.
 - Host simulator on Linux (ucontext) and Windows (fibers).
 - Startup POST (9 POST checks) and 422 core checks in the kernel.
-- 30 extended self-tests, BIOS/UEFI CLI boot tests, lfc1/ext4/NTFS/FAT32 disk
+- 31 extended self-tests, BIOS/UEFI CLI boot tests, lfc1/ext4/NTFS/FAT32 disk
   tests, writable lfc1 persistence, ext4 writes checked with `e2fsck`, FAT32
   writes checked with `fsck.fat`, TCP over a PCI PCnet NIC in QEMU,
   timer-preemption, boot protocol v1, ring-3 tests,
@@ -811,6 +812,8 @@ run-gui.ps1          windowed QEMU launcher for Windows (BIOS/UEFI)
 ## Documentation
 
 - [FNKA contracts](docs/fnka/README.md) — normative Flow/Thread, capability, Fuel, Channel, Arena and kernel contracts.
+- [Decision records](docs/decisions/) — ADR-001 Flow abstraction, ADR-002 capability security, ADR-003 hybrid driver model, ADR-004 namespace-bound filesystem service, ADR-005 compatibility runtime boundary.
+- [Coding standards](docs/development/coding-standards.md) and [release engineering](docs/development/release-engineering.md) — kernel change rules, test layers and release acceptance gates.
 - [Finte updates](docs/UPDATE.md) — short changelog; GitHub releases hold per-commit notes.
 - [Disk manager](docs/disk.md) — block devices, MBR/GPT, NTFS/ext4/lfc1, and the lfc1 format.
 - [Architecture](docs/architecture.md) — objects, flows, scheduling, boot path, design trade-offs.
@@ -818,6 +821,7 @@ run-gui.ps1          windowed QEMU launcher for Windows (BIOS/UEFI)
 - [Native user library](docs/userlib.md) — strings, stdio, malloc, pipes, process wrappers, crt0 and limits.
 - [Capabilities and services](docs/services.md) — namespace/path boundaries, capability passing, fork/exec inheritance and the service registry.
 - [Architecture assessment](docs/architecture/assessment-and-plan.md) and [implementation status](docs/architecture/implementation-status.md) — review, roadmap and what has landed.
+- [Hardware validation](docs/hardware-validation.md) — QEMU/physical checklist and recorded results.
 - [Linux persona](docs/compat.md) — x86_64 ELF and Linux 1.0 a.out syscall coverage, semantics, limits.
 - [Performance](docs/performance.md) — methodology, numbers, what is and isn't measured.
 - [Bootloader](docs/bootloader.md) — own BIOS/UEFI boot path, hybrid image, Rufus.

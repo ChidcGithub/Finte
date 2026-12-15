@@ -7,8 +7,9 @@
   Execution Model** (T3.1/T3.2), **Phase 4 T4.1-T4.4** user-space
   init/service supervisor, filesystem service, driver host/device manager and
   IPC endpoint/discovery improvements, and **Phase 5 T5.1-T5.2** native
-  ABI v1.0/SDK stabilization, compatibility-runtime isolation and **T5.3**
-  arm64 platform discovery/GICv3/SMMUv3-probe work. Unsupported
+  ABI v1.0/SDK stabilization, compatibility-runtime isolation, **T5.3**
+  arm64 platform discovery/GICv3/SMMUv3-probe work and **T5.4** governance
+  ADRs/documentation consistency gate/CI test-layer mapping. Unsupported
   architecture-specific behavior, SMMU DMA enforcement, physical arm64
   qualification and partial user-ABI exposure remain documented as limits.
 
@@ -92,6 +93,15 @@
 | GICv2/GICv3 support | Extended GIC driver for discovered bases/version/timer hwirq: GICv2 distributor/CPU interface/enable/targets; GICv3 GICD ARE_NS/EnableGrp1NS (preserve DS), GICR `WAKER` wake, SGI-frame group/priority/enable setup, ICC system-register CPU interface (`ICC_SRE_EL1`/`PMR`/`CTLR`/`BPR1`/`IGRPEN1`/`IAR1`/`EOIR1`/`SGI1R_EL1`), GICv3 SGI IPI and timer PPI handling. `hal_timer_start_cpu()` accepts v2 or v3. | `src/platform/arm64/gic.c`, `src/arch/arm64/hal_arm64.c` | `arm64-gicv3-test` (DTB GICv3 timer ticks=9, 4-CPU SMP, full ABI suite); `arm64-uefi-smmu-test` (ACPI MADT GICv3 timer ticks=9, 4-CPU SMP, full ABI suite); GICv2 regressions `arm64-test`/`arm64-uefi-test`. |
 | SMMUv3 discovery/probe and plan | Added `src/platform/arm64/smmu.c`: validates discovered SMMUv3 IDR0/IDR1/IDR5 and records `smmu_probed`/IDR snapshot; fail-closed on degenerate ID blocks. Added `docs/fnka/drivers/arm64-smmu.md` describing target stream-table/stage-2/queue/device-manager contract and QEMU/physical test plan. Translation domains/DMA enforcement are explicitly **not** implemented yet. | `src/platform/arm64/smmu.c`, `src/include/finte/platform.h`, `docs/fnka/drivers/arm64-smmu.md` | `arm64-smmu-test` (DTB `smmu=probed`) and `arm64-uefi-smmu-test` (ACPI IORT `smmu=probed`); default configs assert `smmu=absent`; docs/status honest about remaining DMA gap. |
 | Tests, scripts, CI and docs | Added host `platform discovery` test (31 host tests total), new QEMU scripts `tools/qemu_arm64_platform_test.sh` and UEFI script env switches for machine/GIC/SMMU/log, Makefile targets `arm64-gicv3-test`, `arm64-smmu-test`, `arm64-uefi-smmu-test`, CI steps; updated arm64/boot/memory/interrupt/testing/driver/DMA/SMMU/security/threat/hardware-validation/status/README/UPDATE docs and loader address references. Kernel self-check remains 9 sections/422 checks. | `src/tests/test_main.c`, `tools/qemu_arm64_platform_test.sh`, `tools/qemu_arm64_uefi_test.sh`, `Makefile`, `.github/workflows/build.yml`, `docs/**`, `README.md` | All verification commands below executed. |
+
+## Implemented in this pass — Phase 5 T5.4 governance completion and CI regression gates
+
+| Area | Change | Key files | Verification |
+| --- | --- | --- | --- |
+| Governance decisions and references | Added ADR-004 (namespace-bound filesystem authority + user-space filesystem service) and ADR-005 (compatibility runtime boundary and architecture policy), complementing ADR-001 Flow, ADR-002 capability security and ADR-003 hybrid driver model. README and `docs/fnka/README.md` now reference the ADRs, coding standards, release engineering and hardware-validation contract. | `docs/decisions/ADR-004-namespace-filesystem-service.md`, `docs/decisions/ADR-005-compatibility-runtime.md`, `README.md`, `docs/fnka/README.md` | `make docs-check`; ADR status/heading checks and README reference checks. |
+| Documentation consistency gate | Added `tools/check_docs.py` and `make docs-check` (+ CI step): verifies required governance/contract files exist, ADR headings/status, README governance references, FNKA status labels and matrix rows, current host test count against `src/tests/test_main.c`, stale claim removal, arm64/driver platform-address layering, and relative Markdown links. | `tools/check_docs.py`, `Makefile`, `.github/workflows/build.yml` | `make docs-check`: `docs consistency check: OK`; linked files/rows/claims verified. |
+| CI test-layer gates and release procedure | Documented the five required CI layers (unit, kernel/ABI, integration, compatibility, negative/stress) mapped to concrete Make targets in `docs/development/release-engineering.md`, added coding-standard enforcement notes, and extended CI with `docs-check` plus arm64 GICv3/SMMU3/UEFI-SMMU discovery targets. | `docs/development/release-engineering.md`, `docs/development/coding-standards.md`, `docs/fnka/kernel/testing.md`, `.github/workflows/build.yml` | `make test` (31), `make selfcheck` (9 sections/422), `make docs-check`, x86/arm64 QEMU regression runs below. |
+| Status matrix and limits reconciliation | Updated arm64/discovery/GICv3/SMMU-probe/platform-layer claims across arm64, boot, memory, interrupt, driver/DMA/SMMU, security/threat, testing, hardware-validation, README and status docs; SMMU translation/DMA enforcement, physical arm64 qualification, writable FS service delegation and broader SMP stress remain explicitly open. | `docs/**`, `README.md`, `docs/UPDATE.md` | Docs gate + executed verification block. |
 
 ## Previously implemented (retained)
 
@@ -220,6 +230,9 @@ make arm64-uefi-smmu-test
 
 make account-test
   account isolation test: OK
+
+make docs-check
+  docs consistency check: OK
 ```
 
 ## Still open / planned (not claimed complete)
@@ -300,5 +313,8 @@ make account-test
   ELF/a.out and still partly separate from Flow capability accounting. The
   default interactive image keeps the kernel shell as recovery/debug CLI; the
   init-test/driver-test images prove shell-less init startup.
-- **Governance:** further ADRs, doc reconciliation, coding-standard enforcement
-  checks and negative/stress CI expansion remain in the assessment plan.
+- **Governance:** ADR-001..005, coding standards, release engineering,
+  hardware-validation checklist and `make docs-check` are in place and wired
+  into README/CI. Remaining governance/CI expansion: optional ASan/UBSan
+  builds, parser fuzz harnesses, lock-order assertions, broad sustained SMP
+  stress/lockdep and periodic status-matrix review as features land.
