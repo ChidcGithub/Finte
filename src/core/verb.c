@@ -85,6 +85,12 @@ static fret_t verb_cap_drop(fflow_t *f, const uint64_t args[6])
     return rc < 0 ? finte_ret(rc, 0) : finte_ret_ok(0);
 }
 
+static fret_t verb_cap_revoke(fflow_t *f, const uint64_t args[6])
+{
+    int rc = finte_cap_revoke(f, (uint16_t)args[0]);
+    return rc < 0 ? finte_ret(rc, 0) : finte_ret_ok(0);
+}
+
 static fret_t verb_cap_grant(fflow_t *f, const uint64_t args[6])
 {
     fcap_t target;
@@ -383,6 +389,7 @@ static const verb_handler_t verb_table[FINTE_VERB__COUNT] = {
     [FINTE_VERB_CAP_DUP] = verb_cap_dup,
     [FINTE_VERB_CAP_DROP] = verb_cap_drop,
     [FINTE_VERB_CAP_GRANT] = verb_cap_grant,
+    [FINTE_VERB_CAP_REVOKE] = verb_cap_revoke,
     [FINTE_VERB_CHAN_SEND] = verb_chan_send,
     [FINTE_VERB_CHAN_RECV] = verb_chan_recv,
     [FINTE_VERB_CHAN_INFO] = verb_chan_info,
@@ -510,6 +517,12 @@ fret_t fx_cap_grant(fflow_t *f, uint16_t flow_cap, uint16_t src_cap,
 {
     uint64_t args[6] = { flow_cap, src_cap, rights, 0, 0, 0 };
     return finte_syscall(f, FINTE_VERB_CAP_GRANT, args);
+}
+
+fret_t fx_cap_revoke(fflow_t *f, uint16_t cap)
+{
+    uint64_t args[6] = { cap, 0, 0, 0, 0, 0 };
+    return finte_syscall(f, FINTE_VERB_CAP_REVOKE, args);
 }
 
 fret_t fx_flow_info(fflow_t *f, fflow_info_t *out)

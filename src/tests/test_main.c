@@ -56,6 +56,50 @@ static void test_handles(void)
     CHECK(ch2 != ch);
     CHECK(finte_node_type(ch2) == FINTE_NODE_CHANNEL);
     CHECK(finte_node_type(ch) == FINTE_NODE_FREE);
+
+    /* Resource-bound namespace views normalize paths and reject escapes. */
+    fhandle_t ns = finte_namespace_create_at("view", "/mnt/data");
+    CHECK(ns != FINTE_HANDLE_NONE);
+    const char *root = NULL;
+    char ns_name[FINTE_NAME_MAX];
+    CHECK_OK(finte_namespace_lookup(ns, &root, ns_name, sizeof(ns_name)));
+    CHECK(root && finte_strcmp(root, "/mnt/data") == 0);
+    CHECK(finte_strcmp(ns_name, "view") == 0);
+    char resolved[64];
+    CHECK(finte_namespace_resolve_path(root, "/file.txt", resolved,
+                                       sizeof(resolved)) == 0);
+    CHECK(finte_strcmp(resolved, "/mnt/data/file.txt") == 0);
+    CHECK(finte_namespace_resolve_path(root, "sub//file", resolved,
+                                       sizeof(resolved)) == 0);
+    CHECK(finte_strcmp(resolved, "/mnt/data/sub/file") == 0);
+    CHECK(finte_namespace_resolve_path(root, "../escape", resolved,
+                                       sizeof(resolved)) != 0);
+    CHECK(finte_namespace_resolve_path("/", "/hello.txt", resolved,
+                                       sizeof(resolved)) == 0);
+    CHECK(finte_strcmp(resolved, "/hello.txt") == 0);
+    fflow_t *ns_holder = flow_with_handle("ns-holder", NULL, 1024);
+    CHECK(ns_holder != NULL);
+    int ncap = finte_cap_install(ns_holder, ns, FINTE_R_READ | FINTE_R_WRITE);
+    CHECK(ncap >= 0);
+    CHECK(finte_cap_mask_type(ns_holder, FINTE_NODE_NAMESPACE,
+                              FINTE_R_READ) == 1);
+    CHECK(ns_holder->caps[ncap].rights == FINTE_R_READ);
+    CHECK(finte_cap_drop_index(ns_holder, (uint16_t)ncap) == 0);
+    CHECK(finte_node_type(ns) == FINTE_NODE_FREE);
+
+    /* Open file handles follow renames and are invalidated on unlink rather
+     * than silently retargeting a newly created pathname. */
+    ffile_t *ftmp = &finte_core.files[0];
+    finte_memset(ftmp, 0, sizeof(*ftmp));
+    ftmp->in_use = 1;
+    ftmp->backend = 1;
+    ftmp->rights = FINTE_R_READ;
+    finte_strlcpy(ftmp->path, "/mnt/old", sizeof(ftmp->path));
+    finte_file_notify_rename("/mnt/old", "/mnt/new");
+    CHECK(finte_strcmp(ftmp->path, "/mnt/new") == 0);
+    finte_file_notify_unlink("/mnt/new");
+    CHECK(ftmp->deleted == 1);
+    finte_memset(ftmp, 0, sizeof(*ftmp));
 }
 
 static void test_cap_rights(void)
@@ -65,6 +109,7 @@ static void test_cap_rights(void)
     fflow_t *f = flow_with_handle("reader", NULL, 1024);
     CHECK(f != NULL);
 
+    CHECK(finte_cap_install(f, console, FINTE_R_SEND) == FINTE_ERR_PERM);
     int rd = finte_cap_install(f, console, FINTE_R_READ);
     int wr = finte_cap_install(f, console, FINTE_R_WRITE);
     CHECK(rd == 0);
@@ -81,6 +126,23 @@ static void test_cap_rights(void)
     CHECK_OK(fx_cap_drop(f, (uint16_t)rd));
     CHECK_ERR(fx_cap_drop(f, (uint16_t)rd), FINTE_ERR_NOENT);
     CHECK_OK(fx_cap_dup(f, (uint16_t)wr, FINTE_R_WRITE));
+
+    /* Revocation advances the object epoch; other copies become stale while
+     * the caller's control capability stays usable. */
+    fhandle_t rch = finte_channel_create("revoke", 1);
+    fflow_t *rv = flow_with_handle("revoker", NULL, 1024);
+    CHECK(rch != FINTE_HANDLE_NONE && rv != NULL);
+    if (rch && rv) {
+        int a = finte_cap_install(rv, rch,
+                                  FINTE_R_SEND | FINTE_R_CONTROL);
+        int b = finte_cap_install(rv, rch,
+                                  FINTE_R_SEND | FINTE_R_CONTROL);
+        CHECK(a == 0 && b == 1);
+        CHECK_OK(fx_cap_revoke(rv, (uint16_t)a));
+        fcap_info_t ri;
+        CHECK_OK(fx_cap_info(rv, (uint16_t)a, &ri));
+        CHECK_ERR(fx_cap_info(rv, (uint16_t)b, &ri), FINTE_ERR_NOENT);
+    }
 }
 
 static void test_cap_grant(void)
@@ -111,6 +173,37 @@ static void test_cap_grant(void)
     fcap_info_t info;
     CHECK_OK(fx_cap_info(receiver, 0, &info));
     CHECK(info.rights == FINTE_R_READ);
+
+    /* Service discovery is scoped by the caller's namespace capability. */
+    fhandle_t nsa = finte_namespace_create_at("svc-a", "/");
+    fhandle_t nsb = finte_namespace_create_at("svc-b", "/other");
+    fhandle_t svc_ch = finte_channel_create("svc-scope", 1);
+    fflow_t *pa = flow_with_handle("svc-pa", NULL, 1024);
+    fflow_t *pb = flow_with_handle("svc-pb", NULL, 1024);
+    fflow_t *pc = flow_with_handle("svc-pc", NULL, 1024);
+    CHECK(nsa && nsb && svc_ch && pa && pb && pc);
+    if (nsa && nsb && svc_ch && pa && pb && pc) {
+        CHECK(finte_cap_install(pa, nsa, FINTE_R_READ) == 0);
+        CHECK(finte_cap_install(pb, nsa, FINTE_R_READ) == 0);
+        CHECK(finte_cap_install(pc, nsb, FINTE_R_READ) == 0);
+        CHECK(finte_cap_install(pa, svc_ch,
+                                FINTE_R_SEND | FINTE_R_RECV |
+                                    FINTE_R_GRANT) == 1);
+        fproc_t proc_a = {0};
+        fproc_t proc_b = {0};
+        fproc_t proc_c = {0};
+        proc_a.pid = 901;
+        proc_a.flow = pa;
+        proc_b.pid = 902;
+        proc_b.flow = pb;
+        proc_c.pid = 903;
+        proc_c.flow = pc;
+        CHECK(finte_service_register(&proc_a, "scoped", 1) == 0);
+        CHECK(finte_service_lookup(&proc_b, "scoped") >= 0);
+        CHECK(finte_service_lookup(&proc_c, "scoped") < 0);
+        finte_service_owner_exit(proc_a.pid);
+        CHECK(finte_service_count() == 0);
+    }
 }
 
 static void test_channel_fifo(void)
@@ -187,7 +280,8 @@ static void test_channel_caps(void)
     CHECK(ch && file && tx && rx);
     CHECK(finte_cap_install(tx, ch, FINTE_R_SEND) == 0);
     CHECK(finte_cap_install(rx, ch, FINTE_R_RECV) == 0);
-    int file_cap = finte_cap_install(tx, file, FINTE_R_READ);
+    int file_cap = finte_cap_install(tx, file,
+                                     FINTE_R_READ | FINTE_R_GRANT);
     CHECK(file_cap == 1);
 
     fmsg_t msg;

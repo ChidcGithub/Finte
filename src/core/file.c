@@ -91,6 +91,9 @@ int64_t finte_file_handle_read(fhandle_t h, void *buf, size_t len)
     if (!f || !(f->rights & FINTE_R_READ)) {
         return FINTE_ERR_PERM;
     }
+    if (f->deleted) {
+        return FINTE_ERR_NOENT;
+    }
     if (f->backend) {
         int64_t n = finte_disk_read(f->path, f->offset, buf, len);
         if (n > 0) {
@@ -116,6 +119,9 @@ int64_t finte_file_handle_write(fhandle_t h, const void *buf, size_t len)
     if (!f || !(f->rights & FINTE_R_WRITE) || !f->backend) {
         return FINTE_ERR_PERM;
     }
+    if (f->deleted) {
+        return FINTE_ERR_NOENT;
+    }
     int64_t n = finte_disk_write(f->path, f->offset, buf, len);
     if (n >= 0) {
         f->offset += (uint64_t)n;
@@ -132,6 +138,9 @@ int64_t finte_file_handle_read_at(fhandle_t h, uint64_t offset, void *buf,
     ffile_t *f = file_get(h);
     if (!f || !(f->rights & FINTE_R_READ)) {
         return FINTE_ERR_PERM;
+    }
+    if (f->deleted) {
+        return FINTE_ERR_NOENT;
     }
     if (f->backend) {
         return finte_disk_read(f->path, offset, buf, len);
@@ -153,6 +162,9 @@ int64_t finte_file_handle_write_at(fhandle_t h, uint64_t offset,
     ffile_t *f = file_get(h);
     if (!f || !(f->rights & FINTE_R_WRITE) || !f->backend) {
         return FINTE_ERR_PERM;
+    }
+    if (f->deleted) {
+        return FINTE_ERR_NOENT;
     }
     int64_t n = finte_disk_write(f->path, offset, buf, len);
     if (n > 0 && offset + (uint64_t)n > f->size) {
@@ -180,6 +192,9 @@ int64_t finte_file_handle_size(fhandle_t h)
     if (!f) {
         return FINTE_ERR_INVAL;
     }
+    if (f->deleted) {
+        return FINTE_ERR_NOENT;
+    }
     if (f->backend) {
         fdfs_stat_t st;
         int rc = finte_disk_stat(f->path, &st);
@@ -198,4 +213,64 @@ int finte_file_handle_close(fhandle_t h)
     }
     finte_node_unref(h);
     return 0;
+}
+
+static int path_matches(const char *path, const char *prefix, size_t plen)
+{
+    if (finte_strncmp(path, prefix, plen) != 0) {
+        return 0;
+    }
+    return path[plen] == 0 || path[plen] == '/';
+}
+
+static void rewrite_path(char *dst, size_t cap, const char *path,
+                         const char *from, const char *to)
+{
+    size_t flen = finte_strlen(from);
+    if (!path_matches(path, from, flen)) {
+        return;
+    }
+    const char *suffix = path + flen;
+    if (!*suffix) {
+        finte_strlcpy(dst, to, cap);
+        return;
+    }
+    if (finte_format(dst, cap, "%s%s", to, suffix) < 0) {
+        finte_strlcpy(dst, to, cap);
+    }
+}
+
+void finte_file_notify_rename(const char *from, const char *to)
+{
+    if (!from || !to || from[0] != '/' || to[0] != '/') {
+        return;
+    }
+    size_t flen = finte_strlen(from);
+    for (uint32_t i = 0; i < FINTE_MAX_FILES; i++) {
+        ffile_t *f = &finte_core.files[i];
+        if (!f->in_use || !f->backend || !path_matches(f->path, from, flen)) {
+            continue;
+        }
+        char updated[FDISK_PATH_MAX];
+        rewrite_path(updated, sizeof(updated), f->path, from, to);
+        finte_strlcpy(f->path, updated, sizeof(f->path));
+    }
+}
+
+void finte_file_notify_unlink(const char *path)
+{
+    if (!path || path[0] != '/') {
+        return;
+    }
+    size_t plen = finte_strlen(path);
+    for (uint32_t i = 0; i < FINTE_MAX_FILES; i++) {
+        ffile_t *f = &finte_core.files[i];
+        if (!f->in_use || !f->backend) {
+            continue;
+        }
+        if (finte_strcmp(f->path, path) == 0 ||
+            path_matches(f->path, path, plen)) {
+            f->deleted = 1;
+        }
+    }
 }

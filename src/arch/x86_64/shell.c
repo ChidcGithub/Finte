@@ -2448,7 +2448,8 @@ void finte_shell_run(const fboot_info_t *bi)
         }
         sh_puts("[usersh] starting sh.elf in ring 3\n");
         char *shargv[] = { (char *)"sh", NULL };
-        int urc = finte_usermode_run_args_as("sh.elf", 0, 0, 1, shargv);
+        int urc = finte_usermode_run_role("sh.elf", 0, 0,
+                                          FPROC_ROLE_SHELL, 1, shargv);
         (void)finte_disk_sync();
         sh_printf("[usersh] sh exited (%s)\n", finte_disk_error(urc));
         sh_puts("falling back to kernel shell\n");

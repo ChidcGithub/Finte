@@ -256,7 +256,8 @@ static void st_channels(void)
 
     fhandle_t file = finte_file_create("st-cap-file", "CAP", 3);
     ST(file != FINTE_HANDLE_NONE);
-    int file_cap = finte_cap_install(tx, file, FINTE_R_READ);
+    int file_cap = finte_cap_install(tx, file,
+                                     FINTE_R_READ | FINTE_R_GRANT);
     ST(file_cap >= 0);
     fmsg_t cm;
     finte_memset(&cm, 0, sizeof(cm));

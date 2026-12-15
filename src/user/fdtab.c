@@ -17,6 +17,8 @@
 #define SYS_EXIT 60
 #define SYS_FCNTL 72
 #define SYS_SLEEP 201
+#define SYS_CAP_MASK_TYPE 35
+#define CAP_TYPE_CONSOLE 1
 
 #define F_DUPFD 0
 #define F_GETFD 1
@@ -139,6 +141,32 @@ static int read_one(int fd, unsigned char expect)
     unsigned char c = 0;
     long n = sc(SYS_READ, fd, (long)&c, 1);
     return n == 1 && c == expect;
+}
+
+/* A malformed native ELF must be rejected without replacing the caller. */
+static int malformed_elf_test(const char *root)
+{
+    char path[64];
+    int len = make_path(path, root, "bad_elf");
+    static const unsigned char bad_elf[32] = {
+        0x7f, 'E', 'L', 'F', 2, 1, 1, 0,
+        0, 0, 0, 0, 0, 0, 0, 0,
+        0x7f, 0xff, 0xff, 0xff, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0
+    };
+    int fd = (int)sc(SYS_OPEN, (long)path,
+                     FPROC_OPEN_WRITE | FPROC_OPEN_CREATE | FPROC_OPEN_TRUNC,
+                     len);
+    if (fd < 0) {
+        return 0;
+    }
+    long put = sc(SYS_WRITE_FD, fd, (long)bad_elf, (long)sizeof(bad_elf));
+    sc(SYS_CLOSE, fd, 0, 0);
+    if (put != (long)sizeof(bad_elf)) {
+        return 0;
+    }
+    long rc = sc(SYS_EXEC, (long)path, len, 0);
+    return rc < 0;
 }
 
 static unsigned char pipe_buf[4096];
@@ -380,13 +408,18 @@ void _start(void)
         }
         sc(SYS_CLOSE, fd, 0, 0);
         int disk_ok = disk_table_test(roots[i]);
+        int elf_ok = malformed_elf_test(roots[i]);
         print(disk_ok ? "[fdtab] disk=OK\n" : "[fdtab] disk=FAIL\n");
-        ok = ok && disk_ok;
+        print(elf_ok ? "[fdtab] elf=OK\n" : "[fdtab] elf=FAIL\n");
+        ok = ok && disk_ok && elf_ok;
         break;
     }
 
     print(ok ? "[fdtab] OK\n" : "[fdtab] FAIL\n");
-    sc(SYS_EXIT, ok ? 0 : 1, 0, 0);
+    /* Once the console capability is masked off, console output must fail. */
+    int masked = sc(SYS_CAP_MASK_TYPE, CAP_TYPE_CONSOLE, 0, 0) >= 0;
+    int denied = sc(SYS_WRITE, (long)"x", 1, 0) < 0;
+    sc(SYS_EXIT, ok && masked && denied ? 0 : 1, 0, 0);
     for (;;) {
     }
 }

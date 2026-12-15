@@ -42,10 +42,10 @@
 
 | Boundary | Current status |
 | --- | --- |
-| Ring 3 → kernel syscall | x86_64 only; user pointers validated |
+| Ring 3/EL0 → kernel syscall | x86_64 ring 3 and arm64 EL0; user pointers validated |
 | Kernel → firmware | Boot-time only; both UEFI loaders exit Boot Services |
-| Kernel → device | In-kernel drivers; no IOMMU |
-| Bootloader → kernel | Two handoff formats; boot data only partially validated |
+| Kernel → device | In-kernel drivers; x86 VT-d protects selected DMA devices, arm64 has no SMMU/IOMMU yet |
+| Bootloader → kernel | Boot Protocol v1 validated by the kernel; Secure Boot signing/A-B update paths exist when keys are configured |
 | Flow → Flow | Capability and page-table isolation |
 | Service → service | Channels and explicit Arena caps |
 | Kernel → userland | Native ABI not stable |
@@ -90,36 +90,52 @@ map arbitrary physical memory or program arbitrary device registers.
   so stale handles fail.
 - **Node reference counting.** Caps, queued messages and scheduler ownership
   retain objects.
-- **Ring-3 isolation on x86_64.** Private PML4, supervisor-only low identity
-  map, user window above 4 GiB.
-- **User-pointer validation.** The x86 copy path checks the user range, page
-  presence and write permission.
+- **User-mode isolation.** x86_64 uses private PML4 roots with a supervisor-only
+  low identity map; arm64 uses per-process TTBR0 roots/ASIDs and EL0. Code is
+  W^X (`finte_as_map` rejects write+execute unless the historical a.out loader
+  opts in).
+- **User-pointer validation.** Native/Linux copy-in/out paths validate user
+  ranges, page presence and write permission before copying.
 - **Per-CPU TSS/GDT.** User processes can run on APs without sharing a single
   TSS.
-- **Capability-scoped Arenas.** Page ranges are reserved and mapped only with a
-  scoped writable capability.
-- **Channel attachment references.** Queued messages retain their attached
-  nodes.
+- **Capability masks, transfer checks and node-wide revocation.** Install
+  validates per-object masks; channel attachments and service registration
+  require `FINTE_R_GRANT`; `CAP_REVOKE` advances the object epoch; console,
+  signal/kill, swapon and dynsvc paths require capabilities/session authority.
+- **Namespace-bound path views.** Namespace capabilities own a root view;
+  paths normalize below that root, reject `..`, and require read/write rights.
+  Startup roles grant read-only namespace to ordinary native apps, write to the
+  shell, and explicit control to admin/test launchers.
+- **Resource-bound file operations.** Open file handles follow renames and are
+  invalidated on unlink instead of retargeting a new pathname.
 - **Watchdog.** Three abnormal events lead to panic and power-off.
-- **No ambient path namespace in the core.** Paths belong to the persona.
+- **No ambient path namespace in the core.** Paths are resolved by a helper
+  layer through a resource-bound namespace capability, not by the core object
+  table.
 
 ## 6. Current limitations
 
-- No transitive capability revocation or revocation domains.
-- No capability move/transfer semantics.
-- No per-object rights mask; rights are enforced per verb.
-- No IOMMU or DMA isolation.
-- No user-space drivers or IRQ/MMIO capabilities.
-- No signed boot or Secure Boot integration; the UEFI loaders are unsigned.
-- The boot memory map/ACPI/DTB are validated but not yet consumed by the
-  allocator or device model. x86 UEFI has no native USB-HID input.
-- The Linux persona runs in the kernel.
+- No transitive capability revocation or revocation domains; `CAP_REVOKE` is
+  node-wide.
+- No capability move semantics; attachments/grant copy with `FINTE_R_GRANT`.
+- Per-object masks are validated on install, but the capability ABI still
+  uses the provisional v0.1 rights vocabulary.
+- x86 VT-d protects selected DMA devices (PCnet/AHCI/NVMe/xHCI); other devices
+  are pass-through and arm64 has no SMMU/IOMMU yet.
+- No user-space drivers or IRQ/MMIO/DMA capability objects yet; all drivers
+  remain kernel-resident.
+- Secure Boot/signing and signed A/B update paths exist but depend on external
+  production keys; local default builds are unsigned.
+- Boot Protocol v1 is validated and PMM consumes the memory map; ACPI/DTB
+  discovery is not yet parsed into a full platform/device model, and arm64
+  lacks ACPI/DTB/GICv3/SMMU support for physical hardware.
+- The kernel-resident Linux compatibility surfaces remain separate from the
+  native Flow capability table in part; arm64 has no Linux `svc` personality.
 - The global core lock serializes verbs; a blocking or long-running verb can
-  affect other CPUs.
-- No audit log beyond counters.
-- Fixed user virtual layout; no ASLR or KASLR.
-- No side-channel mitigations (cache, timing, speculation).
-- Physical x86_64 validation has passed; arm64 hardware qualification remains.
+  affect other CPUs, and lock-order stress coverage is limited.
+- No audit log beyond counters; fixed pools/user virtual layout; no KASLR or
+  side-channel mitigations.
+- Physical x86_64 validation has passed; physical arm64 qualification remains.
 
 ## 7. Security invariants
 

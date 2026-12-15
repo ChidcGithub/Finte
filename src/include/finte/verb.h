@@ -32,7 +32,8 @@ enum {
     FINTE_VERB_FLOW_WAIT = 20,
     FINTE_VERB_CHAN_CLOSE = 21,
     FINTE_VERB_FILE_WRITE = 22,
-    FINTE_VERB__COUNT = 23
+    FINTE_VERB_CAP_REVOKE = 23,
+    FINTE_VERB__COUNT = 24
 };
 
 typedef struct fcap_info {
@@ -61,6 +62,10 @@ int64_t finte_file_handle_write_at(fhandle_t h, uint64_t offset,
 int finte_file_handle_seek(fhandle_t h, uint64_t off);
 int64_t finte_file_handle_size(fhandle_t h);
 int finte_file_handle_close(fhandle_t h);
+/* Keep open file handles attached to the same logical object across namespace
+ * mutations (and make unlinked handles fail rather than retarget a new file). */
+void finte_file_notify_rename(const char *from, const char *to);
+void finte_file_notify_unlink(const char *path);
 
 typedef struct fflow_info {
     uint64_t handle;
@@ -102,6 +107,7 @@ fret_t fx_cap_dup(fflow_t *f, uint16_t cap, uint32_t rights);
 fret_t fx_cap_drop(fflow_t *f, uint16_t cap);
 fret_t fx_cap_grant(fflow_t *f, uint16_t flow_cap, uint16_t src_cap,
                     uint32_t rights);
+fret_t fx_cap_revoke(fflow_t *f, uint16_t cap);
 fret_t fx_flow_info(fflow_t *f, fflow_info_t *out);
 fret_t fx_flow_fuel(fflow_t *f, uint32_t *out);
 fret_t fx_flow_wait(fflow_t *f, uint16_t flow_cap);

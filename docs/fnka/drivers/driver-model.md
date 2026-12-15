@@ -27,17 +27,20 @@ Every kernel-resident driver increases the trusted computing base.
 | Driver | Placement | Notes |
 | --- | --- | --- |
 | Legacy ATA PIO | Kernel | BIOS/SeaBIOS path |
-| AHCI | Kernel | q35/UEFI path, DMA command lists |
-| UEFI firmware Block I/O | Kernel, inactive | Only if a producer sets `fw_services`; current loaders exit |
+| AHCI / NVMe | Kernel | q35/UEFI path, DMA command lists; optional x86 VT-d protections |
+| xHCI USB | Kernel | Boot HID keyboard and USB BOT storage on x86 UEFI; optional VT-d protection |
+| Virtio-mmio | Kernel | arm64 QEMU virt legacy/modern block; no IOMMU/SMMU |
+| PCnet NIC | Kernel | Polled x86 PCI network driver; optional VT-d protection |
 | Disk manager / partitions | Kernel | MBR/GPT parsing |
-| lfc1 / ext4 / NTFS | Kernel | Filesystem implementations |
+| lfc1 / ext4 / NTFS / FAT32 | Kernel | Filesystem implementations |
 | Console / serial / GOP | Kernel | Early output and shell |
-| Input (PS/2, COM1) | Kernel | Shell input; firmware ConIn inactive |
-| USB storage | Firmware Block I/O | No native USB stack |
+| Input (PS/2, COM1, xHCI boot HID) | Kernel | Shell input; firmware ConIn inactive |
+| Firmware Block I/O | Kernel, inactive | Only if a producer sets `fw_services`; current loaders exit |
 
 There is no user-space driver, no driver registry, no device manager and no
-MMIO/IRQ/DMA capability grant. The current position is a deliberate bootstrap
-stage, not the target.
+MMIO/IRQ/DMA capability grant. x86 VT-d currently confines DMA windows for
+selected devices; other devices remain pass-through and arm64 has no SMMU yet.
+The current position is a deliberate bootstrap stage, not the target.
 
 ## 3. Target placement
 
@@ -151,14 +154,15 @@ different call and IPC mechanisms.
 
 - All drivers are in the kernel.
 - No MMIO/IRQ/DMA capability model.
-- No IOMMU.
+- x86 VT-d protects selected DMA devices only; no complete IOMMU policy and no
+  arm64 SMMU/IOMMU.
 - No user-space driver host.
 - No device manager or hotplug.
 - No driver restart or recovery framework.
 - The x86 UEFI path exits firmware services; storage uses AHCI, polled NVMe
   and xHCI USB mass storage, input uses PS/2/serial or the xHCI boot keyboard.
   USB3 SuperSpeed companion descriptors and hubs remain unsupported.
-- No native USB stack.
+- No general native USB stack beyond the xHCI boot/storage path.
 
 ## 9. Open questions
 

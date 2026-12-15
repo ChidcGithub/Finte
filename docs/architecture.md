@@ -693,27 +693,19 @@ page-table backends:
   TPIDR_EL1 context (arm64). The process ABI suite is pinned to the BSP on
   x86_64 and runs 4 CPUs on arm64.
 
-The native user ABI is `int 0x80` with `rax` as the call number:
-
-| call | number | behavior |
-| --- | --- | --- |
-| `write` | 1 | copy a validated buffer to the console |
-| `getpid` | 39 | per-process PID |
-| `exit` | 60 | terminate the process and return to the shell |
-| `time` | 200 | monotonic nanoseconds from `hal_now_ns()` |
-| `sleep` | 201 | block the flow until the deadline; the timer tick wakes sleepers |
-| `yield` | 202 | round-robin yield |
-| `ipc_send` | 210 | send up to 48 bytes through a `SEND` capability |
-| `ipc_recv` | 211 | block for a message through a `RECV` capability |
-| `shm_addr` | 220 | return the process's shared-page VA |
-| `arena_map` | 230 | map a page-scoped arena cap at its fixed VA |
-| `socket` | 240 | allocate a TCP or UDP socket (`AF_INET`, `SOCK_STREAM`/`SOCK_DGRAM`) |
-| `connect` | 241 | connect a socket to a 16-byte `sockaddr_in` |
-| `send` | 242 | socket send; `read`/`write` also work on socket fds |
-| `recv` | 243 | socket receive; `close`/`dup` use the normal descriptor table |
-| `bind` | 244 | bind a TCP or UDP socket to a local port |
-| `sendto` | 245 | send a UDP datagram to a `sockaddr_in` |
-| `recvfrom` | 246 | receive a UDP datagram and its source address |
+The native user ABI is `int 0x80` (x86_64) or `svc #0` (arm64) with the call
+number in `rax`/`x8`; the current syscall table, capability checks and library
+wrappers are documented in [abi.md](abi.md), [userlib.md](userlib.md),
+[services.md](services.md) and `src/include/finte/process.h`. The surface
+includes validated console I/O, `open/read/write/close/lseek`, `mmap`/`munmap`,
+`fork`/`exec_args`/`waitpid`, `pipe`/`dup`/`dup2`/`fcntl`, signals/timers,
+`kill` with signal-capability/relationship checks, IPC/channel code, socket
+calls, capability drop/mask syscalls (34/35), namespace view resolution, shared
+memory/arena mapping, time/sleep/yield, and service registration/lookup.
+`exec` replaces the user image with W^X validation; startup roles grant
+role-specific namespace and console capabilities. See [userlib.md](userlib.md)
+for native library limits and [services.md](services.md) for capability,
+namespace and service semantics.
 
 The Linux personality additionally exposes `listen` (50), `accept` (43) and
 `accept4` (288); the native ABI has no listener syscall yet.
@@ -757,16 +749,19 @@ firmware-call window. Platform-specific boot data and UEFI hooks live in
 - **No path resolution.** A handle is an index; a cap is an index plus a rights mask.
 - **Bounded object tables.** No global lock, no allocator on lookup.
 - **O(1) run queues.** Intrusive FIFO lists, not a red-black tree scan.
-- **No fork/COW.** Spawn is an object allocation, a stack/context setup, and a queue insertion.
+- **No kernel-thread-per-process spawn cost.** Kernel flow spawn is an object
+  allocation, stack/context setup and queue insertion; user processes add
+  demand-paged address spaces and COPY-ON-WRITE fork when needed.
 - **Fixed messages.** Channel send copies 48 bytes into a ring; no allocation, no fragmentation.
 - **Bulk by capability.** Payloads stay in arenas; the kernel does not copy megabytes.
 - **Persona opt-in.** Native flows pay nothing for Linux compatibility; the translator only runs when a flow is marked Linux.
 - **Fuel caps tails.** A misbehaving flow is throttled at slice granularity instead of running to completion.
 
 The trade-offs are equally explicit: preemptive but coarse-grained SMP (a
-global core lock), static flow affinity, one shared user address space, static
-table limits, copy-on-write lfc1 with incremental sync, and a small Linux
-subset.
+global core lock), static flow affinity, fixed-size process tables and mapping
+budgets, copy-on-write lfc1 with incremental sync, an x86-only Linux/a.out
+compatibility path, and kernel-resident drivers with no user-space driver
+framework yet.
 These are the boundaries of v0.0.2, not accidents.
 
 ## 15. Comparison with Linux

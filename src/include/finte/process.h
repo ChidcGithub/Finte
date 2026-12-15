@@ -86,6 +86,9 @@
 #define FPROC_SYS_MADVISE      28
 #define FPROC_SYS_DUP          32
 #define FPROC_SYS_DUP2         33
+#define FPROC_SYS_CAP_DROP     34
+#define FPROC_SYS_CAP_MASK_TYPE 35
+#define FPROC_CAP_TYPE_NAMESPACE 7
 #define FPROC_SYS_GETITIMER    36
 #define FPROC_SYS_ALARM        37
 #define FPROC_SYS_SETITIMER    38
@@ -230,6 +233,9 @@ struct fproc {
     uint8_t stop_acked;
     uint8_t cont_pending;
     uint8_t abi32; /* x86 compatibility-mode Linux process (a.out) */
+    uint8_t orphan;
+    uint8_t resources_released;
+    uint8_t console_required;
     uint64_t timer_expire_ns;   /* absolute; 0 = disarmed */
     uint64_t timer_interval_ns; /* 0 = one-shot */
     uint64_t vtimer_left_ns;    /* ITIMER_VIRTUAL remaining CPU time */
@@ -259,6 +265,7 @@ struct fproc {
     struct fproc *parent;
     struct fproc *children;
     struct fproc *next_sibling;
+    struct fproc *next_orphan;
 };
 
 struct fproc_arch_ops {
@@ -401,6 +408,19 @@ void finte_process_signal_check(fproc_t *p, void *frame);
 int finte_proc_signal_pending(const fproc_t *p);
 void finte_proc_timer_tick(void);
 void finte_proc_cpu_tick(uint64_t ns, int user);
+/* Explicit startup authorization roles. Ordinary native apps receive only a
+ * read-only root namespace; interactive shells get write access; admin/test
+ * launchers can request control authority (swap, etc.); the Linux runtime
+ * policy is explicit and separate from native app policy. */
+typedef enum {
+    FPROC_ROLE_APP = 0,
+    FPROC_ROLE_SHELL = 1,
+    FPROC_ROLE_ADMIN = 2,
+    FPROC_ROLE_LINUX = 3
+} fproc_role_t;
+
+int finte_usermode_run_role(const char *name, uint32_t uid, uint32_t gid,
+                            int role, int argc, char *const argv[]);
 int finte_usermode_run(const char *name);
 int finte_usermode_run_args(const char *name, int argc, char *const argv[]);
 int finte_usermode_linux_run(const char *name);
@@ -416,5 +436,9 @@ int finte_proc_demo(void);
 int finte_proc_abi_test(void);
 int finte_proc_churn(uint32_t count);
 void finte_proc_abort(fproc_t *p);
+void finte_proc_on_exit(fproc_t *p);
+void finte_proc_reap_orphans(void);
+void finte_proc_fd_notify_rename(const char *from, const char *to);
+void finte_proc_fd_notify_unlink(const char *path);
 
 #endif /* FINTE_PROCESS_H */

@@ -15,6 +15,28 @@ void finte_chan_release_queue(fchan_t *ch)
     if (!ch) {
         return;
     }
+    /* Wake and detach any blocked send/receive waiters before the ring is
+     * cleared and the channel slot is reused. */
+    fthread_t *wake_send = ch->wait_send;
+    fthread_t *wake_recv = ch->wait_recv;
+    ch->wait_send = NULL;
+    ch->wait_recv = NULL;
+    while (wake_send) {
+        fthread_t *next = wake_send->wait_next;
+        wake_send->wait_next = NULL;
+        wake_send->wait_chan = NULL;
+        wake_send->wait_send = 0;
+        finte_sched_wake_thread(wake_send);
+        wake_send = next;
+    }
+    while (wake_recv) {
+        fthread_t *next = wake_recv->wait_next;
+        wake_recv->wait_next = NULL;
+        wake_recv->wait_chan = NULL;
+        wake_recv->wait_send = 0;
+        finte_sched_wake_thread(wake_recv);
+        wake_recv = next;
+    }
     for (uint16_t i = 0; i < ch->count; i++) {
         uint16_t idx = (uint16_t)((ch->head + i) % ch->capacity);
         for (uint8_t c = 0; c < ch->qcap_count[idx]; c++) {
@@ -53,7 +75,7 @@ fret_t finte_chan_send(fflow_t *f, uint16_t cap, fmsg_t *msg, uint32_t flags)
      * enqueued after an arbitrary wait. */
     fcap_t attach[FINTE_MSG_CAPS];
     for (uint8_t i = 0; i < msg->cap_count; i++) {
-        int r = finte_cap_check(f, msg->caps[i], 0, &attach[i]);
+        int r = finte_cap_check(f, msg->caps[i], FINTE_R_GRANT, &attach[i]);
         if (r < 0) {
             return finte_ret(r, 0);
         }
@@ -165,6 +187,28 @@ fret_t finte_chan_recv(fflow_t *f, uint16_t cap, fmsg_t *out, uint32_t flags)
     return finte_ret_ok(0);
 }
 
+void finte_chan_close_by_handle(fhandle_t h)
+{
+    fnode_t *n = finte_node_get(h);
+    if (!n || n->type != FINTE_NODE_CHANNEL) {
+        return;
+    }
+    fchan_t *ch = &finte_core.channels[n->index];
+    ch->closed = 1;
+    while (ch->wait_recv) {
+        fthread_t *w = wait_pop(&ch->wait_recv);
+        if (w) {
+            finte_sched_wake_thread(w);
+        }
+    }
+    while (ch->wait_send) {
+        fthread_t *w = wait_pop(&ch->wait_send);
+        if (w) {
+            finte_sched_wake_thread(w);
+        }
+    }
+}
+
 fret_t finte_chan_close(fflow_t *f, uint16_t cap)
 {
     if (!f) {
@@ -179,20 +223,6 @@ fret_t finte_chan_close(fflow_t *f, uint16_t cap)
     if (!n || n->type != FINTE_NODE_CHANNEL) {
         return finte_ret(FINTE_ERR_TYPE, 0);
     }
-    fchan_t *ch = &finte_core.channels[n->index];
-    ch->closed = 1;
-
-    while (ch->wait_recv) {
-        fthread_t *w = wait_pop(&ch->wait_recv);
-        if (w) {
-            finte_sched_wake_thread(w);
-        }
-    }
-    while (ch->wait_send) {
-        fthread_t *w = wait_pop(&ch->wait_send);
-        if (w) {
-            finte_sched_wake_thread(w);
-        }
-    }
+    finte_chan_close_by_handle(c.handle);
     return finte_ret_ok(0);
 }

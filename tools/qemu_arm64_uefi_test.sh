@@ -65,6 +65,10 @@ if ! grep -Fq '[fdtab] pipe=OK' "$LOG"; then
     echo "missing: event-driven pipe wait test"
     ok=0
 fi
+if ! grep -Fq '[fdtab] elf=OK' "$LOG"; then
+    echo "missing: malformed ELF rejection test"
+    ok=0
+fi
 
 if [ "$ok" -eq 1 ]; then
     echo "arm64 UEFI test: OK"

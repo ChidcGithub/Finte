@@ -89,6 +89,8 @@ fhandle_t finte_node_alloc(uint16_t type, uint32_t index, uint32_t aux)
         n->refs = 0;
         n->index = index;
         n->aux = aux;
+        n->epoch = 0;
+        n->reserved = 0;
         cpu->node_hint = (i + 1u) % FINTE_MAX_NODES;
         return finte_handle_make(i, n->gen);
     }
@@ -147,6 +149,15 @@ static void release_dir(fnode_t *n)
     d->in_use = 0;
 }
 
+static void release_namespace(fnode_t *n)
+{
+    fnamespace_t *ns = &finte_core.namespaces[n->index];
+    ns->in_use = 0;
+    ns->self = FINTE_HANDLE_NONE;
+    ns->name[0] = 0;
+    ns->root[0] = 0;
+}
+
 /* Indexed by FINTE_NODE_*; console and free nodes need no cleanup. */
 static void (*const release_ops[])(fnode_t *) = {
     [FINTE_NODE_CHANNEL] = release_channel,
@@ -154,6 +165,7 @@ static void (*const release_ops[])(fnode_t *) = {
     [FINTE_NODE_FLOW] = release_flow,
     [FINTE_NODE_FILE] = release_file,
     [FINTE_NODE_DIR] = release_dir,
+    [FINTE_NODE_NAMESPACE] = release_namespace,
 };
 
 void finte_node_release(fnode_t *n)
@@ -170,6 +182,8 @@ void finte_node_release(fnode_t *n)
     n->refs = 0;
     n->index = 0;
     n->aux = 0;
+    n->epoch = 0;
+    n->reserved = 0;
     n->gen++;
     if (n->gen == 0) {
         n->gen = 1;
@@ -294,10 +308,110 @@ fhandle_t finte_file_create(const char *name, const void *data, size_t size)
     return FINTE_HANDLE_NONE;
 }
 
+int finte_namespace_resolve_path(const char *root, const char *path,
+                                 char *out, size_t cap)
+{
+    if (!root || !*root || root[0] != '/' || !path || !out || cap < 2) {
+        return -1;
+    }
+    /* Normalize root and path as a single absolute path rooted at root. */
+    char combined[FDISK_PATH_MAX * 2];
+    size_t used = 0;
+    const char *parts[2] = { root, path };
+    for (int part = 0; part < 2; part++) {
+        const char *s = parts[part];
+        if (part == 1 && !*s) {
+            continue;
+        }
+        while (*s) {
+            while (*s == '/') {
+                s++;
+            }
+            if (!*s) {
+                break;
+            }
+            const char *start = s;
+            while (*s && *s != '/') {
+                s++;
+            }
+            size_t len = (size_t)(s - start);
+            if (len == 1 && start[0] == '.') {
+                continue;
+            }
+            if (len == 2 && start[0] == '.' && start[1] == '.') {
+                return -1;
+            }
+            if (used + 1u + len >= sizeof(combined)) {
+                return -1;
+            }
+            combined[used++] = '/';
+            for (size_t i = 0; i < len; i++) {
+                combined[used++] = start[i];
+            }
+        }
+    }
+    if (used == 0) {
+        combined[used++] = '/';
+    }
+    combined[used] = 0;
+    if (used >= cap) {
+        return -1;
+    }
+    finte_memcpy(out, combined, used + 1u);
+    return 0;
+}
+
+fhandle_t finte_namespace_create_at(const char *name, const char *root_path)
+{
+    char root[FDISK_PATH_MAX];
+    const char *source = (root_path && *root_path) ? root_path : "/";
+    if (finte_namespace_resolve_path("/", source, root, sizeof(root)) != 0) {
+        return FINTE_HANDLE_NONE;
+    }
+    for (uint32_t i = 0; i < FINTE_MAX_NAMESPACES; i++) {
+        fnamespace_t *ns = &finte_core.namespaces[i];
+        if (ns->in_use) {
+            continue;
+        }
+        finte_memset(ns, 0, sizeof(*ns));
+        ns->in_use = 1;
+        finte_strlcpy(ns->name, name ? name : "namespace", sizeof(ns->name));
+        finte_strlcpy(ns->root, root, sizeof(ns->root));
+        fhandle_t h = finte_node_alloc(FINTE_NODE_NAMESPACE, i, 0);
+        if (!finte_handle_valid(h)) {
+            finte_memset(ns, 0, sizeof(*ns));
+            return FINTE_HANDLE_NONE;
+        }
+        ns->self = h;
+        return h;
+    }
+    return FINTE_HANDLE_NONE;
+}
+
 fhandle_t finte_namespace_create(const char *name)
 {
-    (void)name;
-    return finte_node_alloc(FINTE_NODE_NAMESPACE, 0, 0);
+    return finte_namespace_create_at(name, "/");
+}
+
+fret_t finte_namespace_lookup(fhandle_t ns, const char **root_out,
+                              char *name_out, size_t name_cap)
+{
+    fnode_t *n = finte_node_get(ns);
+    if (!n || n->type != FINTE_NODE_NAMESPACE ||
+        n->index >= FINTE_MAX_NAMESPACES) {
+        return finte_ret(FINTE_ERR_TYPE, 0);
+    }
+    fnamespace_t *obj = &finte_core.namespaces[n->index];
+    if (!obj->in_use) {
+        return finte_ret(FINTE_ERR_NOENT, 0);
+    }
+    if (root_out) {
+        *root_out = obj->root;
+    }
+    if (name_out && name_cap) {
+        finte_strlcpy(name_out, obj->name, name_cap);
+    }
+    return finte_ret_ok(0);
 }
 
 fhandle_t finte_dir_create(const char *name)

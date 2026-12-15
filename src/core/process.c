@@ -65,9 +65,13 @@ typedef struct demo_shm {
 } demo_shm_t;
 
 static fproc_t *g_procs[FPROC_MAX_PROCS];
+static fproc_t *g_orphans;
 static uint32_t g_next_pid = 1;
 static uint32_t g_live_spaces;
 static volatile int g_proc_lock;
+
+static void proc_maps_release(fproc_t *p);
+static void proc_fds_release(fproc_t *p);
 
 /* Copy-on-write registry: physical page -> (spaces mapping it, original
  * protection). Pages are shared read-only on clone; the first write makes a
@@ -287,7 +291,12 @@ static void proc_unlock(uint64_t flags)
     hal_irq_restore(flags);
 }
 
-static int proc_namespace_allowed(fproc_t *p, uint32_t need);
+static int proc_namespace_root(fproc_t *p, uint32_t need,
+                               const char **root_out);
+static int proc_resolve_path(fproc_t *p, uint32_t need, const char *path,
+                             char *full, size_t cap);
+static int proc_grant_namespace_view(fproc_t *p, const char *name,
+                                     const char *root, uint32_t rights);
 
 /* Return true when the process has a pending signal or termination/stop
  * request that should interrupt a blocking helper syscall. SIGCHLD is not
@@ -329,23 +338,68 @@ static int proc_clone_flow_caps(fflow_t *dst, const fflow_t *src)
     return 0;
 }
 
-/* The kernel/shell launcher grants a root namespace capability to a new
- * process. Path helpers (open/stat) only work while a namespace cap with the
- * required rights is installed; the capability is inherited by fork/exec. */
-static int proc_grant_namespace(fproc_t *p)
+/* The kernel/shell launcher grants a namespace view capability to a new
+ * process. Path helpers (open/stat/exec) only work while a namespace cap
+ * with the required rights is installed; fork/exec inherit it. */
+static int proc_grant_namespace_view(fproc_t *p, const char *name,
+                                     const char *root, uint32_t rights)
 {
     if (!p || !p->flow) {
         return -1;
     }
-    fhandle_t ns = finte_namespace_create("root");
+    fhandle_t ns = finte_namespace_create_at(name, root);
     if (!finte_handle_valid(ns)) {
         return -1;
     }
-    int slot = finte_cap_install(p->flow, ns,
-                                 FINTE_R_READ | FINTE_R_WRITE);
+    int slot = finte_cap_install(p->flow, ns, rights);
     if (slot < 0) {
         finte_node_unref(ns);
         return -1;
+    }
+    return 0;
+}
+
+static int proc_grant_namespace(fproc_t *p)
+{
+    return proc_grant_namespace_view(p, "root", "/",
+                                     FINTE_R_READ | FINTE_R_WRITE);
+}
+
+static int proc_grant_console(fproc_t *p, uint32_t rights)
+{
+    if (!p || !p->flow) {
+        return -1;
+    }
+    fhandle_t con = finte_console_create("stdio");
+    if (!finte_handle_valid(con)) {
+        return -1;
+    }
+    int slot = finte_cap_install(p->flow, con, rights);
+    if (slot < 0) {
+        finte_node_unref(con);
+        return -1;
+    }
+    p->console_required = 1;
+    return 0;
+}
+
+static int proc_console_allowed(fproc_t *p, uint32_t need)
+{
+    if (!p || !p->flow) {
+        return !p || !p->console_required;
+    }
+    if (!p->console_required) {
+        return 1;
+    }
+    for (uint32_t i = 0; i < FINTE_MAX_CAPS; i++) {
+        fcap_t *c = &p->flow->caps[i];
+        if (!finte_handle_valid(c->handle) || (c->rights & need) != need) {
+            continue;
+        }
+        fnode_t *n = finte_node_get(c->handle);
+        if (n && n->type == FINTE_NODE_CONSOLE) {
+            return 1;
+        }
     }
     return 0;
 }
@@ -1175,9 +1229,11 @@ int finte_proc_linux32_uselib(fproc_t *p, const char *path)
         !p->space->allow_rwx) {
         return FINTE_ERR_INVAL;
     }
-    if (!proc_namespace_allowed(p, FINTE_R_READ)) {
+    char full[FDISK_PATH_MAX];
+    if (proc_resolve_path(p, FINTE_R_READ, path, full, sizeof(full)) != 0) {
         return FINTE_ERR_PERM;
     }
+    path = full;
     const uint8_t *image = NULL;
     uint32_t size = 0;
     void *owned = NULL;
@@ -1412,7 +1468,11 @@ out:
 static int proc_load_shared(faddr_space_t *as, const char *name,
                             uint64_t *entry)
 {
-    int idx = finte_initrd_find(name);
+    const char *lookup = name;
+    while (*lookup == '/') {
+        lookup++;
+    }
+    int idx = finte_initrd_find(lookup);
     if (idx < 0) {
         return FINTE_ERR_NOENT;
     }
@@ -1550,6 +1610,7 @@ struct ffile_desc {
     uint8_t sock_family; /* 4 or 6 */
     uint8_t pipe_id;
     uint8_t pipe_end; /* 0 read, 1 write */
+    uint8_t deleted;
     char path[FDISK_PATH_MAX];
 };
 
@@ -2055,26 +2116,12 @@ static int sys_fcntl(fproc_t *p, uint64_t fd, uint64_t cmd, uint64_t arg)
     return -1;
 }
 
-static int path_make_absolute(const char *path, char *out, size_t cap)
+static int proc_namespace_root(fproc_t *p, uint32_t need,
+                               const char **root_out)
 {
-    if (!path || !*path || !out || cap < 2) {
-        return -1;
+    if (root_out) {
+        *root_out = NULL;
     }
-    if (path[0] == '/') {
-        if (finte_strlen(path) >= cap) {
-            return -1;
-        }
-        finte_strlcpy(out, path, cap);
-        return 0;
-    }
-    if (finte_format(out, cap, "/%s", path) < 0) {
-        return -1;
-    }
-    return 0;
-}
-
-static int proc_namespace_allowed(fproc_t *p, uint32_t need)
-{
     if (!p || !p->flow) {
         return 0;
     }
@@ -2084,7 +2131,15 @@ static int proc_namespace_allowed(fproc_t *p, uint32_t need)
             continue;
         }
         fnode_t *n = finte_node_get(c->handle);
-        if (n && n->type == FINTE_NODE_NAMESPACE) {
+        if (!n || n->type != FINTE_NODE_NAMESPACE) {
+            continue;
+        }
+        const char *root = NULL;
+        if (finte_namespace_lookup(c->handle, &root, NULL, 0).status ==
+            FINTE_OK) {
+            if (root_out) {
+                *root_out = root;
+            }
             return 1;
         }
     }
@@ -2100,11 +2155,12 @@ static int fd_open(fproc_t *p, const char *path, uint32_t flags)
     if (flags & (FPROC_OPEN_WRITE | FPROC_OPEN_CREATE | FPROC_OPEN_TRUNC)) {
         ns_need |= FINTE_R_WRITE;
     }
-    if (!proc_namespace_allowed(p, ns_need)) {
+    const char *ns_root = NULL;
+    if (!proc_namespace_root(p, ns_need, &ns_root)) {
         return -1;
     }
     char full[FDISK_PATH_MAX];
-    if (path_make_absolute(path, full, sizeof(full)) != 0) {
+    if (finte_namespace_resolve_path(ns_root, path, full, sizeof(full)) != 0) {
         return -1;
     }
     int fd = fd_alloc(p, 0);
@@ -2387,18 +2443,12 @@ int finte_proc_fd_size(fproc_t *p, int fd, uint64_t *size)
     return 0;
 }
 
-static int proc_path_stat_internal(fproc_t *p, const char *path,
-                                   fdfs_stat_t *out)
+static int proc_path_stat_full(const char *full, fdfs_stat_t *out)
 {
-    (void)p;
-    if (!path || !*path || !out) {
+    if (!full || full[0] != '/' || !out) {
         return -1;
     }
     finte_memset(out, 0, sizeof(*out));
-    char full[FDISK_PATH_MAX];
-    if (path_make_absolute(path, full, sizeof(full)) != 0) {
-        return -1;
-    }
     const char *name = full;
     while (*name == '/') {
         name++;
@@ -2413,18 +2463,32 @@ static int proc_path_stat_internal(fproc_t *p, const char *path,
     return finte_disk_stat(full, out) == 0 ? 0 : -1;
 }
 
-int finte_proc_path_stat(fproc_t *p, const char *path, fdfs_stat_t *out)
+static int proc_resolve_path(fproc_t *p, uint32_t need, const char *path,
+                             char *full, size_t cap)
 {
-    if (!proc_namespace_allowed(p, FINTE_R_READ)) {
+    const char *root = NULL;
+    if (!proc_namespace_root(p, need, &root)) {
         return -1;
     }
-    return proc_path_stat_internal(p, path, out);
+    return finte_namespace_resolve_path(root, path, full, cap);
+}
+
+int finte_proc_path_stat(fproc_t *p, const char *path, fdfs_stat_t *out)
+{
+    if (!p || !path || !*path || !out) {
+        return -1;
+    }
+    char full[FDISK_PATH_MAX];
+    if (proc_resolve_path(p, FINTE_R_READ, path, full, sizeof(full)) != 0) {
+        return -1;
+    }
+    return proc_path_stat_full(full, out);
 }
 
 int finte_proc_fd_stat(fproc_t *p, int fd, fdfs_stat_t *out)
 {
     ffd_t *e = fd_at(p, fd);
-    if (!e || !out) {
+    if (!e || !out || e->ofd->deleted) {
         return -1;
     }
     if (e->ofd->kind == FPROC_FD_CONSOLE) {
@@ -2439,7 +2503,7 @@ int finte_proc_fd_stat(fproc_t *p, int fd, fdfs_stat_t *out)
         out->perm = 0600;
         return 0;
     }
-    return proc_path_stat_internal(p, e->ofd->path, out);
+    return proc_path_stat_full(e->ofd->path, out);
 }
 
 static int fd_read_at(fproc_t *p, ffd_t *e, uint64_t offset, void *dst,
@@ -2640,16 +2704,76 @@ static int fd_read(fproc_t *p, int fd, void *dst, size_t len)
         return -1;
     }
     if (e->ofd->kind == FPROC_FD_CONSOLE) {
+        if (!proc_console_allowed(p, FINTE_R_READ)) {
+            return -1;
+        }
         return console_read(p, dst, len);
     }
     if (e->ofd->kind == FPROC_FD_PIPE) {
-        return pipe_read_flow(finte_flow_current(), e->ofd, dst, len);
+        ffile_desc_t *o = e->ofd;
+        ofd_ref(o);
+        int r = pipe_read_flow(finte_flow_current(), o, dst, len);
+        ofd_unref(o);
+        return r;
     }
     int n = fd_read_at(p, e, e->ofd->offset, dst, len);
     if (n > 0) {
         e->ofd->offset += (uint64_t)n;
     }
     return n;
+}
+
+static int pipe_write_flow(fflow_t *f, ffile_desc_t *o, const void *src,
+                           size_t len)
+{
+    if (!o || o->kind != FPROC_FD_PIPE || o->pipe_end != 1) {
+        return -1;
+    }
+    for (;;) {
+        fthread_t *t = f ? f->thread : NULL;
+        fthread_t *wake_readers = NULL;
+        uint64_t flags = proc_lock();
+        fpipe_t *pipe = pipe_at(o->pipe_id);
+        if (!pipe || !pipe->used) {
+            proc_unlock(flags);
+            return -1;
+        }
+        if (pipe->readers == 0) {
+            proc_unlock(flags);
+            return -1;
+        }
+        if (pipe->len < FPROC_PIPE_BYTES) {
+            int before = (int)pipe->len;
+            int n = pipe_write_bytes(pipe, src, len);
+            if (n > 0 && before == 0) {
+                wake_readers = pipe_take_waiters(&pipe->read_waiters);
+            }
+            proc_unlock(flags);
+            pipe_wake_chain(wake_readers);
+            return n;
+        }
+        if (!f || !t || !t->ctx) {
+            proc_unlock(flags);
+            return -1;
+        }
+        t->pipe_next = NULL;
+        pipe_waiter_add(&pipe->write_waiters, t);
+        finte_sched_sleep_block_thread(t, hal_now_ns() + (1ull << 62));
+        proc_unlock(flags);
+
+        finte_flow_wait_scheduled(f);
+
+        flags = proc_lock();
+        fpipe_t *pipe_after = pipe_at(o->pipe_id);
+        if (pipe_after) {
+            pipe_waiter_remove(pipe_after, t);
+        }
+        proc_unlock(flags);
+        fproc_t *proc = (f->user) ? (fproc_t *)f->user : NULL;
+        if (f->abort || proc_wait_interrupted(proc)) {
+            return -1;
+        }
+    }
 }
 
 static int fd_write(fproc_t *p, int fd, const void *src, size_t len)
@@ -2660,6 +2784,9 @@ static int fd_write(fproc_t *p, int fd, const void *src, size_t len)
     }
     ffile_desc_t *o = e->ofd;
     if (o->kind == FPROC_FD_CONSOLE) {
+        if (!proc_console_allowed(p, FINTE_R_WRITE)) {
+            return -1;
+        }
         hal_console_write((const char *)src, len);
         return (int)len;
     }
@@ -2677,55 +2804,10 @@ static int fd_write(fproc_t *p, int fd, const void *src, size_t len)
         return n < 0 ? -1 : n;
     }
     if (o->kind == FPROC_FD_PIPE) {
-        if (o->pipe_end != 1) {
-            return -1;
-        }
-        for (;;) {
-            fflow_t *f = finte_flow_current();
-            fthread_t *t = f ? f->thread : NULL;
-            fthread_t *wake_readers = NULL;
-            uint64_t flags = proc_lock();
-            fpipe_t *pipe = pipe_at(o->pipe_id);
-            if (!pipe || !pipe->used) {
-                proc_unlock(flags);
-                return -1;
-            }
-            if (pipe->readers == 0) {
-                proc_unlock(flags);
-                return -1;
-            }
-            if (pipe->len < FPROC_PIPE_BYTES) {
-                int before = (int)pipe->len;
-                int n = pipe_write_bytes(pipe, src, len);
-                if (n > 0 && before == 0) {
-                    wake_readers = pipe_take_waiters(&pipe->read_waiters);
-                }
-                proc_unlock(flags);
-                pipe_wake_chain(wake_readers);
-                return n;
-            }
-            if (!f || !t || !t->ctx) {
-                proc_unlock(flags);
-                return -1;
-            }
-            t->pipe_next = NULL;
-            pipe_waiter_add(&pipe->write_waiters, t);
-            finte_sched_sleep_block_thread(t, hal_now_ns() + (1ull << 62));
-            proc_unlock(flags);
-
-            finte_flow_wait_scheduled(f);
-
-            flags = proc_lock();
-            fpipe_t *pipe_after = pipe_at(o->pipe_id);
-            if (pipe_after) {
-                pipe_waiter_remove(pipe_after, t);
-            }
-            proc_unlock(flags);
-            fproc_t *proc = (f->user) ? (fproc_t *)f->user : NULL;
-            if (f->abort || proc_wait_interrupted(proc)) {
-                return -1;
-            }
-        }
+        ofd_ref(o);
+        int r = pipe_write_flow(finte_flow_current(), o, src, len);
+        ofd_unref(o);
+        return r;
     }
     if (o->kind == FPROC_FD_FILE) {
         uint8_t bounce[256];
@@ -3873,17 +3955,146 @@ int finte_proc_start(fproc_t *p)
     return rc;
 }
 
+static void proc_orphan_add(fproc_t *p)
+{
+    if (!p || p->orphan) {
+        return;
+    }
+    p->orphan = 1;
+    p->parent = NULL;
+    p->next_orphan = g_orphans;
+    g_orphans = p;
+}
+
+static void proc_orphan_remove(fproc_t *p)
+{
+    if (!p || !p->orphan) {
+        return;
+    }
+    fproc_t **pp = &g_orphans;
+    while (*pp) {
+        if (*pp == p) {
+            *pp = p->next_orphan;
+            break;
+        }
+        pp = &(*pp)->next_orphan;
+    }
+    p->next_orphan = NULL;
+    p->orphan = 0;
+}
+
+void finte_proc_on_exit(fproc_t *p)
+{
+    if (!p || p->resources_released) {
+        return;
+    }
+    p->resources_released = 1;
+    proc_maps_release(p);
+    proc_fds_release(p);
+    finte_service_owner_exit(p->pid);
+}
+
+static int ofd_path_matches(const char *path, const char *prefix, size_t plen)
+{
+    if (finte_strncmp(path, prefix, plen) != 0) {
+        return 0;
+    }
+    return path[plen] == 0 || path[plen] == '/';
+}
+
+void finte_proc_fd_notify_rename(const char *from, const char *to)
+{
+    if (!from || !to || from[0] != '/' || to[0] != '/') {
+        return;
+    }
+    size_t flen = finte_strlen(from);
+    uint64_t flags = proc_lock();
+    for (uint32_t i = 0; i < FPROC_MAX_OFDS; i++) {
+        ffile_desc_t *o = &g_ofds[i];
+        if (!o->used || o->kind == FPROC_FD_CONSOLE ||
+            o->kind == FPROC_FD_PIPE || o->kind == FPROC_FD_SOCKET) {
+            continue;
+        }
+        if (!o->path[0] || !ofd_path_matches(o->path, from, flen)) {
+            continue;
+        }
+        const char *suffix = o->path + flen;
+        char updated[FDISK_PATH_MAX];
+        if (!*suffix) {
+            finte_strlcpy(updated, to, sizeof(updated));
+        } else if (finte_format(updated, sizeof(updated), "%s%s", to,
+                                suffix) < 0) {
+            finte_strlcpy(updated, to, sizeof(updated));
+        }
+        finte_strlcpy(o->path, updated, sizeof(o->path));
+    }
+    proc_unlock(flags);
+}
+
+void finte_proc_fd_notify_unlink(const char *path)
+{
+    if (!path || path[0] != '/') {
+        return;
+    }
+    size_t plen = finte_strlen(path);
+    uint64_t flags = proc_lock();
+    for (uint32_t i = 0; i < FPROC_MAX_OFDS; i++) {
+        ffile_desc_t *o = &g_ofds[i];
+        if (!o->used || !o->path[0] || o->kind == FPROC_FD_CONSOLE ||
+            o->kind == FPROC_FD_PIPE || o->kind == FPROC_FD_SOCKET) {
+            continue;
+        }
+        if (finte_strcmp(o->path, path) == 0 ||
+            ofd_path_matches(o->path, path, plen)) {
+            o->deleted = 1;
+        }
+    }
+    proc_unlock(flags);
+}
+
+void finte_proc_reap_orphans(void)
+{
+    fproc_t **pp = &g_orphans;
+    while (*pp) {
+        fproc_t *p = *pp;
+        if (p->flow && p->flow->state != FINTE_FLOW_DEAD &&
+            p->flow->state != FINTE_FLOW_FREE) {
+            pp = &p->next_orphan;
+            continue;
+        }
+        *pp = p->next_orphan;
+        p->next_orphan = NULL;
+        p->orphan = 0;
+        finte_proc_destroy(p);
+    }
+}
+
 void finte_proc_destroy(fproc_t *p)
 {
     if (!p) {
         return;
     }
+    if (p->orphan) {
+        proc_orphan_remove(p);
+    }
+    if (p->parent) {
+        fproc_t **pp = &p->parent->children;
+        while (*pp) {
+            if (*pp == p) {
+                *pp = p->next_sibling;
+                break;
+            }
+            pp = &(*pp)->next_sibling;
+        }
+    }
     p->parent = NULL;
+    p->next_sibling = NULL;
     if (p->flow && p->flow->started && p->flow->state != FINTE_FLOW_DEAD &&
         p->flow->state != FINTE_FLOW_FREE) {
-        /* The live flow still owns this process object; abort it and leave
-         * teardown to flow death rather than freeing a live address space. */
+        /* The live flow still owns this process object; abort it and defer
+         * final teardown until the flow dies. */
         finte_proc_abort(p);
+        proc_orphan_add(p);
         return;
     }
     while (p->children) {
@@ -3894,7 +4105,8 @@ void finte_proc_destroy(fproc_t *p)
         if (child->flow && child->flow->state != FINTE_FLOW_DEAD &&
             child->flow->state != FINTE_FLOW_FREE) {
             finte_proc_abort(child);
-            continue; /* the live flow still owns this process object */
+            proc_orphan_add(child);
+            continue;
         }
         finte_proc_destroy(child);
     }
@@ -4356,7 +4568,7 @@ static uint64_t sys_mmap_file_at(fproc_t *p, uint64_t fd, uint64_t len,
         return (uint64_t)-1;
     }
     ffd_t *e = fd_at(p, (int)fd);
-    if (!e || e->ofd->kind == FPROC_FD_CONSOLE) {
+    if (!e || e->ofd->kind == FPROC_FD_CONSOLE || e->ofd->deleted) {
         return (uint64_t)-1;
     }
     if (prot == 0) {
@@ -4626,6 +4838,9 @@ static int sys_swapon(fproc_t *p, uint64_t path_uva, uint64_t len)
     if (!p || !p->space || len == 0 || len >= sizeof(g_swap_path)) {
         return -1;
     }
+    if (!proc_namespace_root(p, FINTE_R_CONTROL, NULL)) {
+        return -1;
+    }
     char path[FDISK_PATH_MAX];
     if (proc_copy_in(p, path, path_uva, (size_t)len) != 0) {
         return -1;
@@ -4652,7 +4867,9 @@ static int sys_swapon(fproc_t *p, uint64_t path_uva, uint64_t len)
 
 static int sys_swapoff(fproc_t *p)
 {
-    (void)p;
+    if (!proc_namespace_root(p, FINTE_R_CONTROL, NULL)) {
+        return -1;
+    }
     uint64_t flags = proc_lock();
     for (int i = 0; i < FPROC_SWAP_SLOTS; i++) {
         if (g_swap_refs[i] != 0) {
@@ -4697,6 +4914,38 @@ static void proc_deliver_signal(fproc_t *target, uint64_t sig)
     }
 }
 
+static int proc_can_signal(fproc_t *caller, fproc_t *target)
+{
+    if (!caller || !target) {
+        return 0;
+    }
+    if (caller == target || target->parent == caller ||
+        caller->parent == target) {
+        return 1;
+    }
+    if (caller->pgid && caller->pgid == target->pgid) {
+        return 1;
+    }
+    if (caller->flow && target->flow) {
+        for (uint32_t i = 0; i < FINTE_MAX_CAPS; i++) {
+            fcap_t *c = &caller->flow->caps[i];
+            if (!finte_handle_valid(c->handle) ||
+                (c->rights & FINTE_R_SIGNAL) == 0) {
+                continue;
+            }
+            fnode_t *n = finte_node_get(c->handle);
+            if (!n || n->type != FINTE_NODE_FLOW) {
+                continue;
+            }
+            fflow_t *tf = finte_flow_lookup(c->handle);
+            if (tf && tf->user == target) {
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
 static int sys_kill(fproc_t *p, uint64_t pid, uint64_t sig)
 {
     if (!p || sig >= FPROC_MAX_SIGNALS) {
@@ -4711,6 +4960,11 @@ static int sys_kill(fproc_t *p, uint64_t pid, uint64_t sig)
         if (n <= 0) {
             return -1;
         }
+        for (int i = 0; i < n; i++) {
+            if (!proc_can_signal(p, members[i])) {
+                return -1;
+            }
+        }
         if (sig == 0) {
             return 0;
         }
@@ -4721,6 +4975,9 @@ static int sys_kill(fproc_t *p, uint64_t pid, uint64_t sig)
     }
     fproc_t *t = finte_proc_find((uint32_t)target);
     if (!t) {
+        return -1;
+    }
+    if (!proc_can_signal(p, t)) {
         return -1;
     }
     if (sig == 0) {
@@ -5076,7 +5333,7 @@ uint64_t finte_proc_syscall(fproc_t *p, uint64_t nr, uint64_t a0,
         return (uint64_t)fd_read_syscall(p, a0, a1, a2);
     }
     if (nr == FPROC_SYS_DYNSVC) {
-        if (!p || a1 == 0 || a1 >= FINTE_NAME_MAX) {
+        if (!p || !p->space || a1 == 0 || a1 >= FINTE_NAME_MAX) {
             return (uint64_t)-1;
         }
         char name[FINTE_NAME_MAX];
@@ -5084,8 +5341,12 @@ uint64_t finte_proc_syscall(fproc_t *p, uint64_t nr, uint64_t a0,
             return (uint64_t)-1;
         }
         name[a1] = 0;
+        char full[FDISK_PATH_MAX];
+        if (proc_resolve_path(p, FINTE_R_READ, name, full, sizeof(full)) != 0) {
+            return (uint64_t)-1;
+        }
         uint64_t entry = 0;
-        if (proc_load_shared(p->space, name, &entry) != 0) {
+        if (proc_load_shared(p->space, full, &entry) != 0) {
             return (uint64_t)-1;
         }
         return entry;
@@ -5110,7 +5371,8 @@ uint64_t finte_proc_syscall(fproc_t *p, uint64_t nr, uint64_t a0,
         return (uint64_t)finte_service_unregister(p, name);
     }
     if (nr == FPROC_SYS_WRITE) {
-        if (a1 > 1024u * 1024u) {
+        if (a1 > 1024u * 1024u ||
+            !proc_console_allowed(p, FINTE_R_WRITE)) {
             return (uint64_t)-1;
         }
         char buf[256];
@@ -5219,6 +5481,21 @@ uint64_t finte_proc_syscall(fproc_t *p, uint64_t nr, uint64_t a0,
     }
     if (nr == FPROC_SYS_SWAPOFF) {
         return (uint64_t)sys_swapoff(p);
+    }
+    if (nr == FPROC_SYS_CAP_DROP) {
+        if (!p || !p->flow || a0 >= FINTE_MAX_CAPS) {
+            return (uint64_t)-1;
+        }
+        int r = finte_cap_drop_index(p->flow, (uint16_t)a0);
+        return r < 0 ? (uint64_t)-1 : 0;
+    }
+    if (nr == FPROC_SYS_CAP_MASK_TYPE) {
+        if (!p || !p->flow) {
+            return (uint64_t)-1;
+        }
+        int r = finte_cap_mask_type(p->flow, (uint32_t)a0,
+                                    (uint32_t)a1);
+        return r < 0 ? (uint64_t)-1 : (uint64_t)r;
     }
     if (nr == FPROC_SYS_FORK) {
         extern uint64_t finte_proc_fork(fproc_t *parent, void *frame);
@@ -5586,6 +5863,9 @@ int finte_proc_waitpid(fproc_t *p, int32_t pid, uint64_t status_uva,
     fproc_t *child = NULL;
     int event = FPROC_WAIT_NONE;
     for (;;) {
+        if (proc_wait_interrupted(p)) {
+            return -1;
+        }
         fproc_t *block_on = NULL;
         child = proc_wait_scan(p, pid, options, &event, &block_on);
         if (!child) {
@@ -5692,9 +5972,11 @@ uint64_t finte_proc_linux_exec(fproc_t *p, uint64_t path_uva,
         path[0] == 0) {
         return (uint64_t)-(int64_t)FINTE_ENOENT;
     }
-    if (!proc_namespace_allowed(p, FINTE_R_READ)) {
+    char full[FDISK_PATH_MAX];
+    if (proc_resolve_path(p, FINTE_R_READ, path, full, sizeof(full)) != 0) {
         return (uint64_t)-(int64_t)FINTE_EACCES;
     }
+    finte_strlcpy(path, full, sizeof(path));
 
     char argbuf[16][128];
     char *argv[16];
@@ -5838,9 +6120,11 @@ uint64_t finte_proc_exec(fproc_t *p, uint64_t path_uva, uint64_t path_len,
         return (uint64_t)-1;
     }
     path[path_len] = 0;
-    if (!proc_namespace_allowed(p, FINTE_R_READ)) {
+    char full[FDISK_PATH_MAX];
+    if (proc_resolve_path(p, FINTE_R_READ, path, full, sizeof(full)) != 0) {
         return (uint64_t)-1;
     }
+    finte_strlcpy(path, full, sizeof(path));
     faddr_space_t *new = finte_as_create();
     if (!new) {
         return (uint64_t)-1;
@@ -5894,9 +6178,11 @@ static uint64_t sys_exec_args(fproc_t *p, uint64_t path_uva,
         return (uint64_t)-1;
     }
     path[path_len] = 0;
-    if (!proc_namespace_allowed(p, FINTE_R_READ)) {
+    char full[FDISK_PATH_MAX];
+    if (proc_resolve_path(p, FINTE_R_READ, path, full, sizeof(full)) != 0) {
         return (uint64_t)-1;
     }
+    finte_strlcpy(path, full, sizeof(path));
     char argbuf[16][128];
     char *argv[16];
     int cargv = (int)argc;
@@ -6083,8 +6369,25 @@ static void proc_begin(void)
     fproc_arch()->prepare();
 }
 
+static uint32_t proc_role_ns_rights(int role)
+{
+    switch (role) {
+    case FPROC_ROLE_APP:
+        return FINTE_R_READ;
+    case FPROC_ROLE_SHELL:
+        return FINTE_R_READ | FINTE_R_WRITE;
+    case FPROC_ROLE_ADMIN:
+        return FINTE_R_READ | FINTE_R_WRITE | FINTE_R_CONTROL;
+    case FPROC_ROLE_LINUX:
+        return FINTE_R_READ | FINTE_R_WRITE;
+    default:
+        return FINTE_R_READ;
+    }
+}
+
 static int usermode_run_common(const char *name, int linux, uint32_t uid,
-                               uint32_t gid, int argc, char *const argv[])
+                               uint32_t gid, int role, int argc,
+                               char *const argv[])
 {
     if (hal_cpu_self()->id != 0) {
         return FINTE_ERR_STATE;
@@ -6097,7 +6400,9 @@ static int usermode_run_common(const char *name, int linux, uint32_t uid,
     if (!p) {
         return FINTE_ERR_NOMEM;
     }
-    if (proc_grant_namespace(p) != 0) {
+    if (proc_grant_namespace_view(p, "root", "/",
+                                  proc_role_ns_rights(role)) != 0 ||
+        proc_grant_console(p, FINTE_R_READ | FINTE_R_WRITE) != 0) {
         finte_proc_destroy(p);
         return FINTE_ERR_NOMEM;
     }
@@ -6139,43 +6444,56 @@ static int usermode_run_common(const char *name, int linux, uint32_t uid,
     return status;
 }
 
+int finte_usermode_run_role(const char *name, uint32_t uid, uint32_t gid,
+                            int role, int argc, char *const argv[])
+{
+    int linux = role == FPROC_ROLE_LINUX;
+    if (linux) {
+        /* Linux compatibility uses the Linux process setup path, while the
+         * namespace policy remains explicit through role_ns_rights. */
+        return usermode_run_common(name, 1, uid, gid, role, argc, argv);
+    }
+    return usermode_run_common(name, 0, uid, gid, role, argc, argv);
+}
+
 int finte_usermode_run(const char *name)
 {
-    return usermode_run_common(name, 0, 0, 0, 0, NULL);
+    return usermode_run_common(name, 0, 0, 0, FPROC_ROLE_APP, 0, NULL);
 }
 
 int finte_usermode_run_args(const char *name, int argc, char *const argv[])
 {
-    return usermode_run_common(name, 0, 0, 0, argc, argv);
+    return usermode_run_common(name, 0, 0, 0, FPROC_ROLE_APP, argc, argv);
 }
 
 int finte_usermode_linux_run(const char *name)
 {
-    return usermode_run_common(name, 1, 0, 0, 0, NULL);
+    return usermode_run_common(name, 1, 0, 0, FPROC_ROLE_LINUX, 0, NULL);
 }
 
 int finte_usermode_run_as(const char *name, uint32_t uid, uint32_t gid)
 {
-    return usermode_run_common(name, 0, uid, gid, 0, NULL);
+    return usermode_run_common(name, 0, uid, gid, FPROC_ROLE_APP, 0, NULL);
 }
 
 int finte_usermode_run_args_as(const char *name, uint32_t uid, uint32_t gid,
                                int argc, char *const argv[])
 {
-    return usermode_run_common(name, 0, uid, gid, argc, argv);
+    return usermode_run_common(name, 0, uid, gid, FPROC_ROLE_APP, argc, argv);
 }
 
 int finte_usermode_linux_run_as(const char *name, uint32_t uid,
                                 uint32_t gid)
 {
-    return usermode_run_common(name, 1, uid, gid, 0, NULL);
+    return usermode_run_common(name, 1, uid, gid, FPROC_ROLE_LINUX, 0, NULL);
 }
 
 int finte_usermode_linux_run_args_as(const char *name, uint32_t uid,
                                      uint32_t gid, int argc,
                                      char *const argv[])
 {
-    return usermode_run_common(name, 1, uid, gid, argc, argv);
+    return usermode_run_common(name, 1, uid, gid, FPROC_ROLE_LINUX, argc,
+                               argv);
 }
 
 int finte_proc_demo(void)
@@ -6296,11 +6614,25 @@ static int proc_cap_test(void)
                                     FINTE_R_SEND, 0, 0, 0);
     fproc_t *p2 = finte_proc_create("cap-rx", "cap.elf", 2, 0, chan,
                                     FINTE_R_RECV, 0, 0, 0);
+    fproc_t *p3 = finte_proc_create("ns-probe", "nsprobe.elf", 3, 0, 0, 0,
+                                    0, 0, 0);
     int caps_ready = 1;
     if (p1 && p1->flow) {
         if (finte_cap_install(p1->flow, reply,
-                              FINTE_R_SEND | FINTE_R_RECV) < 0 ||
+                              FINTE_R_SEND | FINTE_R_RECV |
+                                  FINTE_R_GRANT) < 0 ||
             proc_grant_namespace(p1) != 0) {
+            caps_ready = 0;
+        }
+    }
+    if (p3 && p3->flow) {
+#if defined(__aarch64__)
+        const char *view_root = "/mnt1";
+#else
+        const char *view_root = "/mnt";
+#endif
+        if (proc_grant_namespace_view(p3, "mnt-view", view_root,
+                                      FINTE_R_READ) != 0) {
             caps_ready = 0;
         }
     }
@@ -6312,16 +6644,23 @@ static int proc_cap_test(void)
         p2->flow->thread->cpu = 0;
         p2->cpu = 0;
     }
+    if (p3 && p3->flow && p3->flow->thread) {
+        p3->flow->thread->cpu = 0;
+        p3->cpu = 0;
+    }
     int ok = 0;
-    if (caps_ready && p1 && p2 &&
-        finte_proc_start(p1) == 0 && finte_proc_start(p2) == 0) {
+    if (caps_ready && p1 && p2 && p3 &&
+        finte_proc_start(p1) == 0 && finte_proc_start(p2) == 0 &&
+        finte_proc_start(p3) == 0) {
         finte_run();
         finte_as_switch_kernel();
-        ok = !p1->faulted && !p2->faulted &&
-             p1->exit_code == 0 && p2->exit_code == 0;
+        ok = !p1->faulted && !p2->faulted && !p3->faulted &&
+             p1->exit_code == 0 && p2->exit_code == 0 &&
+             p3->exit_code == 0;
     }
     finte_proc_destroy(p1);
     finte_proc_destroy(p2);
+    finte_proc_destroy(p3);
     finte_node_unref(chan);
     finte_node_unref(reply);
     return ok ? 0 : FINTE_ERR_STATE;
@@ -6347,10 +6686,12 @@ static int proc_service_test(void)
         return FINTE_ERR_NOMEM;
     }
     fproc_t *provider = finte_proc_create("svc-provider", "svc.elf", 1, 0,
-                                          req, FINTE_R_SEND | FINTE_R_RECV,
+                                          req, FINTE_R_SEND | FINTE_R_RECV |
+                                                   FINTE_R_GRANT,
                                           0, 0, 0);
     fproc_t *client = finte_proc_create("svc-client", "svc_client.elf", 2, 0,
-                                        own, FINTE_R_SEND | FINTE_R_RECV,
+                                        own, FINTE_R_SEND | FINTE_R_RECV |
+                                                 FINTE_R_GRANT,
                                         0, 0, 0);
     int ok = 0;
     if (provider && client && provider->flow && client->flow) {
@@ -6358,7 +6699,8 @@ static int proc_service_test(void)
          * client cannot consume its own request on an SMP boot. Register the
          * provider before either flow starts so lookup is deterministic. */
         ok = finte_cap_install(provider->flow, rep,
-                               FINTE_R_SEND | FINTE_R_RECV) == 1 &&
+                               FINTE_R_SEND | FINTE_R_RECV |
+                                   FINTE_R_GRANT) == 1 &&
              finte_service_register(provider, "echo", 0) == 0 &&
              finte_service_register(provider, "echo-reply", 1) == 0;
         if (ok && finte_proc_start(provider) == 0 &&
@@ -6367,7 +6709,7 @@ static int proc_service_test(void)
             finte_as_switch_kernel();
             ok = !provider->faulted && !client->faulted &&
                  provider->exit_code == 0 && client->exit_code == 0 &&
-                 finte_service_count() == 2;
+                 finte_service_count() == 0;
         } else {
             ok = 0;
         }
@@ -6388,6 +6730,9 @@ static int proc_signal_test(void)
     proc_begin();
     fproc_t *rx = finte_proc_create("signal", "signal.elf", 1, 0, 0, 0, 0, 0, 0);
     fproc_t *tx = finte_proc_create("killer", "kill.elf", 2, 0, 0, 0, 0, 0, 0);
+    if (rx && rx->flow && tx && tx->flow) {
+        (void)finte_cap_install(tx->flow, rx->flow->self, FINTE_R_SIGNAL);
+    }
     if (rx && rx->flow && rx->flow->thread) {
         rx->flow->thread->cpu = 0;
         rx->cpu = 0;
@@ -6463,9 +6808,11 @@ int finte_proc_abi_test(void)
     hal_console_write("[abi] stage alarm done\n", 24);
     int cputime_rc = finte_usermode_run("cputimer.elf");
     hal_console_write("[abi] stage cputime done\n", 26);
-    int fdtab_rc = finte_usermode_run("fdtab.elf");
+    int fdtab_rc = finte_usermode_run_role("fdtab.elf", 0, 0,
+                                           FPROC_ROLE_ADMIN, 0, NULL);
     hal_console_write("[abi] stage fdtab done\n", 24);
-    int vm_rc = finte_usermode_run("vm.elf");
+    int vm_rc = finte_usermode_run_role("vm.elf", 0, 0,
+                                        FPROC_ROLE_ADMIN, 0, NULL);
     hal_console_write("[abi] stage vm done\n", 21);
     int cap_rc = proc_cap_test();
     hal_console_write("[abi] stage cap done\n", 22);
@@ -6473,7 +6820,8 @@ int finte_proc_abi_test(void)
     hal_console_write("[abi] stage service done\n", 26);
     int bad_rc = finte_usermode_run("bad.elf");
     int dyn_rc = finte_usermode_run("dyn.elf");
-    int libc_rc = finte_usermode_run("libc.elf");
+    int libc_rc = finte_usermode_run_role("libc.elf", 0, 0,
+                                          FPROC_ROLE_ADMIN, 0, NULL);
     hal_console_write("[abi] stage libc done\n", 22);
     int churn_rc = finte_proc_churn(8);
 

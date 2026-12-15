@@ -8,6 +8,7 @@
  * sleepers and throttled Threads.
  */
 #include "finte/object.h"
+#include "finte/process.h"
 
 static volatile int g_state_lock;
 static volatile int g_batch;
@@ -746,6 +747,7 @@ void finte_run(void)
     hal_cpu_wake_all();
     sched_loop(cpu, 1);
     batch_set(0);
+    finte_proc_reap_orphans();
     hal_irq_enable();
 }
 

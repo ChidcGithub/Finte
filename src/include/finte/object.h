@@ -13,6 +13,7 @@ typedef struct fchan fchan_t;
 typedef struct farena farena_t;
 typedef struct ffile ffile_t;
 typedef struct fdir fdir_t;
+typedef struct fnamespace fnamespace_t;
 
 typedef struct fnode {
     uint16_t type;
@@ -21,6 +22,8 @@ typedef struct fnode {
     uint32_t refs;
     uint32_t index;
     uint32_t aux;
+    uint32_t epoch; /* revocation epoch for live capabilities */
+    uint32_t reserved;
 } fnode_t;
 
 typedef struct fcap {
@@ -29,6 +32,8 @@ typedef struct fcap {
     uint32_t flags;
     uint64_t offset;
     uint64_t length;
+    uint32_t epoch;
+    uint32_t reserved;
 } fcap_t;
 
 #define FINTE_CAP_SCOPED 0x01u
@@ -101,6 +106,7 @@ struct fthread {
     uint64_t linux_frame[20];
     uint8_t linux_frame_valid;
     fflow_t *flow;
+    fflow_t *wait_flow;
     fchan_t *wait_chan;
     struct fthread *next_run;
     struct fthread *next_throttle;
@@ -184,7 +190,7 @@ struct ffile {
     uint8_t in_use;
     uint8_t writable;
     uint8_t backend;      /* 0 = static ramdisk data, 1 = mounted file */
-    uint8_t pad;
+    uint8_t deleted;      /* name was unlinked while open */
     uint32_t rights;
     const uint8_t *data;
     size_t size;
@@ -205,6 +211,19 @@ struct fdir {
     } ents[FINTE_DIR_ENTS];
 };
 
+/* A Namespace is a resource-bound path view. root is the real absolute path
+ * exposed at the virtual root of this namespace; a namespace only authorizes
+ * operations within that view when combined with the capability rights. */
+struct fnamespace {
+    uint8_t in_use;
+    uint8_t reserved[3];
+    fhandle_t self;
+    char name[FINTE_NAME_MAX];
+    char root[FDISK_PATH_MAX];
+};
+
+#define FINTE_MAX_NAMESPACES 16
+
 typedef struct finte_core {
     int initialized;
     int status;
@@ -217,6 +236,7 @@ typedef struct finte_core {
     farena_t arenas[FINTE_MAX_ARENAS];
     ffile_t files[FINTE_MAX_FILES];
     fdir_t dirs[FINTE_MAX_DIRS];
+    fnamespace_t namespaces[FINTE_MAX_NAMESPACES];
     fstats_t stats;
     fthread_t *throttle;
     fthread_t *sleepers;
@@ -238,9 +258,15 @@ fhandle_t finte_arena_create(const char *name, size_t bytes);
 fhandle_t finte_file_create(const char *name, const void *data, size_t size);
 fhandle_t finte_dir_create(const char *name);
 fret_t finte_dir_add(fhandle_t dir, const char *name, fhandle_t file);
-/* Opaque root for path-based convenience helpers. Holding a namespace cap
- * with READ/WRITE only gates the helper; it is not an ambient authority. */
+/* Resource-bound namespace views. finte_namespace_create() exposes "/" and is
+ * kept for compatibility; create_at() binds the virtual root to root_path.
+ * Paths are normalized and may not escape the namespace through "..". */
 fhandle_t finte_namespace_create(const char *name);
+fhandle_t finte_namespace_create_at(const char *name, const char *root_path);
+fret_t finte_namespace_lookup(fhandle_t ns, const char **root_out,
+                              char *name_out, size_t name_cap);
+int finte_namespace_resolve_path(const char *root, const char *path,
+                                 char *out, size_t cap);
 
 /* Flows are linked images with explicit caps; there is no fork and no exec. */
 fhandle_t finte_flow_create(const char *name, const fprogram_t *prog,
@@ -284,6 +310,8 @@ int finte_cap_install_arena_pages(fflow_t *f, fhandle_t arena,
                                   uint32_t first_page, uint32_t pages,
                                   uint32_t rights);
 int finte_cap_drop_index(fflow_t *f, uint16_t cap);
+int finte_cap_mask_type(fflow_t *f, uint32_t node_type, uint32_t keep_rights);
+int finte_cap_revoke(fflow_t *f, uint16_t cap);
 int finte_cap_check(fflow_t *f, uint16_t cap, uint32_t need, fcap_t *out);
 void finte_cap_drop_all(fflow_t *f);
 int finte_cap_free_slots(fflow_t *f);
@@ -292,6 +320,7 @@ int finte_cap_free_slots(fflow_t *f);
 fret_t finte_chan_send(fflow_t *f, uint16_t cap, fmsg_t *msg, uint32_t flags);
 fret_t finte_chan_recv(fflow_t *f, uint16_t cap, fmsg_t *out, uint32_t flags);
 fret_t finte_chan_close(fflow_t *f, uint16_t cap);
+void finte_chan_close_by_handle(fhandle_t h);
 void finte_chan_release_queue(fchan_t *ch);
 
 /* Flow scheduling primitives. */
@@ -300,6 +329,7 @@ void finte_flow_sleep(fflow_t *f, uint64_t ns);
 void finte_flow_wait_scheduled(fflow_t *f);
 void finte_flow_block(fflow_t *f, fchan_t *ch, int is_send);
 void finte_flow_wait_for(fflow_t *f, fflow_t *target);
+void finte_flow_wait_remove_thread(fthread_t *t);
 void finte_flow_stop(fflow_t *f);
 void finte_flow_exit(fflow_t *f, int code) __attribute__((noreturn));
 void finte_sched_wake(fflow_t *f);

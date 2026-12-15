@@ -70,23 +70,23 @@ Flow Group is an optional organization layer:
 | Area | Current | Target | Evidence |
 | --- | --- | --- | --- |
 | Node table and handles | Implemented | Keep generation-checked handles | `src/core/object.c`, host tests |
-| Capability authority | Partial | Default deny, derivation, transfer, revocation | `src/core/cap.c`, `src/tests/test_main.c` |
-| Flow lifecycle | Partial | Multi-Thread, suspend/resume, termination | `src/core/flow.c`, core checks |
+| Capability authority | Partial | Default deny, derivation, transfer, revocation | `src/core/cap.c` (per-object masks, `FINTE_R_GRANT` transfer checks, node-wide epoch revocation), host tests, x86/arm64 ABI tests; transitive revocation domains and move semantics remain open |
+| Flow lifecycle | Partial | Multi-Thread, suspend/resume, termination | `src/core/flow.c`, core checks; waiter removal on external wake fixed; parallel Flow/suspend remain deferred |
 | Thread execution entity | Partial | Handles, multiple Threads, parallel execution | `fthread_t`, one primary Thread per Flow |
 | Flow concurrency | Partial | Serial and Parallel modes | one Thread per Flow; Serial only |
 | Fuel accounting | Partial | Flow-level CPU budget shared by Threads | `src/core/sched.c` |
 | Channel transport | Partial | Separate endpoint authority; explicit ownership | `src/core/channel.c` |
 | Arena mapping | Partial | Explicit lifetime, revocation, cross-arch user maps | `src/core/arena.c`, both process backends |
-| Scheduler | Partial | Multi-Thread dispatch, work stealing, policies | `src/core/sched.c` |
-| Physical/virtual memory | Partial | Both architectures own MMU and allocator | PMM; shared process core; Flow-owned refcounted spaces; x86 CR3 + arm64 ASID roots |
+| Scheduler | Partial | Multi-Thread dispatch, work stealing, policies | `src/core/sched.c`; exit/reap split, orphan reaping, channel waiter cleanup and pipe OFD hold implemented; work stealing still disabled |
+| Physical/virtual memory | Partial | Both architectures own MMU and allocator | PMM; shared process core; Flow-owned refcounted spaces; x86 CR3 + arm64 ASID roots; W^X enforced in `finte_as_map` |
 | Interrupts and timers | Partial | IDT/GIC, timer IRQ, IPI on both | x86 IDT/APIC/PIT; arm64 GICv2/generic timer/PPI 30 |
 | SMP | Partial | Same semantics on both | 4-CPU x86 and 4-CPU arm64 PSCI; stealing disabled |
 | Boot handoff | Implemented | Parse ACPI/DTB in platform services | `boot.h`, `bootinfo.c`, three producers; PMM consumes the map |
-| Kernel/user boundary | Partial | Small kernel, isolated drivers/services | `src/core/process.c` + x86/arm64 arch backends |
-| Driver framework | Partial | Hybrid kernel/user drivers | in-kernel block/filesystem code |
-| Native ABI | Partial | Stable Finte ABI and native libc | `libfinte.a` strings/stdio/malloc/file wrappers and `crt0`; dynamic fd table with dup/dup2/fcntl and shared open-file descriptions, demand-paged and file-backed mmap, mincore/MADV_PAGEOUT/raw-block swap, COW fork, waitpid, exec, signal masks/pending sets/defaults, SIGSTOP/SIGCONT job control, process groups via setpgid/getpgrp and group kill/waitpid, SIGALRM and CPU-time timers, cap transfer, service registry and ET_DYN load on both arches |
-| Security model | Partial | Capability revocation, DMA isolation, measured TCB | this directory |
-| Tests | Partial | Full cross-architecture semantic matrix | 25 host, x86 BIOS/UEFI/disk + 1-CPU ABI, arm64 MMU/timer/SMP/user/ABI/disk direct + UEFI |
+| Kernel/user boundary | Partial | Small kernel, isolated drivers/services | `src/core/process.c` + x86/arm64 arch backends; startup roles and namespace views added; kernel-created demo processes remain a bootstrap exception |
+| Driver framework | Partial | Hybrid kernel/user drivers | in-kernel block/filesystem/network/input code; x86 VT-d partial DMA isolation only; no user-space driver framework |
+| Native ABI | Partial | Stable Finte ABI and native libc | `libfinte.a` strings/stdio/malloc/file wrappers and `crt0`; dynamic fd table with dup/dup2/fcntl and shared open-file descriptions, demand-paged and file-backed mmap, mincore/MADV_PAGEOUT/raw-block swap, COW fork, waitpid, exec, signal masks/pending sets/defaults, SIGSTOP/SIGCONT job control, process groups via setpgid/getpgrp and group kill/waitpid, SIGALRM and CPU-time timers, cap transfer with GRANT checks, cap drop/mask/revoke, namespace views and role policies, service registry scoped by namespace, and ET_DYN load on both arches |
+| Security model | Partial | Capability revocation, DMA isolation, measured TCB | this directory; console/signal/swap/dynsvc gating and namespace-bound path views implemented; revocation domains, arm64 IOMMU and user-space drivers remain targets |
+| Tests | Partial | Full cross-architecture semantic matrix | 25 host tests; 147 core checks; x86 BIOS/UEFI/disk + 1-CPU ABI; arm64 MMU/timer/SMP/user/ABI/disk direct + UEFI; negative tests now include malformed native ELF, namespace view/escape/write denial, injected shell pipe/fork failures, console-rights denial; SMP stress still limited |
 
 ## P0 decisions
 
@@ -145,7 +145,14 @@ system:
   under VMware UEFI. Physical arm64 remains blocked on ACPI/DTB platform
   discovery and GICv3 support.
 - **The native ABI is not frozen.** The verb table is the current internal
-  ABI; ring-3 uses a small demo syscall set.
+  ABI; ring-3 now includes explicit capability drop/mask syscalls, namespace
+  views and role-based startup policies, while capability ABI versioning and
+  move/revocation-domain semantics remain open.
+- **Kernel-created demo processes are a bootstrap exception.** Processes
+  created directly through `finte_proc_create()` receive no namespace unless a
+  kernel test grants one explicitly and retain the bootstrap console allowance;
+  normal launcher paths (`finte_usermode_run_role`) install role-specific
+  namespace and console capabilities.
 
 ## How to change a contract
 

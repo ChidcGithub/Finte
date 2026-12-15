@@ -221,7 +221,14 @@ void finte_flow_sleep(fflow_t *f, uint64_t ns)
 void finte_flow_wait_scheduled(fflow_t *f)
 {
     fthread_t *t = f ? f->thread : NULL;
-    if (!f || !t || !t->ctx || !hal_cpu_self()->sched_ctx) {
+    if (!f || !t) {
+        return;
+    }
+    if (!t->ctx || !hal_cpu_self()->sched_ctx) {
+        t->blocking = 0;
+        t->wake_pending = 0;
+        f->state = FINTE_FLOW_RUNNING;
+        t->state = FINTE_THREAD_RUNNING;
         return;
     }
     finte_core_lock();
@@ -268,6 +275,25 @@ void finte_flow_block(fflow_t *f, fchan_t *ch, int is_send)
     finte_core_unlock();
 }
 
+void finte_flow_wait_remove_thread(fthread_t *t)
+{
+    fflow_t *target = t ? t->wait_flow : NULL;
+    if (!t) {
+        return;
+    }
+    if (target) {
+        fthread_t **pp = &target->waiters;
+        while (*pp && *pp != t) {
+            pp = &(*pp)->wait_next;
+        }
+        if (*pp == t) {
+            *pp = t->wait_next;
+        }
+        t->wait_flow = NULL;
+    }
+    t->wait_next = NULL;
+}
+
 void finte_flow_wait_for(fflow_t *f, fflow_t *target)
 {
     fthread_t *t = f ? f->thread : NULL;
@@ -280,16 +306,19 @@ void finte_flow_wait_for(fflow_t *f, fflow_t *target)
         finte_core_unlock();
         return;
     }
+    finte_flow_wait_remove_thread(t);
     f->state = FINTE_FLOW_RUNNING;
     t->state = FINTE_THREAD_RUNNING;
     t->blocking = 1;
     t->wait_chan = NULL;
     t->wait_send = 0;
+    t->wait_flow = target;
     t->wait_next = target->waiters;
     target->waiters = t;
     uint32_t depth = finte_core_lock_suspend();
     hal_ctx_switch(t->ctx, hal_cpu_self()->sched_ctx);
     finte_core_lock_resume(depth);
+    finte_flow_wait_remove_thread(t);
     t->blocking = 0;
     t->wake_pending = 0;
     f->state = FINTE_FLOW_RUNNING;
@@ -344,6 +373,7 @@ static void linux_thread_exit(fflow_t *f, fproc_t *p, int code)
     }
     p->space = NULL;
     p->exit_code = (uint32_t)code;
+    finte_proc_on_exit(p);
     if (p->parent && p->parent->flow) {
         p->parent->sigs[FPROC_SIGCHLD].pending = 1;
         if (p->parent->flow->thread) {
@@ -377,6 +407,7 @@ void finte_flow_exit(fflow_t *f, int code)
         p->flow = NULL;
         p->exit_code = (uint32_t)code;
         f->user = NULL;
+        finte_proc_on_exit(p);
         if (p->parent && p->parent->flow) {
             p->parent->sigs[FPROC_SIGCHLD].pending = 1;
             if (p->parent->flow->thread) {
@@ -391,6 +422,7 @@ void finte_flow_exit(fflow_t *f, int code)
     while (w) {
         fthread_t *next = w->wait_next;
         w->wait_next = NULL;
+        w->wait_flow = NULL;
         w->wait_chan = NULL;
         w->wait_send = 0;
         finte_sched_wake_thread(w);

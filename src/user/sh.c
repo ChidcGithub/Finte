@@ -6,6 +6,7 @@
  * normal user shell rather than kernel shell code. */
 #include <stdio.h>
 #include <string.h>
+#include <service.h>
 #include <unistd.h>
 
 #define MAX_STAGES 4
@@ -17,6 +18,33 @@ typedef struct command {
     char *in;
     char *out;
 } command_t;
+
+static int g_test_fork_fail_at = -1;
+static int g_test_pipe_fail_at = -1;
+
+static int sh_fork(void)
+{
+    if (g_test_fork_fail_at >= 0) {
+        if (g_test_fork_fail_at == 0) {
+            g_test_fork_fail_at = -1;
+            return -1;
+        }
+        g_test_fork_fail_at--;
+    }
+    return fork();
+}
+
+static int sh_pipe(int fds[2])
+{
+    if (g_test_pipe_fail_at >= 0) {
+        if (g_test_pipe_fail_at == 0) {
+            g_test_pipe_fail_at = -1;
+            return -1;
+        }
+        g_test_pipe_fail_at--;
+    }
+    return pipe(fds);
+}
 
 static void trim_line(char *line)
 {
@@ -162,7 +190,7 @@ static int run_pipeline(command_t *cmds, int ncmds)
         pipes[i][1] = -1;
     }
     for (int i = 0; i + 1 < ncmds; i++) {
-        if (pipe(pipes[i]) != 0) {
+        if (sh_pipe(pipes[i]) != 0) {
             fprintf(stderr, "sh: pipe failed\n");
             close_pipe_set(pipes, i);
             return 1;
@@ -173,7 +201,7 @@ static int run_pipeline(command_t *cmds, int ncmds)
         pids[i] = -1;
     }
     for (int i = 0; i < ncmds; i++) {
-        int pid = fork();
+        int pid = sh_fork();
         if (pid < 0) {
             fprintf(stderr, "sh: fork failed\n");
             /* Close our pipe endpoints first so children waiting for EOF/space
@@ -219,6 +247,9 @@ static int run_pipeline(command_t *cmds, int ncmds)
                     close(pipes[j][1]);
                 }
             }
+            /* Children keep only read authority on their namespace view;
+             * redirection opens were done above with the shell's rights. */
+            (void)cap_mask_type(CAP_TYPE_NAMESPACE, 1u);
             char path[64];
             if (resolve_app(cmds[i].argv[0], path, sizeof(path)) != 0) {
                 fprintf(stderr, "sh: %s: not found\n", cmds[i].argv[0]);
@@ -271,6 +302,16 @@ int main(int argc, char **argv)
                 fputs("sh: sync failed\n", stderr);
                 status = 1;
             }
+            continue;
+        }
+        if (strncmp(p, "__test-fork-fail ", 17) == 0 &&
+            p[17] >= '0' && p[17] <= '9' && p[18] == 0) {
+            g_test_fork_fail_at = p[17] - '0';
+            continue;
+        }
+        if (strncmp(p, "__test-pipe-fail ", 17) == 0 &&
+            p[17] >= '0' && p[17] <= '9' && p[18] == 0) {
+            g_test_pipe_fail_at = p[17] - '0';
             continue;
         }
         command_t cmds[MAX_STAGES];

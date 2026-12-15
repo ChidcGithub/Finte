@@ -1,6 +1,8 @@
 /* Disk manager core: enumerate block devices, parse partitions, mount
  * read-only filesystems and resolve paths. */
 #include "finte/disk.h"
+#include "finte/verb.h"
+#include "finte/process.h"
 #include "fs_internal.h"
 
 #define SECTOR_BOUNCE 4096
@@ -951,7 +953,12 @@ int finte_disk_unlink(const char *path)
     if (rc != 0 || !fs->ops->unlink) {
         return rc != 0 ? rc : FINTE_ERR_PERM;
     }
-    return fs->ops->unlink(fs->ctx, rel);
+    rc = fs->ops->unlink(fs->ctx, rel);
+    if (rc == 0) {
+        finte_file_notify_unlink(path);
+        finte_proc_fd_notify_unlink(path);
+    }
+    return rc;
 }
 
 int finte_disk_rename(const char *from, const char *to)
@@ -972,7 +979,12 @@ int finte_disk_rename(const char *from, const char *to)
     if (fs1 != fs2 || !fs1->ops->rename) {
         return FINTE_ERR_PERM;
     }
-    return fs1->ops->rename(fs1->ctx, r1, r2);
+    rc = fs1->ops->rename(fs1->ctx, r1, r2);
+    if (rc == 0) {
+        finte_file_notify_rename(from, to);
+        finte_proc_fd_notify_rename(from, to);
+    }
+    return rc;
 }
 
 int finte_disk_truncate(const char *path, uint64_t size)

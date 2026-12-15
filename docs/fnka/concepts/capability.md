@@ -102,6 +102,7 @@ Handles are identifiers, not authority. The capability table is the authority.
 | `rights` | Granted rights bitmask |
 | `flags` | `FINTE_CAP_SCOPED` for range-scoped capabilities |
 | `offset`, `length` | Range for a scoped capability |
+| `epoch` | Node revocation epoch captured at install/check |
 
 Each Flow has a fixed table of `FINTE_MAX_CAPS` (32) entries. A table slot is
 identified by its index. The index is local to the Flow; the same numeric
@@ -151,7 +152,9 @@ range. `finte_cap_install_arena_pages()` reserves a page range and installs a
 scoped Arena capability.
 
 Installation must never create authority: the caller must already hold the
-object or be constructing it as a trusted creator.
+object or be constructing it as a trusted creator. Installation now validates
+the requested rights against a central per-object allowed-rights mask (with
+`FINTE_R_GRANT` allowed on transferable object types).
 
 ### Check
 
@@ -168,11 +171,17 @@ object or be constructing it as a trusted creator.
 A failed check returns `FINTE_ERR_NOENT`, `FINTE_ERR_PERM` or another explicit
 status. It does not silently downgrade.
 
-### Drop
+### Drop and revoke
 
 `finte_cap_drop_index()` clears one slot and releases its node reference. It
 does not revoke other copies of the same object. `finte_cap_drop_all()` drops
-every capability when a Flow exits.
+every capability when a Flow exits. `CAP_REVOKE` (verb 23, `FINTE_R_CONTROL`
+required) implements node-wide epoch revocation: the node epoch advances, the
+caller's cap is refreshed, and all other caps for that node become stale and
+are cleared on their next check. This is not yet individual per-holder
+revocation or transitive revocation-domain revocation. Native syscall 35 and
+`cap_mask_type()` narrow rights for all caps of a node type (for example
+removing namespace write or console authority).
 
 ### Duplicate
 
@@ -196,10 +205,12 @@ Flow retains its capability. This is a **copy**, not a move.
 ### Channel attachment
 
 A Channel message may carry up to two capability attachments. The sender must
-hold each attached capability. On send, the Channel takes a node reference for
-each attachment; the sender keeps its capability. On receive, the receiver gets
-copies installed in its own table. This is capability **sharing**, not
-transfer.
+hold each attached capability with `FINTE_R_GRANT`; a cap without the transfer
+right is rejected before the message is queued. On send, the Channel takes a
+node reference for each attachment; the sender keeps its capability. On
+receive, the receiver gets copies installed in its own table. This is
+capability **sharing**, not move transfer. Service registration uses the same
+`FINTE_R_GRANT` requirement for the registered endpoint capability.
 
 ## 5. Target rights vocabulary
 
@@ -284,15 +295,20 @@ Target behavior must define:
 
 ## 8. Current limitations
 
-- No revocation domains or transitive revocation.
-- No `TRANSFER`/move operation.
-- No per-object rights mask shared by all verbs.
-- `GRANT` is checked on the target Flow capability, not the source object.
-- `CAP_DUP` does not require a `DUPLICATE` right.
+- No revocation domains or transitive revocation; `CAP_REVOKE` is node-wide,
+  not per-holder.
+- No `TRANSFER`/move operation (channel attachments require `FINTE_R_GRANT` on
+  the attached capability and copy/share it).
+- Per-object masks are enforced on installation, but verbs still check the
+  specific rights they require; a single declarative capability ABI table is
+  still desirable.
+- `GRANT` for `CAP_GRANT` is checked on the target Flow capability, not the
+  source object.
+- `CAP_DUP` does not require a separate `DUPLICATE` right.
 - Rights names are not yet the target vocabulary.
 - No capability audit log beyond counters.
-- No user-to-user capability transfer except through Channel attachments or
-  `CAP_GRANT` with a target Flow capability.
+- Service discovery is scoped by namespace capability, but open-file handles
+  are still not passable over IPC.
 
 ## 9. Remaining open questions (post-v0.1)
 

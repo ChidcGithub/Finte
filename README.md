@@ -794,6 +794,7 @@ run-gui.ps1          windowed QEMU launcher for Windows (BIOS/UEFI)
 - [ABI](docs/abi.md) — handles, capabilities, verbs, messages, errors.
 - [Native user library](docs/userlib.md) — strings, stdio, malloc, pipes, process wrappers, crt0 and limits.
 - [Capabilities and services](docs/services.md) — namespace/path boundaries, capability passing, fork/exec inheritance and the service registry.
+- [Architecture assessment](docs/architecture/assessment-and-plan.md) and [implementation status](docs/architecture/implementation-status.md) — review, roadmap and what has landed.
 - [Linux persona](docs/compat.md) — x86_64 ELF and Linux 1.0 a.out syscall coverage, semantics, limits.
 - [Performance](docs/performance.md) — methodology, numbers, what is and isn't measured.
 - [Bootloader](docs/bootloader.md) — own BIOS/UEFI boot path, hybrid image, Rufus.

@@ -102,6 +102,7 @@ fret_t finte_syscall(fflow_t *flow, uint32_t verb, const uint64_t args[6]);
 | 20 | `FLOW_WAIT` | `flow_cap` | 0 after target exit |
 | 21 | `CHAN_CLOSE` | `cap` | 0; remaining messages drain, then `EOF` |
 | 22 | `FILE_WRITE` | `cap`, `offset`, `buf`, `len` | bytes written |
+| 23 | `CAP_REVOKE` | `cap` | 0; advances the object's revocation epoch |
 
 ### Required rights
 
@@ -118,8 +119,15 @@ fret_t finte_syscall(fflow_t *flow, uint32_t verb, const uint64_t args[6]);
 | `FLOW_WAIT` | `CONTROL` | flow |
 | `CHAN_CLOSE` | `CONTROL` | channel |
 | `CAP_DUP` | any valid cap | any |
+| `CAP_REVOKE` | `CONTROL` | any; advances node epoch so other copies become stale |
 
 A grant may not add rights the source cap does not have. `CAP_DUP` follows the same rule.
+Capability installation validates a per-object allowed-rights mask. Channel
+capability attachments and service registration require `FINTE_R_GRANT` on the
+source capability. `CAP_REVOKE` keeps the caller's capability current and
+invalidates other copies node-wide; transitive revocation domains remain open.
+Native ring-3 `cap_drop` (34) and `cap_mask_type` (35) are documented in
+[userlib.md](userlib.md).
 
 Arena caps may be **page-scoped**: the core installs one with a page-aligned
 `offset` and `length`, and `CAP_INFO` reports `FINTE_CAP_SCOPED` plus the

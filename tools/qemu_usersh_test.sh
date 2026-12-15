@@ -42,7 +42,7 @@ run_boot() {
     rm -f "$FIFO"
 }
 
-FIRST=$'ucat hello.txt | wc > counts.txt\nsync\nexit\nshutdown\n'
+FIRST=$'__test-pipe-fail 1\nucat hello.txt | wc | wc > failpipe.txt\n__test-fork-fail 1\nucat hello.txt | wc > failcase.txt\nucat hello.txt | wc > counts.txt\nsync\nexit\nshutdown\n'
 SECOND=$'ucat counts.txt\nexit\nshutdown\n'
 
 run_boot "$LOG" "$FIRST"
@@ -60,6 +60,14 @@ if ! grep -q "\[usersh\] sh exited" "$LOG"; then
     echo "missing: user-space shell exit"
     ok=0
 fi
+if ! grep -q "sh: fork failed" "$LOG"; then
+    echo "missing: injected fork-failure cleanup path"
+    ok=0
+fi
+if ! grep -q "sh: pipe failed" "$LOG"; then
+    echo "missing: injected pipe-failure cleanup path"
+    ok=0
+fi
 
 # Extract hd1p1 (start sector 2048) and inspect counts.txt from the persistent
 # lfc1 image after the first QEMU process has stopped.
@@ -74,6 +82,12 @@ if ! grep -q "wc: stdin lines=3 words=18 bytes=103" build/usersh-counts.txt; the
     cat build/usersh-counts.txt
     ok=0
 fi
+for rejected in failpipe.txt failcase.txt; do
+    if python3 tools/lfc1ck.py --cat "$rejected" "$PART" >/dev/null 2>&1; then
+        echo "unexpected output from failed pipeline: $rejected"
+        ok=0
+    fi
+done
 
 run_boot "$LOG2" "$SECOND"
 if ! grep -q "wc: stdin lines=3 words=18 bytes=103" "$LOG2"; then

@@ -22,7 +22,7 @@ The public headers live in `src/user/lib/include/`:
 | `stdio.h` | `FILE`, `stdin`/`stdout`/`stderr`, `fopen`, `fclose`, `fflush`, `fread`, `fwrite`, `fgetc`, `fputc`, `fgets`, `fputs`, `feof`, `ferror`, `clearerr`, `fprintf`, `vfprintf`, `printf`, `snprintf`, `vsnprintf`, `puts`, `putchar` |
 | `stdlib.h` | `malloc`, `calloc`, `realloc`, `free`, `atoi`, `strtoul` |
 | `unistd.h` | `open`, `read`, `write`, `close`, `lseek`, `mmap`, `munmap`, `getpid`, `fork`, `exec_args`, `waitpid`, `pipe`, `dup`, `dup2`, `sync`, `kill`, `_exit`, `O_*` flags, `SIG*` constants |
-| `service.h` | `service_register`, `service_lookup`, `service_unregister`, `ipc_send`, `ipc_recv`, `cap_send`, `cap_recv` |
+| `service.h` | `service_register`, `service_lookup`, `service_unregister`, `ipc_send`, `ipc_recv`, `cap_send`, `cap_recv`, `cap_drop`, `cap_mask_type`, `CAP_TYPE_NAMESPACE` |
 
 `src/user/lib/crt0.c` provides `_start`, reads the native argv stack,
 calls `int main(int argc, char **argv)`, flushes output, and exits with
@@ -56,16 +56,27 @@ without pulling any library members.
 
 - `write` uses `WRITE_FD` (14); `read` uses syscall 3, `open` 4, `close` 5,
   `lseek` 6, `mmap` 7, `munmap` 8, `fork` 9, `kill` 11, `exec_args` 20,
-  `pipe` 21, `sync` 22, `dup` 32, `dup2` 33, `getpid` 39, `waitpid` 40 and
-  `_exit` 60.
+  `pipe` 21, `sync` 22, `dup` 32, `dup2` 33, `cap_drop` 34,
+  `cap_mask_type` 35, `getpid` 39, `waitpid` 40 and `_exit` 60.
 - Path helpers (`open`, file-backed stat, and program loading through
-  `exec_args`) require a namespace capability with `FINTE_R_READ` /
-  `FINTE_R_WRITE` in the process Flow; the launcher installs the root
-  namespace capability and fork/exec preserve it. Path names remain
-  convenience lookups backed by a file capability stored in the open
-  descriptor. See [services.md](services.md). Relative disk paths resolve from
-  `/`; a mounted filesystem at `/` can be written by native programs with
-  `open` and `sync`.
+  `exec_args`) require a resource-bound namespace capability with
+  `FINTE_R_READ` / `FINTE_R_WRITE` in the process Flow. A namespace capability
+  has a real root view; paths are resolved below that root and `..` escapes
+  are rejected. The launcher grants a role-specific namespace: ordinary native
+  apps get read-only root access, the interactive shell gets write access for
+  redirection, and administrative/test launchers can additionally grant
+  `FINTE_R_CONTROL`. Fork/exec preserve the capability. The user-space shell
+  masks namespace write rights off in pipeline children before exec. See
+  [services.md](services.md). Relative disk paths resolve from the namespace
+  root; a mounted filesystem at `/` can be written by roles with namespace
+  write authority using `open`/`sync`.
+- Native console I/O on launcher-created processes is authorized by a console
+  capability installed as part of the startup bundle; masking its rights
+  (`cap_mask_type(CAP_TYPE_CONSOLE, 0)`) causes subsequent console reads/writes
+  to fail. Kernel-created demo processes (`finte_proc_create`) retain the
+  bootstrap console allowance because they are launched by trusted kernel
+  demos. `kill` authorizes self, parent/child, same process group, or an
+  explicit `FINTE_R_SIGNAL` capability on the target Flow.
 - `pipe()` creates a shared 4 KiB byte-stream pipe. Readers and writers block
   on scheduler wait queues (no polling): readers wake on data or last-writer
   close, writers wake on freed space or last-reader close. Fork/dup share the
@@ -73,11 +84,19 @@ without pulling any library members.
   `exec_args(path, argv, argc)` replaces the image from the initrd or a
   mounted filesystem and builds a native `argc`/`argv` stack. `dup2()` returns
   the new descriptor number. `kill(pid, sig)` sends a native signal.
-- Capability transfer and service helpers live in `service.h`. Services are
-  named capabilities registered by their owner PID; lookup installs a fresh
-  slot with the same rights and owner exit removes the entries. Flow
-  capabilities are copied on fork/clone and preserved across exec; open-file
-  handles are not yet passable over IPC.
+- Capability transfer and service helpers live in `service.h`. Channel
+  capability attachments and service registration require the source
+  capability to carry `FINTE_R_GRANT`; capability transfer cannot add rights.
+  `cap_drop` removes one slot and `cap_mask_type` narrows rights for all
+  capabilities of a node type (for example namespace or console). Services are
+  scoped by the caller's namespace capability and registered by owner PID;
+  lookup installs a fresh slot with the registered rights, and owner exit
+  removes service entries and closes registered service channels before reap.
+  Flow capabilities are copied on fork/clone and preserved across exec;
+  open-file handles are not yet passable over IPC.
+- Open file capabilities follow renames through the disk manager and are
+  invalidated when their pathname is unlinked, rather than retargeting a new
+  file created at the old name.
 - `printf` and `fprintf` use the same formatter as `snprintf`, writing
   formatted output in chunks.
   Supported conversions are `%s`, `%c`, `%d`/`%i`, `%u`, `%x`/`%X`, `%o`,
