@@ -70,16 +70,32 @@ no namespace unless explicitly granted and retain the kernel demo console
 allowance. Capability attachments over channels require `FINTE_R_GRANT` on the
 attached capability.
 
-The legacy native/Linux path-resolution policy now lives in the explicitly
-isolated compatibility adapter `src/core/pathsvc.c` (not spread across
-`src/core/process.c`), while general client path resolution/file capability
-requests go through the ring-3 filesystem service described above. Open file
-capabilities (new `FINTE_NODE_FILE` capabilities from `FS_OPEN`) are passable
-over IPC; legacy open-file descriptions remain process-local. The filesystem
-service now also supports explicitly delegated writable namespace views
-(write/rename/unlink RPCs); fully moving legacy native/Linux callers onto the
-user-space filesystem service remains a follow-up, and the core stays
-path-free.
+Namespace views can be composed from bounded mount tables (up to 12 mounts):
+each mount maps a canonical virtual mount point to a real backend root with a
+per-mount `READ`/`WRITE` ceiling. `NS_COMPOSE` (258) derives a new namespace
+capability from source namespace caps held by the caller; it flattens existing
+source views under the requested virtual prefix, intersects rights with the
+source cap/mount ceilings, rejects duplicate virtual mount points and returns
+the union of derived rights (creators cannot gain rights they did not already
+hold). `FS_RESOLVE` (257) resolves a canonical virtual path through the longest
+matching mount prefix and checks the requested mount rights; mount-aware
+`FS_OPEN`/`FS_STAT`/`FS_RENAME`/`FS_UNLINK` containment uses the longest
+matching real target root and refuses mount-root targets.
+
+The legacy native/Linux path-resolution policy remains isolated in
+`src/core/pathsvc.c` (not spread across `src/core/process.c`). Callers can
+explicitly bind a user-space FS service with `FS_BIND` (259): the Flow stores
+the validated request/reply endpoint cap indices, inherited across fork/exec.
+While bound, legacy native `open`/path `stat`/`exec`/`exec_args`/`dynsvc` and
+Linux `openat`/`stat`/`execve`/`uselib` route path open/stat and ELF image
+reads through the bound user-space service using chunked 32-byte channel
+packets (bounded 96-byte paths), reply tags and object-bound file capabilities;
+`FS_OPEN_CRED` (247) preserves client uid/gid permission checks on resolved
+real paths. Unbound bootstrap/recovery/kernel-created flows (including the
+kernel shell and Linux fixture launcher without an FS service) retain the
+explicit `pathsvc.c` compatibility adapter. Open file capabilities (new
+`FINTE_NODE_FILE` capabilities from `FS_OPEN`) are passable over IPC; legacy
+open-file descriptions remain process-local. The core stays path-free.
 
 ## User-space driver host and device manager
 
@@ -305,32 +321,40 @@ General namespace/path policy is removed from `src/core/process.c`. The legacy
 native/Linux compatibility path (`open`, `stat`, `exec_args`, Linux `execve`,
 `uselib`, `dynsvc`, `swapon` namespace gate) goes through an explicitly
 isolated compatibility adapter in `src/core/pathsvc.c`; `process.c` holds no
-namespace-root scan or path-normalization logic. The adapter still provides the
-compatibility ABI for existing filesystems and Linux, as permitted by the T4.2
-acceptance boundary; moving the remaining legacy callers onto the service is a
-follow-up.
+namespace-root scan or path-normalization logic. Flows explicitly bound with
+`FS_BIND` route legacy native/Linux open/stat/exec callers through the
+user-space FS service; unbound bootstrap/recovery flows keep the adapter.
 
 The isolated user-space filesystem service is `src/user/fs_svc.c` (`fs.elf` in
-the supervisor policy). It holds the read-only root namespace capability
-(cap 0 from the supervisor bundle) and, when the policy marks the service
-`writable`, a second scoped writable namespace capability (cap 3, rooted at
-`/tmp`). It reads each namespace root with `FS_NS_ROOT` (syscall 250) and
-performs its own path normalization and escape rejection in ring 3 before
-calling the low-level FS service primitives:
+the supervisor policy). In policy-view mode it receives a composed namespace
+view capability (argv[3]) whose mount table supplies read-only root plus
+writable `/tmp` and arbitrary mounts (the shipped policy mounts `/data` as a
+second virtual point onto the writable `/tmp` source). In legacy mode it holds
+the read-only root namespace cap 0 and, when policy marks the service
+`writable`, scoped writable cap 3 rooted at `/tmp`. It performs path
+normalization and escape rejection in ring 3 and resolves virtual paths with
+`FS_RESOLVE` before calling the low-level FS service primitives:
 
 | Syscall | Arguments | Result |
 | ---: | --- | --- |
+| 247 `FS_OPEN_CRED` | `ns_cap`, `path*`, `len`, `flags`, `uid`, `gid` | credential-aware open returning a file-cap slot |
 | 250 `FS_NS_ROOT` | `ns_cap`, `buf*`, `len` | copies the namespace view root (returns length) |
 | 251 `FS_OPEN` | `ns_cap`, `path*`, `len`, `flags` | returns a Flow file-capability slot |
 | 252 `FS_STAT` | `ns_cap`, `path*`, `len`, `out*` | fills `fdfs_stat_t` |
 | 253 `FD_FROM_CAP` | `file_cap` | binds a file capability to a process fd |
-| 254 `FS_RENAME` | `ns_cap`, `from*`, `from_len`, `to*`, `to_len` | renames within the namespace view |
-| 255 `FS_UNLINK` | `ns_cap`, `path*`, `len` | unlinks within the namespace view |
+| 254 `FS_RENAME` | `ns_cap`, `from*`, `from_len`, `to*`, `to_len` | renames within the writable view |
+| 255 `FS_UNLINK` | `ns_cap`, `path*`, `len` | unlinks within a writable view |
+| 257 `FS_RESOLVE` | `ns_cap`, `path*`, `len`, `out*`, `out_cap`, `need` | resolves virtual path through mounts |
+| 258 `NS_COMPOSE` | `specs*` (`finte_ns_mount_spec_t[]`), `count` | returns new namespace cap slot |
+| 259 `FS_BIND` | `req_cap`, `rep_cap` | binds FS-service RPC endpoints to the Flow |
 
-`FS_OPEN` takes the service-normalized absolute path, verifies it is canonical
-and remains inside the supplied namespace capability's root view, checks the
-capability rights (read requires `READ`; write/create/truncate require
-`READ|WRITE`), and returns an object-bound `FINTE_NODE_FILE` capability. It
+`FS_OPEN`/`FS_OPEN_CRED` take a canonical backend path, verify it remains
+inside the matching mount target of the supplied namespace capability, check
+capability and per-mount rights (read requires `READ`; write/create/truncate
+require `READ|WRITE`), and return an object-bound `FINTE_NODE_FILE` capability.
+`FS_OPEN_CRED` applies owner/group/other checks using the supplied client
+uid/gid on disk/ramfs paths (initrd stays capability-gated); the kernel
+`FS_BIND` bridge forwards client credentials in its open request. It
 unifies initrd entries (immutable read-only backend), mounted disk files and
 the kernel's bounded in-memory `ramfs` backend (used for `/tmp`), so a client
 receives the same capability object regardless of backing filesystem.
@@ -345,12 +369,18 @@ retarget them, and unlink invalidates stale paths rather than retargeting.
 
 The kernel bootstrap bundle for `FPROC_ROLE_INIT` installs cap 3 as a scoped
 writable namespace view rooted at `/tmp`; init's root namespace cap 0 stays
-read-only. Init preserves cap 3 only for services whose policy entry has the
-`writable` flag (the shipped `fs` service), and masks the other services to
-read-only namespace rights. The `/tmp` view is backed by the `ramfs` filesystem
-backend mounted by the kernel boot path, so writable-service tests work on
-every boot without requiring a writable block device. The legacy root path
-remains read-only and mutations outside the scoped `/tmp` view fail closed.
+read-only. Policy `view`/`mount` lines compose namespace views after parsing:
+`mount <view> <vpath> <source-cap>` derives a mount from a held namespace cap
+(omitting unavailable caps in the app-role exec probe), and
+`service ... view=<name>` passes the composed view cap slot to a service and
+drops its raw root caps. The shipped `fsview` mounts `/` from cap 0, `/tmp`
+from cap 3, and arbitrary `/data` from cap 3; per-mount READ/WRITE ceilings
+remain enforced by the kernel even though the capability carries the union of
+rights. Legacy `writable` token preservation remains supported for dual-cap
+service mode. The `/tmp` view is backed by the `ramfs` filesystem backend
+mounted by the kernel boot path, so writable-service tests work on every boot
+without requiring a writable block device. The root mount remains read-only and
+mutations outside writable mounts fail closed.
 
 The `fs` service RPC contract over its request/reply channels is:
 
@@ -389,14 +419,20 @@ service process), the stale service names disappear, and after init restarts
 fresh write/unlink after restart. The service never runs in kernel mode and
 its failure does not corrupt kernel state or leak file references.
 
-Rename/replace behavior is covered on both architectures by the shared core
-self-check (namespace view resolution, writable path-service mutations and
-file-capability rename/replace/unlink transitions), the host `filesystem
-service primitives` test (including read-only denial and escaped rename), and
-the init QEMU tests. The legacy compatibility callers remain on `pathsvc.c`,
-and general policy-driven mount namespace composition (choosing arbitrary
-writable view roots rather than the kernel-bootstrap `/tmp` delegation) remains
-a follow-up.
+Rename/replace behavior and mount composition are covered on both
+architectures by the shared core self-check, host `handles/generation` and
+`filesystem service primitives` tests (composite prefix resolution, per-mount
+rights/containment, duplicate-vpath rejection, read-only denial and escaped
+rename), and the init QEMU tests (`namespace views=1 OK`, `view mount
+/data=OK`, `[init] fs bridge legacy open/exec=OK`). In the bridge test a forked
+child drops all namespace caps, keeps only the bound FS endpoints plus console,
+performs legacy open/read (plus create/write to `/tmp/bridge-write` when the
+FS service has a writable mount) and `exec_args("ucat.elf")` (image load and
+file read both traverse the FS service); the parent verifies the resulting
+file through the service when writable, and read-only role invocations still
+verify legacy open/read/exec via the bridge. Unbound bootstrap/recovery flows
+keep the explicit `pathsvc.c` compatibility adapter; bound native/Linux callers
+use the service.
 
 ## User-space init / service supervisor
 
@@ -420,8 +456,12 @@ line format:
 ```text
 mode selftest            # run verifying start/RPC/auth/kill/restart/stop, then exit
 # mode supervise         # run forever, restarting failed services up to limit
+view fsview              # policy-composed namespace view
+mount fsview / 0         # map virtual / to source namespace cap 0
+mount fsview /data 3     # arbitrary virtual mount point from source cap 3
+mount fsview /tmp 3
 service echo echo_svc.elf 2
-service fs fs_svc.elf 1 writable
+service fs fs_svc.elf 1 writable view=fsview
 ```
 
 Each `service <name> <program> <restart-limit> [writable]` entry creates two

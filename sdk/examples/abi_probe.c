@@ -48,7 +48,9 @@ int main(void)
                     FINTE_ABI_FEATURE_DEVICES |
                     FINTE_ABI_FEATURE_THREADS |
                     FINTE_ABI_FEATURE_FLOW_GROUPS |
-                    FINTE_ABI_FEATURE_THREAD_CAPS;
+                    FINTE_ABI_FEATURE_THREAD_CAPS |
+                    FINTE_ABI_FEATURE_NS_MOUNTS |
+                    FINTE_ABI_FEATURE_FS_BRIDGE;
     if (finte_abi_require(FINTE_ABI_MAJOR, FINTE_ABI_MINOR, need) == 0) {
         printf("[sdk] abi require=OK\n");
     } else {

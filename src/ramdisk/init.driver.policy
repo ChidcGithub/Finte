@@ -1,6 +1,10 @@
 # Finte user-space init policy: driver-host QEMU test
 mode selftest
+view fsview
+mount fsview / 0
+mount fsview /data 3
+mount fsview /tmp 3
 service echo echo_svc.elf 2
-service fs fs_svc.elf 1 writable
+service fs fs_svc.elf 1 writable view=fsview
 # driver <service-name> <device-name> <program> <restart-limit>
 driver edu edu0 drvhost.elf 1

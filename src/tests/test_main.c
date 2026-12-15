@@ -135,6 +135,64 @@ static void test_handles(void)
                                       sizeof(norm)) != 0);
     }
 
+    /* Composite mount namespace views: longest virtual prefix wins, mount
+     * rights are ceilings independent of the capability rights, and real
+     * path containment/mount-root checks follow the composed table. */
+    fnamespace_mount_t mounts[2];
+    finte_memset(mounts, 0, sizeof(mounts));
+    finte_strlcpy(mounts[0].vpath, "/", sizeof(mounts[0].vpath));
+    finte_strlcpy(mounts[0].root, "/alpha", sizeof(mounts[0].root));
+    mounts[0].rights = FINTE_R_READ;
+    finte_strlcpy(mounts[1].vpath, "/data", sizeof(mounts[1].vpath));
+    finte_strlcpy(mounts[1].root, "/beta", sizeof(mounts[1].root));
+    mounts[1].rights = FINTE_R_READ | FINTE_R_WRITE;
+    fhandle_t comp = finte_namespace_compose("composed", mounts, 2);
+    CHECK(comp != FINTE_HANDLE_NONE);
+    if (comp != FINTE_HANDLE_NONE) {
+        char out[FDISK_PATH_MAX];
+        CHECK(finte_namespace_resolve_cap(comp, "/item", FINTE_R_READ, out,
+                                          sizeof(out)) == 0 &&
+              finte_strcmp(out, "/alpha/item") == 0);
+        CHECK(finte_namespace_resolve_cap(comp, "/data/x",
+                                          FINTE_R_READ | FINTE_R_WRITE, out,
+                                          sizeof(out)) == 0 &&
+              finte_strcmp(out, "/beta/x") == 0);
+        CHECK(finte_namespace_resolve_cap(comp, "/item", FINTE_R_WRITE, out,
+                                          sizeof(out)) != 0);
+        CHECK(finte_namespace_resolve_cap(comp, "/item",
+                                          FINTE_R_READ | FINTE_R_WRITE, out,
+                                          sizeof(out)) != 0);
+        CHECK(finte_namespace_resolve_cap(comp, "/../escape", FINTE_R_READ,
+                                          out, sizeof(out)) != 0);
+        CHECK(finte_namespace_contains_real(
+                  comp, "/beta/x", FINTE_R_READ | FINTE_R_WRITE));
+        CHECK(finte_namespace_contains_real(comp, "/alpha/x", FINTE_R_READ));
+        CHECK(!finte_namespace_contains_real(comp, "/alpha/x",
+                                             FINTE_R_READ | FINTE_R_WRITE));
+        CHECK(!finte_namespace_contains_real(comp, "/other", FINTE_R_READ));
+        CHECK(finte_namespace_is_mount_root(comp, "/alpha"));
+        CHECK(finte_namespace_is_mount_root(comp, "/beta"));
+        if (vf) {
+            int cc = finte_cap_install(vf, comp, FINTE_R_READ | FINTE_R_WRITE);
+            CHECK(cc >= 0);
+            CHECK(finte_path_resolve_flow(vf, FINTE_R_READ | FINTE_R_WRITE,
+                                          "/data/x", out, sizeof(out)) == 0 &&
+                  finte_strcmp(out, "/beta/x") == 0);
+            CHECK(finte_path_resolve_flow(vf, FINTE_R_READ, "/item", out,
+                                          sizeof(out)) == 0 &&
+                  finte_strcmp(out, "/alpha/item") == 0);
+            if (cc >= 0) {
+                CHECK(finte_cap_drop_index(vf, (uint16_t)cc) == 0);
+            }
+        }
+        fnamespace_mount_t duplicate[2];
+        duplicate[0] = mounts[0];
+        duplicate[1] = mounts[0];
+        CHECK(finte_namespace_compose("dup-vpath", duplicate, 2) ==
+              FINTE_HANDLE_NONE);
+        finte_node_unref(comp);
+    }
+
     /* Device registry/manager metadata and explicit resource-right masks. */
     fhandle_t dm = finte_device_manager_handle();
     CHECK(finte_handle_valid(dm));
@@ -3036,12 +3094,18 @@ static void test_abi_contract(void)
     CHECK(FINTE_ABI_POINTER_BITS == 64u);
     CHECK(FINTE_ABI_PAGE_SIZE == 4096u);
     CHECK(FINTE_ABI_MAX_SYSCALL == 270u);
-    CHECK(FINTE_ABI_SUPPORTED_FEATURES == 0xFFFFu);
+    CHECK(FINTE_ABI_SUPPORTED_FEATURES == 0x3FFFFu);
     CHECK((FINTE_ABI_SUPPORTED_FEATURES & FINTE_ABI_FEATURE_THREADS) != 0);
     CHECK((FINTE_ABI_SUPPORTED_FEATURES &
            FINTE_ABI_FEATURE_FLOW_GROUPS) != 0);
     CHECK((FINTE_ABI_SUPPORTED_FEATURES &
            FINTE_ABI_FEATURE_THREAD_CAPS) != 0);
+    CHECK((FINTE_ABI_SUPPORTED_FEATURES &
+           FINTE_ABI_FEATURE_NS_MOUNTS) != 0);
+    CHECK((FINTE_ABI_SUPPORTED_FEATURES &
+           FINTE_ABI_FEATURE_FS_BRIDGE) != 0);
+    CHECK(FINTE_ABI_NS_MAX_MOUNTS == FINTE_NS_MAX_MOUNTS);
+    CHECK(sizeof(finte_ns_mount_spec_t) == 104u);
     CHECK(FINTE_THREAD_CREATE_RESTRICT == 1u);
     CHECK(FINTE_THREAD_CAP_ALL_SLOTS == 0xFFFFFFFFu);
     CHECK(FINTE_THREAD_CAP_ALL_RIGHTS == 0x3FFFu);
@@ -3081,6 +3145,10 @@ static void test_abi_contract(void)
     SYS_MATCH(DUP2);
     SYS_MATCH(CAP_DROP);
     SYS_MATCH(CAP_MASK_TYPE);
+    SYS_MATCH(FS_OPEN_CRED);
+    SYS_MATCH(FS_RESOLVE);
+    SYS_MATCH(NS_COMPOSE);
+    SYS_MATCH(FS_BIND);
     SYS_MATCH(GETITIMER);
     SYS_MATCH(ALARM);
     SYS_MATCH(SETITIMER);

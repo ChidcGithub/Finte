@@ -104,23 +104,34 @@ map arbitrary physical memory or program arbitrary device registers.
   validates per-object masks; channel attachments and service registration
   require `FINTE_R_GRANT`; `CAP_REVOKE` advances the object epoch; console,
   signal/kill, swapon and dynsvc paths require capabilities/session authority.
-- **Namespace-bound path views.** Namespace capabilities own a root view;
-  paths normalize below that root, reject `..`, and require read/write rights.
-  Startup roles grant read-only namespace to ordinary native apps, write to the
-  shell, and explicit control to admin/test launchers. Init gets a read-only
-  root namespace plus a scoped `/tmp` writable namespace for explicit
-  delegation to a policy-marked `writable` filesystem service; root/subtree
-  write/rename/unlink requires `READ|WRITE` on the matching namespace view,
-  and the root itself cannot be mutated.
+- **Namespace-bound path views and policy mount composition.** Namespace
+  capabilities own a root view or a bounded composite mount table (up to 12
+  virtual mount points mapped to real roots with per-mount READ/WRITE
+  ceilings); paths normalize below the selected mount, reject `..`, and require
+  matching capability and mount rights. `NS_COMPOSE`/`FS_RESOLVE` derive only
+  intersected rights from held namespace capabilities; mount roots and
+  duplicate virtual paths cannot be bypassed or overwritten. Init policy
+  composes named views (`view`/`mount`/`view=`) and `FS_BIND` routes legacy
+  native/Linux open/stat/exec callers over explicit FS-service endpoint caps
+  with client uid/gid checks (`FS_OPEN_CRED`); unbound bootstrap/recovery flows
+  use the isolated `pathsvc.c` compatibility adapter. Startup roles grant
+  read-only namespace to ordinary native apps, write to the shell, and
+  explicit control to admin/test launchers. Init gets a read-only root
+  namespace plus scoped writable/mounted views for explicit delegation to a
+  policy-marked filesystem service; root/subtree write/rename/unlink requires
+  `READ|WRITE` on the matching mount and capability views, and mount roots
+  cannot be mutated.
 - **Resource-bound file operations.** Open file handles follow renames and are
   invalidated on unlink instead of retargeting a new pathname.
 - **Watchdog.** Three abnormal events lead to panic and power-off.
 - **No ambient path namespace in the core.** Paths are resolved by a helper
   layer through a resource-bound namespace capability, not by the core object
-  table. The compatibility adapter `pathsvc.c` and the ring-3 `fs_svc` both
-  check canonical paths and namespace roots; `fs_svc` write/rename/unlink RPCs
-  only succeed inside its delegated scoped writable view (`/tmp` bounded ramfs
-  in the bootstrap policy).
+  table. Composite mount views, the compatibility adapter `pathsvc.c` and the
+  ring-3 `fs_svc` all check canonical paths, mount/root containment and rights;
+  `fs_svc` write/rename/unlink RPCs only succeed inside writable mounts
+  (`/tmp` and policy-mounted `/data` backed by bounded ramfs in the bootstrap
+  policy). Bound legacy callers traverse the service via `FS_BIND`; unbound
+  bootstrap/recovery flows retain the isolated adapter.
 - **Endpoint-scoped IPC and fail-closed discovery.** Paired
   `FINTE_NODE_ENDPOINT` capabilities carry independent `SEND`/`RECV`/`CONTROL`
   authority and are released with node refs: explicit close marks the peer

@@ -197,6 +197,10 @@ struct fflow {
     struct fthread *waiters;
     fflow_stats_t stats;
     flinux_state_t linux;
+    int16_t fs_req_cap;
+    int16_t fs_rep_cap;
+    uint8_t fs_bound;
+    uint8_t fs_reserved[3];
     void *user;
     struct faddr_space *space;
     char name[FINTE_NAME_MAX];
@@ -281,15 +285,25 @@ struct fdir {
     } ents[FINTE_DIR_ENTS];
 };
 
-/* A Namespace is a resource-bound path view. root is the real absolute path
- * exposed at the virtual root of this namespace; a namespace only authorizes
- * operations within that view when combined with the capability rights. */
+/* A Namespace is a resource-bound path view. A simple namespace maps virtual
+ * "/" to root. A composed namespace adds an optional mount table mapping
+ * canonical virtual mount points onto real backend roots with per-mount
+ * rights ceilings. */
+typedef struct fnamespace_mount {
+    char vpath[FDISK_PATH_MAX];
+    char root[FDISK_PATH_MAX];
+    uint32_t rights;
+    uint32_t reserved;
+} fnamespace_mount_t;
+
 struct fnamespace {
     uint8_t in_use;
     uint8_t reserved[3];
     fhandle_t self;
     char name[FINTE_NAME_MAX];
     char root[FDISK_PATH_MAX];
+    uint32_t mount_count;
+    fnamespace_mount_t *mounts;
 };
 
 #define FINTE_MAX_NAMESPACES 16
@@ -393,10 +407,18 @@ fret_t finte_dir_add(fhandle_t dir, const char *name, fhandle_t file);
  * Paths are normalized and may not escape the namespace through "..". */
 fhandle_t finte_namespace_create(const char *name);
 fhandle_t finte_namespace_create_at(const char *name, const char *root_path);
+fhandle_t finte_namespace_compose(const char *name,
+                                  const fnamespace_mount_t *mounts,
+                                  uint32_t mount_count);
 fret_t finte_namespace_lookup(fhandle_t ns, const char **root_out,
                               char *name_out, size_t name_cap);
 int finte_namespace_resolve_path(const char *root, const char *path,
                                  char *out, size_t cap);
+int finte_namespace_resolve_cap(fhandle_t ns, const char *path,
+                                uint32_t need, char *out, size_t cap);
+int finte_namespace_contains_real(fhandle_t ns, const char *full,
+                                  uint32_t need);
+int finte_namespace_is_mount_root(fhandle_t ns, const char *full);
 
 /* Flows are linked images with explicit caps. A Flow owns one or more Threads;
  * the first (primary) Thread runs prog->entry, secondary Threads are added

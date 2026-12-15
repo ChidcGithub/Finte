@@ -181,7 +181,11 @@ services, not the interrupt controller, timer or boot console.
   Per-Thread TLS base (`THREAD_SET_TLS`/`GET_TLS`), per-Thread signal state
   (`SIGPROCMASK`/`SIGRETURN`; actions/pending sets stay Flow/process-wide) and
   immutable per-Thread capability restriction masks (`THREAD_CREATE` flag bit
-  0 / `thread_create_restricted`; supported features `0xffff`) are implemented.
+  0 / `thread_create_restricted`; supported features `0x3ffff`) are
+  implemented; composite mount views (`NS_COMPOSE`/`FS_RESOLVE`) and the
+  `FS_BIND` bridge route bound native/Linux legacy path callers through the
+  user-space FS service while unbound bootstrap/recovery flows retain the
+  isolated `pathsvc.c` adapter.
 - The Linux capability persona runs in the kernel as a capability translator;
   the x86_64 ring-3 Linux ELF/a.out runtime is a separately compiled
   compatibility module (`src/compat/linux_x86_64.c`), excluded from arm64

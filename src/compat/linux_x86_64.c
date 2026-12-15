@@ -227,8 +227,9 @@ static int64_t lx_openat(fflow_t *f, fproc_t *p, uint64_t dirfd,
         }
     } else if (!(flags & LX_O_CREAT)) {
         return lx_err(LX_ENOENT);
-    } else if (finte_account_check_create_as(p->euid, p->egid, full, 0) !=
-               0) {
+    } else if (!finte_path_fs_bound(p->flow) &&
+               finte_account_check_create_as(p->euid, p->egid, full, 0) !=
+                   0) {
         return lx_err(LX_EACCES);
     }
     uint32_t fflags = 0;

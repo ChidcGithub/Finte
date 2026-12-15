@@ -16,12 +16,16 @@
 #define SYS_CHAN_ENDPOINT_CREATE 218
 #define SYS_CHAN_CLOSE    219
 #define SYS_SERVICE_AUDIT 221
+#define SYS_FS_OPEN_CRED  247
 #define SYS_FS_NS_ROOT    250
 #define SYS_FS_OPEN       251
 #define SYS_FS_STAT       252
 #define SYS_FD_FROM_CAP   253
 #define SYS_FS_RENAME     254
 #define SYS_FS_UNLINK     255
+#define SYS_FS_RESOLVE    257
+#define SYS_NS_COMPOSE    258
+#define SYS_FS_BIND       259
 #define SYS_CAP_DROP      34
 #define SYS_CAP_MASK_TYPE 35
 
@@ -147,6 +151,51 @@ int fs_unlink_cap(int ns_cap, const char *path)
     }
     long r = fuser_syscall6(SYS_FS_UNLINK, ns_cap, (long)path, plen,
                             0, 0, 0);
+    return r < 0 ? -1 : 0;
+}
+
+int fs_open_cap_as(int ns_cap, const char *path, unsigned flags,
+                   unsigned uid, unsigned gid)
+{
+    if (!path) {
+        return -1;
+    }
+    long plen = (long)strlen(path);
+    if (plen <= 0 || plen >= 96) {
+        return -1;
+    }
+    long r = fuser_syscall6(SYS_FS_OPEN_CRED, ns_cap, (long)path, plen,
+                            (long)flags, (long)uid, (long)gid);
+    return (int)r;
+}
+
+int fs_resolve_cap(int ns_cap, const char *path, char *buf, size_t len,
+                   unsigned need)
+{
+    if (!path || !buf || len < 2) {
+        return -1;
+    }
+    long plen = (long)strlen(path);
+    if (plen <= 0 || plen >= 96) {
+        return -1;
+    }
+    long r = fuser_syscall6(SYS_FS_RESOLVE, ns_cap, (long)path, plen,
+                            (long)buf, (long)len, (long)need);
+    return r < 0 ? -1 : (int)r;
+}
+
+int ns_compose(const finte_ns_mount_spec_t *specs, unsigned count)
+{
+    if (!specs || count == 0 || count > FINTE_ABI_NS_MAX_MOUNTS) {
+        return -1;
+    }
+    long r = fuser_syscall(SYS_NS_COMPOSE, (long)specs, (long)count, 0);
+    return r < 0 ? -1 : (int)r;
+}
+
+int fs_bind(int req_cap, int rep_cap)
+{
+    long r = fuser_syscall(SYS_FS_BIND, req_cap, rep_cap, 0);
     return r < 0 ? -1 : 0;
 }
 

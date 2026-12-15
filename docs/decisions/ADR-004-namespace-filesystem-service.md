@@ -1,16 +1,16 @@
 # ADR-004: Namespace-bound filesystem authority and user-space filesystem service
 
-- **Status:** Accepted architecture direction; implementation partial (v0.0.2, T4.1/T4.2)
+- **Status:** Accepted architecture direction; implementation in progress (v0.0.2, T4.1/T4.2)
 - **Date:** 2026-12-16
-- **Implementation note:** writable filesystem-service delegation is implemented:
-  the kernel bootstrap grants init a scoped writable namespace rooted at
-  `/tmp` (backed by the bounded `ramfs` backend), init preserves it only for a
-  policy `writable` service, and `fs_svc.elf` serves `O:W`, bounded write
-  (`D:`), rename (`R:` via `FS_RENAME` 254) and unlink (`U:` via `FS_UNLINK`
-  255) requests while the root namespace remains read-only. Host, kernel
-  self-check and init QEMU tests cover write/rename/unlink/escape denial and
-  restart re-delegation. Moving legacy native/Linux callers fully onto the
-  service and arbitrary policy-driven mount view composition remain follow-up.
+- **Implementation note:** composite mount namespace views (`NS_COMPOSE`,
+  `FS_RESOLVE`, per-mount rights), policy `view`/`mount` syntax in
+  `/init.policy`, and the `FS_BIND` kernel bridge are implemented. Bound
+  native/Linux legacy path callers route open/stat/exec through the ring-3
+  filesystem service over chunked channel packets and object-bound file
+  capabilities; unbound bootstrap/recovery/kernel-created flows retain the
+  explicit `pathsvc.c` compatibility adapter. Host, kernel self-check and init
+  QEMU tests cover composition, mount-root/escape/write denial, legacy
+  open/exec through the service, and restart re-delegation.
 - **Related:** [Capability contract](../fnka/concepts/capability.md), [Kernel boundary](../fnka/kernel/kernel-boundary.md), [Services](../services.md), [Architecture assessment](../architecture/assessment-and-plan.md)
 
 ## Context
@@ -28,25 +28,28 @@ enforce and let path mutations (rename/replace/unlink) retarget open handles.
    a root/mount view with explicit `READ`/`WRITE`/`CONTROL`/`GRANT` rights.
    Path normalization and `..` escape rejection happen relative to that view;
    child namespaces derive narrower views without gaining rights.
-2. **Path resolution is a policy adapter, not core authority.** The kernel
-   compatibility path adapter lives in `src/core/pathsvc.c` and resolves paths
-   only through a supplied namespace capability. Core object/process code does
-   not perform global name lookups. This adapter is an explicit transitional
-   trust boundary until ordinary callers move fully onto the filesystem service.
+2. **Path resolution is namespace-view policy, not core authority.** Composite
+   namespace objects hold explicit mount tables mapping virtual mount points to
+   real backend roots with per-mount rights ceilings; kernel path operations
+   resolve only through a supplied namespace capability. `FS_BIND` routes
+   legacy native/Linux path callers through the ring-3 FS service; the
+   `src/core/pathsvc.c` adapter remains the explicit bootstrap/recovery path
+   for unbound flows and holds no global name lookup.
 3. **File capabilities bind to file objects, not path strings.** A file
    capability references the underlying file object identity captured at open;
    rename follows the object, unlink invalidates it, and replacement at the old
    path does not retarget an existing capability. Reads/writes/stats go through
    the bound object.
 4. **The filesystem service is an ordinary user-space service.** `fs_svc.elf`
-   receives a narrowed read-only root namespace capability, a policy-delegated
-   scoped writable namespace capability where configured, and paired endpoint
-   channel capabilities (no console, namespace `GRANT`/`CONTROL`, or ambient
-   rights). It normalizes/validates paths in ring 3 and serves
-   capability/stat/read RPCs plus write/rename/unlink mutations
-   (`FS_NS_ROOT`, `FS_OPEN`, `FS_STAT`, `FD_FROM_CAP`, `FS_RENAME`,
-   `FS_UNLINK`). Init's supervisor launches it from policy with a narrowed
-   bundle and supervises kill/reap/restart; a stale service name fails closed
+   receives a policy-composed namespace view capability (or legacy read-only
+   root + scoped writable caps), plus paired endpoint channel capabilities (no
+   console, namespace `GRANT`/`CONTROL`, or ambient rights). It normalizes
+   virtual paths in ring 3, resolves them through `FS_RESOLVE` with per-mount
+   rights, and serves capability/stat/read RPCs plus write/rename/unlink
+   mutations (`FS_NS_ROOT`, `FS_OPEN`, `FS_STAT`, `FD_FROM_CAP`, `FS_RENAME`,
+   `FS_UNLINK`, credential-aware `FS_OPEN_CRED`). Init's supervisor composes
+   views from policy (`view`/`mount`/`view=`), launches services with narrowed
+   bundles and supervises kill/reap/restart; a stale service name fails closed
    while already-open file capabilities remain usable.
 5. **Testable failure and recovery semantics.** Namespace alias isolation,
    escape/write denial, capability rename/replace/unlink identity, service
@@ -57,11 +60,14 @@ enforce and let path mutations (rename/replace/unlink) retarget open handles.
 
 - Namespace and file authority can be delegated as explicit capabilities and
   clients cannot escape their view through paths.
-- The kernel-resident `pathsvc.c` adapter remains a documented compatibility
-  boundary; moving legacy native/Linux callers fully onto the service and
-  general policy-driven mount namespace composition are follow-up work.
-- Directory/path operations still have limits (no general mount namespace
-  composition, deleted-file data retention differs from a full inode model).
+- The kernel-resident `pathsvc.c` adapter remains the documented
+  bootstrap/recovery compatibility boundary for unbound flows (kernel-created
+  processes and kernel shell/Linux fixture launches without an FS binding).
+  Bound native/Linux legacy callers route through the user-space service via
+  `FS_BIND` and chunked channel RPCs.
+- Composite mount tables are bounded (12 entries/page-backed); directory/path
+  operations still have limits (deleted-file data retention differs from a full
+  inode model, no general directory enumeration RPC yet).
 - Ambient console/namespace defaults for kernel-created demo processes remain a
   bootstrap exception; normal launch roles install explicit bundles.
 

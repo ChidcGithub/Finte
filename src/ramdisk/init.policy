@@ -1,7 +1,12 @@
 # Finte user-space init policy v1
-# service <name> <elf> <restart-limit>
+# view <name>; mount <view> <vpath> <source-namespace-cap>
+# service <name> <elf> <restart-limit> [writable] [view=<name>]
 # mode selftest runs start/RPC/auth/kill/restart/stop checks and exits;
 # mode supervise keeps the services running and restarts failed ones.
 mode selftest
+view fsview
+mount fsview / 0
+mount fsview /data 3
+mount fsview /tmp 3
 service echo echo_svc.elf 2
-service fs fs_svc.elf 1 writable
+service fs fs_svc.elf 1 writable view=fsview

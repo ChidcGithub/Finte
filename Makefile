@@ -353,6 +353,14 @@ $(BUILD)/kobj/src/core/pathsvc.o: src/core/pathsvc.c $(HEADERS) $(VERSION_HEADER
 	@mkdir -p $(dir $@)
 	$(CC) $(KCFLAGS) -Os -c $< -o $@
 
+$(BUILD)/kobj/src/core/object.o: src/core/object.c $(HEADERS) $(VERSION_HEADER)
+	@mkdir -p $(dir $@)
+	$(CC) $(KCFLAGS) -Os -c $< -o $@
+
+$(BUILD)/kobj/src/core/verb.o: src/core/verb.c $(HEADERS) $(VERSION_HEADER)
+	@mkdir -p $(dir $@)
+	$(CC) $(KCFLAGS) -Os -c $< -o $@
+
 $(BUILD)/kobj/src/core/channel.o: src/core/channel.c $(HEADERS) $(VERSION_HEADER)
 	@mkdir -p $(dir $@)
 	$(CC) $(KCFLAGS) -Os -c $< -o $@
@@ -508,11 +516,13 @@ $(BUILD)/boot-init.marker:
 
 $(BUILD)/initrd-init.bin: $(wildcard src/ramdisk/*) $(BUILD)/init.elf \
                            $(BUILD)/echo_svc.elf $(BUILD)/fs_svc.elf \
+                           $(BUILD)/ucat.elf \
                            $(BUILD)/boot-init.marker tools/mkinitrd.py
 	$(PYTHON) tools/mkinitrd.py --dir src/ramdisk --out $@ \
 	  --extra init.elf=$(BUILD)/init.elf \
 	  --extra echo_svc.elf=$(BUILD)/echo_svc.elf \
 	  --extra fs_svc.elf=$(BUILD)/fs_svc.elf \
+	  --extra ucat.elf=$(BUILD)/ucat.elf \
 	  --extra boot-init=$(BUILD)/boot-init.marker
 
 $(BUILD)/finte-init.img: $(BUILD)/boot.bin $(BUILD)/stage2.bin \
@@ -534,13 +544,15 @@ $(BUILD)/use-driver-policy.marker:
 
 $(BUILD)/initrd-driver.bin: $(wildcard src/ramdisk/*) $(BUILD)/init.elf \
                             $(BUILD)/echo_svc.elf $(BUILD)/fs_svc.elf \
-                            $(BUILD)/drvhost.elf $(BUILD)/boot-init.marker \
+                            $(BUILD)/drvhost.elf $(BUILD)/ucat.elf \
+                            $(BUILD)/boot-init.marker \
                             $(BUILD)/use-driver-policy.marker tools/mkinitrd.py
 	$(PYTHON) tools/mkinitrd.py --dir src/ramdisk --out $@ \
 	  --extra init.elf=$(BUILD)/init.elf \
 	  --extra echo_svc.elf=$(BUILD)/echo_svc.elf \
 	  --extra fs_svc.elf=$(BUILD)/fs_svc.elf \
 	  --extra drvhost.elf=$(BUILD)/drvhost.elf \
+	  --extra ucat.elf=$(BUILD)/ucat.elf \
 	  --extra boot-init=$(BUILD)/boot-init.marker \
 	  --extra use-driver-policy=$(BUILD)/use-driver-policy.marker
 

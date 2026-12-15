@@ -3,8 +3,8 @@
 > **Status:** Partial — the five mechanisms exist; the multi-Thread Flow model
 > (Serial/Parallel, shared Fuel, lifecycle, Flow Groups) is implemented in the
 > core and exposed through capability-checked native ring-3 verbs. Several
-> ownership/policy refinements (transitive revocation, policy-driven mount
-> composition, dedicated Thread objects) remain targets.
+> ownership/policy refinements (transitive revocation, dedicated Thread
+> objects, unbound-bootstrap removal of the pathsvc adapter) remain targets.
 >
 > **Scope:** Shared vocabulary and relationships. Individual contracts are in
 > the linked documents.

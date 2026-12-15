@@ -19,6 +19,7 @@ for pat in \
     '\[boot\] starting user-space init \(no kernel shell\)' \
     '\[init\] native service manager starting' \
     '\[init\] bootstrap-readonly=OK' \
+    '\[init\] namespace views=1 OK' \
     '\[init\] policy mode=selftest services=2' \
     '\[init\] echo service started pid=[0-9]' \
     '\[init\] fs service started pid=[0-9]' \
@@ -39,10 +40,12 @@ for pat in \
     '\[init\] fs cap-readonly=OK' \
     '\[init\] fs escape-denial=OK' \
     '\[init\] fs cap-write-denial=OK' \
+    '\[init\] fs bridge legacy open/exec=OK' \
     '\[init\] fs write RPC OK' \
     '\[init\] fs rename RPC OK' \
     '\[init\] fs unlink RPC OK' \
     '\[init\] fs write-escape-denial=OK' \
+    '\[init\] view mount /data=OK' \
     '\[init\] fs failure-recovery=OK' \
     '\[init\] fs restart #1 OK' \
     '\[init\] echo service killed pid=[0-9]' \

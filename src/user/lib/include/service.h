@@ -2,6 +2,7 @@
 #define FINTE_USER_SERVICE_H
 
 #include <stddef.h>
+#include <finte_abi.h>
 
 /* Native capability and service helpers.
  *
@@ -77,9 +78,15 @@ typedef struct fs_stat {
 
 int fs_ns_root(int ns_cap, char *buf, size_t len);
 int fs_open_cap(int ns_cap, const char *path, unsigned flags);
+int fs_open_cap_as(int ns_cap, const char *path, unsigned flags,
+                   unsigned uid, unsigned gid);
 int fs_stat_cap(int ns_cap, const char *path, fs_stat_t *out);
 int fs_rename_cap(int ns_cap, const char *from, const char *to);
 int fs_unlink_cap(int ns_cap, const char *path);
+int fs_resolve_cap(int ns_cap, const char *path, char *buf, size_t len,
+                   unsigned need);
+int ns_compose(const finte_ns_mount_spec_t *specs, unsigned count);
+int fs_bind(int req_cap, int rep_cap);
 int fd_from_cap(int cap);
 
 long ipc_send(int cap, const void *buf, size_t len);

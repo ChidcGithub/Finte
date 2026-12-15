@@ -765,10 +765,12 @@ wrappers are documented in [abi.md](abi.md), [userlib.md](userlib.md),
 includes validated console I/O, `open/read/write/close/lseek`, `mmap`/`munmap`,
 `fork`/`exec_args`/`waitpid`, `pipe`/`dup`/`dup2`/`fcntl`, signals/timers,
 `kill` with signal-capability/relationship checks, IPC/channel code, socket
-calls, capability drop/mask syscalls (34/35), namespace view resolution
-(isolated compatibility adapter `pathsvc.c`), filesystem service primitives
-(`FS_NS_ROOT` 250, `FS_OPEN` 251, `FS_STAT` 252, `FD_FROM_CAP` 253,
-`FS_RENAME` 254, `FS_UNLINK` 255 with a scoped writable namespace view),
+calls, capability drop/mask syscalls (34/35), composite mount namespace views
+(`NS_COMPOSE` 258, `FS_RESOLVE` 257, per-mount rights; isolated compatibility
+adapter `pathsvc.c` for unbound bootstrap flows), filesystem service primitives
+(`FS_OPEN_CRED` 247, `FS_NS_ROOT` 250, `FS_OPEN` 251, `FS_STAT` 252,
+`FD_FROM_CAP` 253, `FS_RENAME` 254, `FS_UNLINK` 255, `FS_BIND` 259 routing
+bound legacy native/Linux open/stat/exec callers over the user-space service),
 Thread/Flow/Flow-group control (`THREAD_CREATE`/`JOIN`/`EXIT` 231-233,
 `FLOW_SELF_CAP`/`INFO_CAP`/`SUSPEND_CAP`/`RESUME_CAP`/`TERMINATE_CAP`
 234-238, `FLOW_GROUP_*` 223-229), shared

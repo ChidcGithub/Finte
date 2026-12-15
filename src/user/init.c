@@ -19,6 +19,8 @@
 #include "syscall.h"
 
 #define INIT_MAX_SERVICES 4
+#define INIT_MAX_VIEWS 4
+#define INIT_MAX_VIEW_MOUNTS 6
 #define INIT_NS_CAP 0
 #define INIT_CONSOLE_CAP 1
 #define INIT_DEVMGR_CAP 2
@@ -29,6 +31,7 @@ struct service {
     char name[16];
     char program[24];
     char device[16];
+    char view[16];
     int is_driver;
     int writable_ns;
     int restart_limit;
@@ -39,8 +42,20 @@ struct service {
     int running;
 };
 
+struct policy_view {
+    char name[16];
+    int cap;
+    int mount_count;
+    struct {
+        char vpath[32];
+        int source_cap;
+    } mounts[INIT_MAX_VIEW_MOUNTS];
+};
+
 static struct service g_services[INIT_MAX_SERVICES];
+static struct policy_view g_views[INIT_MAX_VIEWS];
 static int g_service_count;
+static int g_view_count;
 static int g_selftest;
 static int g_fs_write_ns;
 static unsigned g_rpc_seq = 1;
@@ -102,22 +117,64 @@ static int tokenize(char *line, char **out, int max)
     return n;
 }
 
+static struct policy_view *find_view(const char *name)
+{
+    for (int i = 0; i < g_view_count; i++) {
+        if (strcmp(g_views[i].name, name) == 0) {
+            return &g_views[i];
+        }
+    }
+    return NULL;
+}
+
+static struct policy_view *get_view(const char *name)
+{
+    struct policy_view *v = find_view(name);
+    if (v) {
+        return v;
+    }
+    if (g_view_count >= INIT_MAX_VIEWS) {
+        return NULL;
+    }
+    v = &g_views[g_view_count++];
+    memset(v, 0, sizeof(*v));
+    strncpy(v->name, name, sizeof(v->name) - 1);
+    v->cap = -1;
+    return v;
+}
+
 static int parse_policy(const char *path)
 {
     FILE *f = fopen(path, "r");
     if (!f) {
         return -1;
     }
-    char line[128];
+    char line[160];
     while (fgets(line, sizeof(line), f)) {
         char *p = trim(line);
         if (!*p) {
             continue;
         }
-        char *tok[6];
-        int n = tokenize(p, tok, 6);
+        char *tok[8];
+        int n = tokenize(p, tok, 8);
         if (n >= 2 && strcmp(tok[0], "mode") == 0) {
             g_selftest = strcmp(tok[1], "selftest") == 0;
+            continue;
+        }
+        if (n >= 2 && strcmp(tok[0], "view") == 0) {
+            (void)get_view(tok[1]);
+            continue;
+        }
+        if (n >= 4 && strcmp(tok[0], "mount") == 0) {
+            struct policy_view *v = get_view(tok[1]);
+            if (!v || v->mount_count >= INIT_MAX_VIEW_MOUNTS) {
+                fclose(f);
+                return -1;
+            }
+            strncpy(v->mounts[v->mount_count].vpath, tok[2],
+                    sizeof(v->mounts[0].vpath) - 1);
+            v->mounts[v->mount_count].source_cap = atoi(tok[3]);
+            v->mount_count++;
             continue;
         }
         if (n >= 3 && strcmp(tok[0], "service") == 0 &&
@@ -127,7 +184,13 @@ static int parse_policy(const char *path)
             strncpy(s->name, tok[1], sizeof(s->name) - 1);
             strncpy(s->program, tok[2], sizeof(s->program) - 1);
             s->restart_limit = n >= 4 ? atoi(tok[3]) : 1;
-            s->writable_ns = n >= 5 && strcmp(tok[4], "writable") == 0;
+            for (int k = 4; k < n; k++) {
+                if (strcmp(tok[k], "writable") == 0) {
+                    s->writable_ns = 1;
+                } else if (strncmp(tok[k], "view=", 5) == 0) {
+                    strncpy(s->view, tok[k] + 5, sizeof(s->view) - 1);
+                }
+            }
             s->pid = 0;
             s->req_cap = -1;
             s->rep_cap = -1;
@@ -149,6 +212,38 @@ static int parse_policy(const char *path)
     }
     fclose(f);
     return g_service_count > 0 ? 0 : -1;
+}
+
+static int compose_views(void)
+{
+    for (int i = 0; i < g_view_count; i++) {
+        struct policy_view *v = &g_views[i];
+        finte_ns_mount_spec_t specs[INIT_MAX_VIEW_MOUNTS];
+        unsigned count = 0;
+        memset(specs, 0, sizeof(specs));
+        for (int m = 0; m < v->mount_count; m++) {
+            int src = v->mounts[m].source_cap;
+            char probe[8];
+            /* Exec probes launched with the ordinary app role lack the
+             * supervisor's writable namespace cap; omit unavailable mounts
+             * so the root mount still composes a read-only view. */
+            if (src < 0 || src >= CAP_MAX_SLOTS ||
+                fs_ns_root(src, probe, sizeof(probe)) < 0) {
+                continue;
+            }
+            specs[count].source_cap = (unsigned)src;
+            specs[count].flags = 0;
+            strncpy(specs[count].vpath, v->mounts[m].vpath,
+                    sizeof(specs[count].vpath) - 1);
+            count++;
+        }
+        if (count == 0) {
+            v->cap = -1;
+            continue;
+        }
+        v->cap = ns_compose(specs, count);
+    }
+    return 0;
 }
 
 static struct service *find_service(const char *name)
@@ -186,6 +281,14 @@ static void service_reply_name(const char *name, char *out, size_t cap)
 
 static int spawn_service(struct service *s)
 {
+    struct policy_view *view = NULL;
+    if (s->view[0]) {
+        view = find_view(s->view);
+        if (!view || view->cap < 0) {
+            return -1;
+        }
+    }
+    int view_cap = view ? view->cap : -1;
     char reply_name[24];
     service_reply_name(s->name, reply_name, sizeof(reply_name));
 
@@ -234,26 +337,34 @@ static int spawn_service(struct service *s)
          * (cap 2) explicitly; all other capabilities (including the
          * supervisor's client-side endpoints) are dropped. */
         for (int i = 0; i < CAP_MAX_SLOTS; i++) {
-            if (i == INIT_NS_CAP || i == srv_req || i == srv_rep) {
+            if (i == srv_req || i == srv_rep) {
                 continue;
             }
             if (s->is_driver && i == INIT_DEVMGR_CAP) {
                 continue;
             }
-            if (s->writable_ns && i == INIT_FS_WRITE_NS_CAP) {
+            if (view_cap >= 0) {
+                if (i == view_cap) {
+                    continue;
+                }
+            } else if (i == INIT_NS_CAP ||
+                       (s->writable_ns && i == INIT_FS_WRITE_NS_CAP)) {
                 continue;
             }
             (void)cap_drop(i);
         }
         (void)cap_mask_type(CAP_TYPE_NAMESPACE,
                             CAP_RIGHT_READ |
-                                (s->writable_ns ? CAP_RIGHT_WRITE : 0));
+                                ((s->writable_ns || view_cap >= 0)
+                                     ? CAP_RIGHT_WRITE
+                                     : 0));
         (void)cap_mask_type(CAP_TYPE_CHANNEL,
                             CAP_RIGHT_SEND | CAP_RIGHT_RECV);
         (void)cap_mask_type(CAP_TYPE_ENDPOINT,
                             CAP_RIGHT_SEND | CAP_RIGHT_RECV);
         char reqbuf[12];
         char repbuf[12];
+        char viewbuf[12];
         fmt_uint((unsigned)srv_req, reqbuf);
         fmt_uint((unsigned)srv_rep, repbuf);
         char *argv[6];
@@ -270,6 +381,10 @@ static int spawn_service(struct service *s)
             argv[4] = s->device;
             argv[5] = NULL;
             exec_args(s->program, argv, 5);
+        } else if (view_cap >= 0) {
+            fmt_uint((unsigned)view_cap, viewbuf);
+            argv[3] = viewbuf;
+            exec_args(s->program, argv, 4);
         } else {
             exec_args(s->program, argv, 3);
         }
@@ -560,6 +675,94 @@ static long fs_read_file_rpc(const char *name, const char *path, char *out,
     }
     (void)cap_drop(fcap);
     return n;
+}
+
+/* Exercise legacy native open/exec callers routed through the user-space FS
+ * service via FS_BIND. The child keeps only the bound endpoint caps and the
+ * console cap (no namespace capability), proving the service owns path
+ * authority while the kernel bridge only carries requests/replies. */
+static int fs_service_can_write(const struct service *fs)
+{
+    if (!fs || !g_fs_write_ns) {
+        return 0;
+    }
+    if (fs->writable_ns) {
+        return 1;
+    }
+    if (fs->view[0]) {
+        struct policy_view *v = find_view(fs->view);
+        if (v && v->cap >= 0) {
+            for (int m = 0; m < v->mount_count; m++) {
+                if (v->mounts[m].source_cap == INIT_FS_WRITE_NS_CAP) {
+                    return 1;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+static int run_fs_bridge_test(struct service *fs)
+{
+    if (!fs || fs->req_cap < 0 || fs->rep_cap < 0) {
+        return -1;
+    }
+    if (fs_bind(0, 0) == 0) {
+        return -1;
+    }
+    int can_write = fs_service_can_write(fs);
+    int pid = fork();
+    if (pid < 0) {
+        return -1;
+    }
+    if (pid == 0) {
+        int req = fs->req_cap;
+        int rep = fs->rep_cap;
+        if (fs_bind(req, rep) != 0) {
+            _exit(20);
+        }
+        for (int i = 0; i < CAP_MAX_SLOTS; i++) {
+            if (i == req || i == rep || i == INIT_CONSOLE_CAP) {
+                continue;
+            }
+            (void)cap_drop(i);
+        }
+        if (can_write) {
+            int wfd = open("/tmp/bridge-write",
+                           O_WRONLY | O_CREAT | O_TRUNC);
+            if (wfd < 0 || write(wfd, "bridge-ok", 9) != 9) {
+                _exit(21);
+            }
+            close(wfd);
+        }
+        int rfd = open("/hello.txt", O_RDONLY);
+        char hdr[2];
+        if (rfd < 0 || read(rfd, hdr, sizeof(hdr)) != 2 ||
+            hdr[0] != 'H' || hdr[1] != 'e') {
+            _exit(22);
+        }
+        close(rfd);
+        char *av[3];
+        av[0] = (char *)"ucat.elf";
+        av[1] = (char *)"/hello.txt";
+        av[2] = NULL;
+        exec_args("/ucat.elf", av, 2);
+        _exit(23);
+    }
+    int status = -1;
+    int r = waitpid(pid, &status, 0);
+    if (r != pid || status != 0) {
+        return -1;
+    }
+    if (!can_write) {
+        return 0;
+    }
+    char buf[16];
+    long got = fs_read_file_rpc("fs", "/tmp/bridge-write", buf, sizeof(buf));
+    int unlinked = fs_unlink_rpc("fs", "/tmp/bridge-write");
+    return got == 9 && memcmp(buf, "bridge-ok", 9) == 0 && unlinked == 0
+               ? 0
+               : -1;
 }
 
 static int run_auth_probe(void)
@@ -899,6 +1102,12 @@ static int selftest_run(void)
         printf("[init] FAIL fs cap-write-denial\n");
         failed = 1;
     }
+    if (run_fs_bridge_test(fs) == 0) {
+        printf("[init] fs bridge legacy open/exec=OK\n");
+    } else {
+        printf("[init] FAIL fs bridge legacy open/exec\n");
+        failed = 1;
+    }
 
     static const char wpath[] = "/tmp/fs-svc-w";
     static const char rpath[] = "/tmp/fs-svc-r";
@@ -946,6 +1155,22 @@ static int selftest_run(void)
             printf("[init] fs write-escape-denial=OK\n");
         } else {
             printf("[init] FAIL fs write-escape-denial\n");
+            failed = 1;
+        }
+        /* Policy-composed mount: /data maps the writable source view at an
+         * arbitrary virtual mount point distinct from /tmp. */
+        static const char vpath[] = "/data/fs-view";
+        static const char vdata[] = "mount-ok";
+        char vbuf[16];
+        if (fs_write_rpc("fs", vpath, vdata) == 0 &&
+            fs_read_file_rpc("fs", vpath, vbuf, sizeof(vbuf)) ==
+                (long)strlen(vdata) &&
+            memcmp(vbuf, vdata, strlen(vdata)) == 0 &&
+            fs_unlink_rpc("fs", vpath) == 0 &&
+            fs_stat_rpc("fs", vpath, &wst) != 0) {
+            printf("[init] view mount /data=OK\n");
+        } else {
+            printf("[init] FAIL view mount /data\n");
             failed = 1;
         }
     }
@@ -1235,6 +1460,19 @@ int main(int argc, char **argv)
 
     if (parse_policy(policy) != 0) {
         printf("[init] FAIL policy parse\n");
+        return 1;
+    }
+    compose_views();
+    int views_ok = 1;
+    for (int i = 0; i < g_view_count; i++) {
+        if (g_views[i].cap < 0) {
+            views_ok = 0;
+        }
+    }
+    if (views_ok) {
+        printf("[init] namespace views=%d OK\n", g_view_count);
+    } else {
+        printf("[init] FAIL namespace view compose\n");
         return 1;
     }
     printf("[init] policy mode=%s services=%d\n",

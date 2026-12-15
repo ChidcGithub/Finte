@@ -61,8 +61,8 @@ success it writes the 48-byte structure and zero-fills trailing bytes up to
 `CAPABILITIES` (0), `CHANNELS` (1), `ENDPOINTS` (2), `TAGS` (3),
 `SERVICE_DISCOVERY` (4), `SERVICE_AUDIT` (5), `FS_SERVICE` (6), `DEVICES` (7),
 `SIGNALS` (8), `MMAP` (9), `PIPES` (10), `NETWORK` (11), `SWAP` (12),
-`THREADS` (13), `FLOW_GROUPS` (14), `THREAD_CAPS` (15) (supported mask
-`0xffff`).
+`THREADS` (13), `FLOW_GROUPS` (14), `THREAD_CAPS` (15), `NS_MOUNTS` (16),
+`FS_BRIDGE` (17) (supported mask `0x3ffff`).
 Userlib exposes `finte_abi_query`, `finte_abi_query_ex` and
 `finte_abi_require` (`make sdk-test` and init selftests exercise positive and
 negative negotiation on x86_64 and arm64).
@@ -446,16 +446,31 @@ Native ring-3 additions for Thread/Flow/Flow-group control:
   service register/update/unregister/lookup/denial/owner-exit counters to
   user space (`service_audit()`);
 - filesystem service primitives `250` (`FS_NS_ROOT`), `251` (`FS_OPEN`),
-  `252` (`FS_STAT`), `253` (`FD_FROM_CAP`), `254` (`FS_RENAME`) and `255`
-  (`FS_UNLINK`): a ring-3 filesystem service holds a read-only root namespace
-  and, when delegated by policy, a scoped writable namespace; it normalizes
-  paths itself and obtains object-bound file capabilities or performs
-  mutations for clients. `FS_OPEN` verifies the canonical path remains inside
-  the namespace root and checks capability rights before returning a file cap;
-  `FS_RENAME`/`FS_UNLINK` require `READ|WRITE`, canonical paths within the
-  writable view, and cannot target the namespace root. Initrd entries, mounted
-  disk files and the bounded in-memory `/tmp` ramfs use `FINTE_NODE_FILE`
-  capability objects; file caps keep rename/unlink identity rules;
+  `252` (`FS_STAT`), `253` (`FD_FROM_CAP`), `254` (`FS_RENAME`), `255`
+  (`FS_UNLINK`), `247` (`FS_OPEN_CRED`), `257` (`FS_RESOLVE`), `258`
+  (`NS_COMPOSE`) and `259` (`FS_BIND`): a ring-3 filesystem service holds a
+  policy-composed namespace view or a read-only root + scoped writable
+  namespace; it normalizes virtual paths itself, resolves them through
+  `FS_RESOLVE` (longest virtual mount prefix with per-mount READ/WRITE
+  ceilings) and obtains object-bound file capabilities or performs mutations
+  for clients. `FS_OPEN`/`FS_OPEN_CRED` verify the canonical backend path
+  remains inside a mounted view and check capability/mount rights before
+  returning a file cap; `FS_OPEN_CRED` additionally applies client uid/gid
+  mode checks on resolved disk/ramfs paths. `FS_RENAME`/`FS_UNLINK` require
+  `READ|WRITE`, canonical paths within the view, and cannot target a namespace
+  or mount root. `NS_COMPOSE` takes an array of 104-byte
+  `finte_ns_mount_spec_t { source_cap, flags=0, vpath[96] }` specs and returns
+  a new Flow namespace capability with the union of source/mount rights (max
+  12 mounts; duplicate virtual paths invalid; creators cannot widen their
+  held namespace/mount rights). `FS_BIND(req_cap, rep_cap, 0)` binds validated
+  SEND/RECV channel or endpoint caps to the Flow: legacy native/Linux
+  `open`/path `stat`/`exec`/`exec_args`/`dynsvc`/`uselib` and Linux
+  `openat`/`stat`/`execve`/`uselib` then route through the user-space FS
+  service over chunked 32-byte channel packets (96-byte path bound),
+  object-bound file caps and client credentials; unbound bootstrap/recovery
+  flows retain the explicit `pathsvc.c` adapter. Initrd entries, mounted disk
+  files and the bounded in-memory `/tmp` ramfs use `FINTE_NODE_FILE` capability
+  objects; file caps keep rename/unlink identity rules;
 - device manager/resource syscalls `260`-`270` (`DEV_COUNT`, `DEV_INFO`,
   `DEV_CLAIM`, `DEV_MMIO_MAP`, `DEV_DMA_ALLOC`, `DEV_QUEUE_ALLOC`,
   `DEV_IRQ_BIND`, `DEV_IRQ_ACK`, `DEV_FAULT_INFO`, `DEV_RELEASE`,

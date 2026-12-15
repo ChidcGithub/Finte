@@ -2,6 +2,45 @@
 
 Short notes only. GitHub releases carry the per-commit changes.
 
+## 2026-12-16 — policy mount composition and FS-service legacy bridge
+
+- Extended namespace objects with a bounded page-backed mount table
+  (`FINTE_NS_MAX_MOUNTS` 12): canonical virtual mount points map to real
+  backend roots with per-mount rights ceilings, longest-prefix resolution,
+  mount-aware containment/mount-root checks and exact virtual path mapping.
+  `finte_namespace_compose`/`finte_namespace_resolve_cap` plus `release`/reset
+  mount-table cleanup; simple root namespaces remain the fast path.
+- Added ABI syscalls `FS_OPEN_CRED` (247), `FS_RESOLVE` (257), `NS_COMPOSE`
+  (258), `FS_BIND` (259) and userlib wrappers (`fs_open_cap_as`,
+  `fs_resolve_cap`, `ns_compose`, `fs_bind`). Supported ABI features now
+  `0x3ffff` including `NS_MOUNTS` (bit 16) and `FS_BRIDGE` (bit 17).
+  `FS_OPEN_CRED` performs credential-aware account checks on resolved real
+  paths.
+- `init.policy` now supports `view <name>`, `mount <view> <vpath> <cap>` and
+  `service ... view=<name>`. The shipped policy composes `fsview` (`/` from
+  cap 0, `/tmp` and arbitrary `/data` from cap 3), passes the composed view
+  cap to `fs_svc`, and `fs_svc` resolves virtual paths via `FS_RESOLVE` with
+  per-mount READ/WRITE ceilings. The exec-only init probe gracefully omits
+  unavailable writable mounts and stays read-only.
+- Added the explicit `FS_BIND` kernel bridge: native `open`/path `stat`/
+  `exec`/`exec_args`/`dynsvc` and Linux `openat`/`stat`/`execve`/`uselib`
+  route through the bound user-space FS service using chunked path packets
+  (32-byte channel messages, 96-byte paths), reply tags and object-bound file
+  capabilities. Unbound bootstrap/recovery/kernel-created flows keep the
+  explicit `pathsvc.c` compatibility adapter.
+- Host `handles/generation` tests composite resolution/rights/containment/
+  duplicate rejection. `make init-test` verifies `namespace views=1 OK`,
+  `view mount /data=OK`, and `[init] fs bridge legacy open/exec=OK`: a child
+  with no namespace capability (only bound FS endpoints + console) performs
+  legacy open/read (plus create/write to `/tmp/bridge-write` when the service
+  has a writable mount) and `exec_args("ucat.elf")`, loading the image and
+  reading `/hello.txt` through the FS service; read-only role invocations
+  (such as `exec.elf` chaining into `init.elf`) still exercise legacy
+  open/read/exec through the bridge without write authority. x86 BIOS kernel is
+  391,520 bytes (< 0x60000) after `-Os` for `object.o`/`verb.o`.
+- Updated services/ABI/syscall/SDK/userlib/security/ADR-004/testing/README/
+  UPDATE/status docs.
+
 ## 2026-12-16 — per-Thread capability restrictions
 
 - Added immutable per-Thread capability restrictions: `fthread_t.cap_slots`

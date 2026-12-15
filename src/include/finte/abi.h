@@ -31,6 +31,8 @@
 #define FINTE_ABI_FEATURE_THREADS         (1u << 13)
 #define FINTE_ABI_FEATURE_FLOW_GROUPS     (1u << 14)
 #define FINTE_ABI_FEATURE_THREAD_CAPS     (1u << 15)
+#define FINTE_ABI_FEATURE_NS_MOUNTS       (1u << 16)
+#define FINTE_ABI_FEATURE_FS_BRIDGE       (1u << 17)
 #define FINTE_ABI_SUPPORTED_FEATURES                                      \
     (FINTE_ABI_FEATURE_CAPABILITIES | FINTE_ABI_FEATURE_CHANNELS |        \
      FINTE_ABI_FEATURE_ENDPOINTS | FINTE_ABI_FEATURE_TAGS |               \
@@ -40,7 +42,8 @@
      FINTE_ABI_FEATURE_MMAP | FINTE_ABI_FEATURE_PIPES |                   \
      FINTE_ABI_FEATURE_NETWORK | FINTE_ABI_FEATURE_SWAP |                 \
      FINTE_ABI_FEATURE_THREADS | FINTE_ABI_FEATURE_FLOW_GROUPS |          \
-     FINTE_ABI_FEATURE_THREAD_CAPS)
+     FINTE_ABI_FEATURE_THREAD_CAPS | FINTE_ABI_FEATURE_NS_MOUNTS |        \
+     FINTE_ABI_FEATURE_FS_BRIDGE)
 
 /* THREAD_CREATE (231) a3 flag: when set, a4/a5 are per-Thread capability
  * restriction masks (allowed Flow capability slots and allowed rights). */
@@ -128,6 +131,7 @@
 #define FINTE_SYS_BIND                  244
 #define FINTE_SYS_SENDTO                245
 #define FINTE_SYS_RECVFROM              246
+#define FINTE_SYS_FS_OPEN_CRED          247
 #define FINTE_SYS_FS_NS_ROOT            250
 #define FINTE_SYS_FS_OPEN               251
 #define FINTE_SYS_FS_STAT               252
@@ -135,6 +139,9 @@
 #define FINTE_SYS_FS_RENAME             254
 #define FINTE_SYS_FS_UNLINK             255
 #define FINTE_SYS_THREAD_GET_TLS        256
+#define FINTE_SYS_FS_RESOLVE            257
+#define FINTE_SYS_NS_COMPOSE            258
+#define FINTE_SYS_FS_BIND               259
 #define FINTE_SYS_DEV_COUNT             260
 #define FINTE_SYS_DEV_INFO              261
 #define FINTE_SYS_DEV_CLAIM             262
@@ -179,6 +186,17 @@ typedef struct finte_abi_info {
 #define FINTE_ABI_FLOW_STATE_TERMINATING 9u
 #define FINTE_ABI_FLOW_FLAG_SUSPENDED    0x01u
 #define FINTE_ABI_FLOW_FLAG_TERMINATING  0x02u
+
+/* Namespace mount composition (syscall 258 NS_COMPOSE). Each spec mounts the
+ * source namespace capability's view under a canonical virtual mount point.
+ * The 96-byte path limit matches the kernel disk path window. */
+#define FINTE_ABI_NS_MAX_MOUNTS 12u
+#define FINTE_ABI_NS_PATH_MAX   96u
+typedef struct finte_ns_mount_spec {
+    unsigned source_cap;
+    unsigned flags;
+    char vpath[FINTE_ABI_NS_PATH_MAX];
+} finte_ns_mount_spec_t;
 
 typedef struct finte_flow_info {
     unsigned long long handle;

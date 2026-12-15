@@ -384,6 +384,8 @@ fhandle_t finte_flow_create_mode(const char *name, const fprogram_t *prog,
         finte_strlcpy(f->name,
                       name ? name : (prog && prog->name ? prog->name : "flow"),
                       sizeof(f->name));
+        f->fs_req_cap = -1;
+        f->fs_rep_cap = -1;
         for (int c = 0; c < FINTE_MAX_CAPS; c++) {
             f->linux.fd_cap[c] = -1;
         }

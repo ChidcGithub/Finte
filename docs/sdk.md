@@ -112,14 +112,14 @@ if (finte_abi_require(FINTE_ABI_MAJOR, FINTE_ABI_MINOR,
 }
 ```
 
-Feature bits in v1.0 (mask `0xffff`): `CAPABILITIES`, `CHANNELS`,
+Feature bits in v1.0 (mask `0x3ffff`): `CAPABILITIES`, `CHANNELS`,
 `ENDPOINTS`, `TAGS`, `SERVICE_DISCOVERY`, `SERVICE_AUDIT`, `FS_SERVICE`,
 `DEVICES`, `SIGNALS`, `MMAP`, `PIPES`, `NETWORK`, `SWAP`, `THREADS` (13),
-`FLOW_GROUPS` (14), `THREAD_CAPS` (15). `finte_abi_require` checks
-major/minor, magic, structure size, pointer width, page size, and requested
-features. `make init-test`/`make driver-test` also run this negotiation from
-init on x86_64 and arm64; the SDK probe requires
-`THREADS`/`FLOW_GROUPS`/`THREAD_CAPS` and checks
+`FLOW_GROUPS` (14), `THREAD_CAPS` (15), `NS_MOUNTS` (16), `FS_BRIDGE` (17).
+`finte_abi_require` checks major/minor, magic, structure size, pointer width,
+page size, and requested features. `make init-test`/`make driver-test` also
+run this negotiation from init on x86_64 and arm64; the SDK probe requires
+`THREADS`/`FLOW_GROUPS`/`THREAD_CAPS`/`NS_MOUNTS`/`FS_BRIDGE` and checks
 `flow_self_cap`/`flow_info_cap` (`[sdk] flow=OK`).
 
 ## Calling convention and frozen syscall ABI
@@ -168,10 +168,15 @@ validate obvious null pointers and cast sizes on the caller side.
    `FINTE_R_GRANT`; duplicates/grants may only narrow rights.
 3. **Paths are namespace-scoped.** `open`, `exec_args`, and filesystem service
    calls require a readable/writable `FINTE_NODE_NAMESPACE` capability; `..`
-   escapes are rejected. Filesystem-service write/rename/unlink RPCs
-   (`FS_RENAME` 254, `FS_UNLINK` 255) require the delegated scoped writable
-   namespace view. File descriptors refer to object-bound open files;
-   rename/unlink behavior follows the file-capability contract.
+   escapes are rejected. Namespace views may be composed from up to 12 virtual
+   mount points with per-mount rights (`NS_COMPOSE` 258 / `ns_compose`,
+   `FS_RESOLVE` 257 / `fs_resolve_cap`). Filesystem-service
+   write/rename/unlink RPCs (`FS_RENAME` 254, `FS_UNLINK` 255) require the
+   delegated writable view/mount rights. `FS_BIND` (259 / `fs_bind`) binds
+   explicit request/reply FS-service endpoint caps so legacy native/Linux
+   open/stat/exec callers route through the user-space service. File
+   descriptors refer to object-bound open files; rename/unlink behavior follows
+   the file-capability contract.
 4. **Services and IPC.** Use `service_register_rights`/`service_lookup` with a
    readable namespace scope; use `channel_create_pair` for paired endpoints
    with per-side rights, `ipc_send_tag`/`ipc_recv_tag` (and tagged cap send/recv)

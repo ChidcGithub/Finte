@@ -106,12 +106,16 @@ The native syscall numbers are defined in `src/include/finte/process.h` and
 | 234/235 | `FLOW_SELF_CAP` install a capability for the caller's own Flow; `FLOW_INFO_CAP` copy 80-byte `finte_flow_info_t` |
 | 236/237/238 | `FLOW_SUSPEND_CAP`/`FLOW_RESUME_CAP`/`FLOW_TERMINATE_CAP` Flow lifecycle control |
 | 239/256 | `THREAD_SET_TLS`/`THREAD_GET_TLS` per-Thread user TLS base (x86_64 FS base / arm64 TPIDR_EL0) |
+| 247 | `FS_OPEN_CRED` credential-aware open of canonical backend path (uid/gid mode checks) |
 | 250 | `FS_NS_ROOT` read namespace view root (service holds namespace cap) |
 | 251 | `FS_OPEN` open normalized backend path into object-bound file capability |
 | 252 | `FS_STAT` stat normalized backend path inside namespace view |
 | 253 | `FD_FROM_CAP` bind a file capability to a process descriptor |
 | 254 | `FS_RENAME` rename canonical paths inside writable namespace view |
 | 255 | `FS_UNLINK` unlink canonical path inside writable namespace view |
+| 257 | `FS_RESOLVE` resolve canonical virtual path through namespace mounts (need READ/WRITE) |
+| 258 | `NS_COMPOSE` compose new namespace capability from bounded mount specs |
+| 259 | `FS_BIND` bind SEND/RECV FS-service endpoint caps for legacy-caller bridge |
 | 260/261 | `DEV_COUNT`/`DEV_INFO` enumerate kernel device registry (devmgr cap) |
 | 262 | `DEV_CLAIM` claim device with explicit MMIO/IRQ/DMA/queue/reset rights |
 | 263 | `DEV_MMIO_MAP` map granted device window into user address space |
@@ -129,8 +133,9 @@ compatibility Thread. `THREAD_CREATE` with `FINTE_THREAD_CREATE_RESTRICT`
 and rights ceiling in a5; both are intersected with the creator's restrictions
 and inherited by child Threads. `finte_cap_check` returns effective narrowed
 rights, installs narrow to the ceiling in visible slots, and hidden slots
-cannot be dropped/masked/revoked. Supported feature mask is `0xffff` including
-`THREAD_CAPS` (bit 15).
+cannot be dropped/masked/revoked. Supported feature mask is `0x3ffff`
+including `THREAD_CAPS` (bit 15), `NS_MOUNTS` (bit 16) and `FS_BRIDGE`
+(bit 17).
 
 The v1.0 convention returns a single result register: non-negative success
 values, negative failures (`-1` commonly; capability/service calls may return
@@ -168,7 +173,7 @@ current, `1` = native ABI v1), `a1` = user pointer to `finte_abi_info_t`,
 rejects unknown majors, unsupported feature bits and too-small/oversized
 buffers (`-1`); on success it writes the 48-byte structure (magic
 `0x46494E5445414249`, kernel release packed in `kernel_version`, ABI 1.0,
-pointer_bits 64, page_size 4096, max_syscall 270, feature bits 0xffff) and
+pointer_bits 64, page_size 4096, max_syscall 270, feature bits 0x3ffff) and
 zero-fills trailing bytes up to `a2`. Userlib wrappers are `finte_abi_query`,
 `finte_abi_query_ex` and `finte_abi_require` in `<finte_abi.h>`.
 

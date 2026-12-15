@@ -15,7 +15,8 @@
   dual live dynamic-SMMU probe, writable user-space filesystem-service
   delegation (scoped `/tmp` ramfs namespace, write/rename/unlink RPCs),
   per-Thread TLS base/signal state (masks, Linux-compat altstacks, saved signal
-  frames) and capability restriction masks, and **T5.4** governance
+  frames) and capability restriction masks, policy-composed mount namespace
+  views and FS-service routing of legacy path callers, and **T5.4** governance
   ADRs/documentation consistency gate/CI test-layer
   mapping. Unsupported architecture-specific behavior, live concurrent
   multi-SMMU/>4 GiB/wider-SID/MSI validation, physical arm64 qualification
@@ -78,7 +79,7 @@
 | --- | --- | --- | --- |
 | ABI versioning, feature negotiation and frozen header | Added canonical `src/include/finte/abi.h` (packaged as SDK `<finte_abi.h>`) defining ABI major/minor 1.0 independent of kernel release, magic, frozen `FINTE_SYS_*` numbers (max 270), `FINTE_ABI_FEATURE_*` bits, `finte_abi_info_t` (48 bytes, fields magic/kernel_version/abi_major/abi_minor/struct_size/pointer_bits/page_size/max_syscall/features/flags). Added syscall 222 `ABI_INFO` handler: checks requested major, required feature mask, buffer size 48..4096; writes info and zero-fills forward-compatible tail. Added userlib `finte_abi_query`/`finte_abi_query_ex`/`finte_abi_require`. | `src/include/finte/{abi.h,process.h}`, `src/core/process.c`, `src/user/lib/include/finte_abi.h`, `src/user/lib/abi.c` | Host `ABI contract` test (30 host tests total); `make sdk-test` rejects wrong major/unsupported feature/short buffer and checks forward tail zero-fill; `make init-test`/`make driver-test` and arm64 init report `[init] abi=OK`. |
 | Register/syscall/capability ABI documentation and contract tests | Documented frozen x86_64 (`int 0x80`, rax + rdi/rsi/rdx/r10/r8/r9, return rax) and AArch64 (`svc #0`, x8 + x0..x5, return x0) conventions, single-register negative error semantics, 16-bit Flow cap indices, per-object allowed-rights masks, inheritance/service/device/endpoint rules, structure-freezing rules, versioning/migration policy and remaining limits. Host `ABI contract` verifies structure size, feature mask, magic/max constants and every published `FINTE_SYS_*` number against the kernel `FPROC_SYS_*` definitions. | `docs/abi.md`, `docs/fnka/kernel/syscall-abi.md`, `docs/sdk.md`, `src/user/syscall.h`, `src/tests/test_main.c` | `make test`: 30 passed, 0 failed; `./build/finte selfcheck`: 9 sections/435 checks; SDK probe QEMU run. |
-| Self-contained SDK assembly and sample app | Added `tools/mksdk.py` (`make sdk`) assembling headers (canonical `finte_abi.h` + libc/service/device/thread/raw-syscall headers), x86_64/aarch64 `libfinte` archives, linker scripts, example source, docs, `manifest.json` and `ABI_VERSION`. Added `sdk/examples/abi_probe.c`, `sdk/README.md`, `docs/sdk.md`, `tools/build_sdk_app.sh` (builds both arches using only SDK include/lib/linker with `-Werror`) and `tools/qemu_sdk_test.sh` (dedicated shell-less BIOS/initrd boots SDK-built app as init.elf). | `tools/mksdk.py`, `tools/build_sdk_app.sh`, `tools/qemu_sdk_test.sh`, `sdk/examples/abi_probe.c`, `sdk/README.md`, `docs/sdk.md`, `Makefile` | `make sdk-test`: `native SDK ABI test: OK` with `[sdk] abi query=OK abi=1.0 max=270 features=0xffff`, `require=OK`, `reject=OK`, `tail=OK`, `endpoints/tags=OK`, `namespace=OK`, `service audit=OK`, `flow=OK`, `[sdk] PASS`, `[boot] init SUCCESS`, no shell; arm64 sample link verified (ELF build). |
+| Self-contained SDK assembly and sample app | Added `tools/mksdk.py` (`make sdk`) assembling headers (canonical `finte_abi.h` + libc/service/device/thread/raw-syscall headers), x86_64/aarch64 `libfinte` archives, linker scripts, example source, docs, `manifest.json` and `ABI_VERSION`. Added `sdk/examples/abi_probe.c`, `sdk/README.md`, `docs/sdk.md`, `tools/build_sdk_app.sh` (builds both arches using only SDK include/lib/linker with `-Werror`) and `tools/qemu_sdk_test.sh` (dedicated shell-less BIOS/initrd boots SDK-built app as init.elf). | `tools/mksdk.py`, `tools/build_sdk_app.sh`, `tools/qemu_sdk_test.sh`, `sdk/examples/abi_probe.c`, `sdk/README.md`, `docs/sdk.md`, `Makefile` | `make sdk-test`: `native SDK ABI test: OK` with `[sdk] abi query=OK abi=1.0 max=270 features=0x3ffff`, `require=OK`, `reject=OK`, `tail=OK`, `endpoints/tags=OK`, `namespace=OK`, `service audit=OK`, `flow=OK`, `[sdk] PASS`, `[boot] init SUCCESS`, no shell; arm64 sample link verified (ELF build). |
 | Docs/CI and counts | Updated ABI/syscall/userlib/SDK/testing/architecture/status docs, README/UPDATE; added `make sdk`, `make sdk-test` and CI step; updated host test count to 30 while kernel self-check stays 9 sections/435 checks. | `.github/workflows/build.yml`, `Makefile`, `docs/**`, `README.md` | All commands in verification block below executed. |
 
 ## Implemented in this pass — Phase 5 T5.2 Linux compatibility runtime boundary
@@ -137,12 +138,21 @@
 | Scoped writable namespace delegation and `fs_svc` RPCs | Kernel `FPROC_ROLE_INIT` bundle now installs cap 3 as a scoped writable namespace rooted at `/tmp` in addition to read-only root cap 0, write-only console cap 1 and devmgr cap 2; root namespace remains read-only and bootstrap self-check verifies root write denial and `/tmp` scope. Init policy supports `service <name> <program> <limit> [writable]` and preserves cap 3 only for the marked service (`fs_svc.elf`); other services keep read-only root only. `fs_svc` serves read paths via cap 0 and write/create/rename/unlink via cap 3: `O:W`, `D:<path>|<data>` bounded write, `R:<from>|<to>` rename, `U:<path>` unlink, `W:` scoped write probe, plus existing `O:R`/`S`/legacy read; mutations outside the delegated view fail closed. Exec-ABI probe running `init.elf` without cap 3 skips writable expectations and still passes its read-only selftest. | `src/core/process.c`, `src/user/init.c`, `src/user/fs_svc.c`, `src/ramdisk/init.policy`, `src/ramdisk/init.driver.policy` | `make init-test` (`fs write RPC OK`, `fs rename RPC OK`, `fs unlink RPC OK`, `fs write-escape-denial=OK`, restart write/unlink OK, `[init] PASS`); arm64 direct/driver/UEFI paths PASS; `drvhost` x86 driver test continues PASS. |
 | Host/kernel tests, docs and build | Added host test `filesystem service primitives` (32 host tests total) and kernel self-check writable path/mutation checks (435 checks/9 sections); updated `tools/qemu_init_test.sh` markers; fixed arm64 initrd Makefile dependencies on `src/ramdisk/*`; added `-Os` object rules for `ramfs.c`/`disk.c` to preserve the x86 BIOS kernel window; updated services/ABI/syscall/architecture/status/README/UPDATE/testing/security/threat/ADR-004 docs; updated the SDK ABI probe to verify read-only root cap 0 denial and scoped cap 3 `/tmp` escape denial. | `src/tests/test_main.c`, `src/core/selftest.c`, `tools/qemu_init_test.sh`, `Makefile`, `sdk/examples/abi_probe.c`, `docs/**`, `README.md`, `docs/UPDATE.md` | `make test`: 32 passed; `make selfcheck`/arm64 self-check: 9 sections/435 checks; `make init-test`/`driver-test`/`arm64-*`/`abi-test`/`sdk-test` verification below. |
 
+## Implemented in this pass — policy mount composition and FS-service legacy bridge
+
+| Area | Change | Key files | Verification |
+| --- | --- | --- | --- |
+| Composite mount namespace views | Extended `fnamespace_t` with a page-backed bounded mount table (`FINTE_NS_MAX_MOUNTS` 12): each entry maps a canonical virtual mount point to a real backend root with a per-mount rights ceiling. Longest virtual-prefix resolution maps virtual paths to canonical backend paths; containment and mount-root checks use the longest matching real target. Simple `finte_namespace_create_at` namespaces remain single-root fast paths; `release_namespace`/`finte_reset` free mount tables. Added `finte_namespace_compose`, `finte_namespace_resolve_cap`, `finte_namespace_contains_real`, `finte_namespace_is_mount_root`. | `src/include/finte/{base.h,object.h}`, `src/core/object.c`, `src/core/pathsvc.c` | Host `handles/generation` composite view assertions (prefix resolution, per-mount read/write ceilings, containment, mount roots, duplicate-vpath rejection, flow path resolver); kernel self-check and boot pass. |
+| Policy-driven init views and FS service | Added ABI syscalls `FS_RESOLVE` (257), `NS_COMPOSE` (258), `FS_OPEN_CRED` (247), `FS_BIND` (259), userlib wrappers (`fs_resolve_cap`, `ns_compose`, `fs_open_cap_as`, `fs_bind`) and `FINTE_ABI_FEATURE_NS_MOUNTS`/`FS_BRIDGE` (supported feature mask `0x3ffff`). `init.policy` supports `view <name>` / `mount <view> <vpath> <source-cap>` and `service ... view=<name>`; init composes `fsview` (`/` from cap0, `/tmp` and arbitrary `/data` from cap3), passes the composed view cap to `fs_svc`, and `fs_svc` resolves virtual paths through `FS_RESOLVE` with mount-specific rights. Missing writable cap on the exec probe falls back to a read-only root view. | `src/include/finte/{abi.h,process.h,pathsvc.h}`, `src/core/{pathsvc.c,process.c,object.c}`, `src/user/init.c`, `src/user/fs_svc.c`, `src/user/lib/{include/service.h,service.c}`, `src/ramdisk/init*.policy` | `make init-test`: `namespace views=1 OK`, `view mount /data=OK`, full FS RPC/restart/stop suite and `[init] PASS`; host/kernel tests 32 passed. |
+| Legacy native/Linux caller routing | `FS_BIND` stores an explicit request/reply endpoint cap pair on the Flow (inherited by native/Linux fork/clone, validated SEND/RECV). When bound, native `open`/path `stat`/`exec`/`exec_args`/`dynsvc` and Linux `openat`/`stat`/`execve`/`uselib` route open/stat/ELF image reads through the user-space FS service; kernel bridge uses chunked path packets (bounded 96-byte paths), reply tags and object-bound file capabilities, applying client uid/gid checks through `FS_OPEN_CRED` and credential-aware path service open. Unbound bootstrap/recovery/kernel-created flows retain the explicit `pathsvc.c` compatibility adapter. | `src/core/{pathsvc.c,process.c,pathsvc.h}`, `src/compat/linux_x86_64.c`, `src/user/fs_svc.c`, `src/user/lib/service.c` | Init QEMU `[init] fs bridge legacy open/exec=OK`: forked child drops all namespace caps, retains only bound FS endpoints + console, performs legacy open/read (plus create/write to `/tmp/bridge-write` when the FS service has a writable mount), then `exec_args("ucat.elf")` whose image load and file read both traverse the FS service and emit `Hello from the Finte ramdisk.`; the parent verifies bridge-created files through service RPC when writable, and read-only role invocations (for example `exec.elf` chaining into `init.elf`) exercise legacy open/read/exec through the bridge without write authority. |
+| Documentation | Updated ABI/syscall/SDK/userlib/services/architecture/ADR-004/testing/security/README/UPDATE/status docs for composite mounts, policy grammar, `FS_RESOLVE`/`NS_COMPOSE`/`FS_BIND`/`FS_OPEN_CRED`, feature bits and the bound-vs-bootstrap path boundary. | `docs/**`, `README.md`, `docs/UPDATE.md` | `make docs-check` OK. |
+
 ## Implemented in this pass — per-Thread capability restrictions
 
 | Area | Change | Key files | Verification |
 | --- | --- | --- | --- |
 | Per-Thread restriction metadata and central enforcement | Added immutable `fthread_t.cap_slots` (32-bit visible Flow capability-slot mask) and `cap_rights` (rights ceiling, default `FINTE_CAP_SLOTS_ALL`/`FINTE_R_ALL`). `finte_cap_check` applies the slot mask and intersects stored rights with the ceiling, returning effective narrowed rights; grants/derived copies preserve only effective rights; `finte_cap_install` selects visible free slots and narrows stored rights; `finte_cap_revoke` requires visible slot + effective `CONTROL`; `CAP_DROP`/cap-mask/direct namespace/console/signal/service scans honor restrictions. Added exact-slot fork copying (`finte_cap_install_cap_at`) so fork preserves capability indices and restriction masks; child Threads inherit/intersect creator masks. | `src/include/finte/{abi.h,base.h,object.h}`, `src/core/{cap.c,flow.c,process.c,verb.c,pathsvc.c,service.c}` | Host `flow threads/fuel` restriction assertions (effective rights, hidden slot denial, narrowed install, visible-only masking) and `ABI contract` pass; `make test` 32 passed. |
-| Native ABI, userlib and SDK | `THREAD_CREATE` (231) accepts flag bit 0 `FINTE_THREAD_CREATE_RESTRICT` with a4 `cap_slots` and a5 `cap_rights`; invalid flag/rights bits are rejected, creators cannot widen their own restrictions, and `thread_create_restricted()` wraps the masked creation. Added `FINTE_ABI_FEATURE_THREAD_CAPS` (bit 15), supported feature mask `0xffff`; SDK probe requires it. Extended `thread.elf` on x86_64/arm64 with slot-restricted worker (hidden slot `flow_info`/`cap_drop` denial, no free visible slot install denial, nested-Thread inheritance) and rights-restricted worker (console WRITE denial, narrowed self-cap install), plus raw invalid-rights rejection. | `src/include/finte/abi.h`, `src/core/{flow.c,process.c}`, `src/user/lib/{include/thread.h,thread.c}`, `src/user/thread.c`, `src/tests/test_main.c`, `sdk/examples/abi_probe.c` | `make abi-test` `abi: PASS`/`thread=OK`; `make arm64-test` `arm64 abi: PASS`; `make sdk-test` `native SDK ABI test: OK`; host tests 32 passed; `make kernel` x86 BIOS kernel 388,544 bytes (<0x60000). |
+| Native ABI, userlib and SDK | `THREAD_CREATE` (231) accepts flag bit 0 `FINTE_THREAD_CREATE_RESTRICT` with a4 `cap_slots` and a5 `cap_rights`; invalid flag/rights bits are rejected, creators cannot widen their own restrictions, and `thread_create_restricted()` wraps the masked creation. Added `FINTE_ABI_FEATURE_THREAD_CAPS` (bit 15), extending the supported feature mask to `0xffff` (now `0x3ffff` with `NS_MOUNTS`/`FS_BRIDGE`); SDK probe requires it. Extended `thread.elf` on x86_64/arm64 with slot-restricted worker (hidden slot `flow_info`/`cap_drop` denial, no free visible slot install denial, nested-Thread inheritance) and rights-restricted worker (console WRITE denial, narrowed self-cap install), plus raw invalid-rights rejection. | `src/include/finte/abi.h`, `src/core/{flow.c,process.c}`, `src/user/lib/{include/thread.h,thread.c}`, `src/user/thread.c`, `src/tests/test_main.c`, `sdk/examples/abi_probe.c` | `make abi-test` `abi: PASS`/`thread=OK`; `make arm64-test` `arm64 abi: PASS`; `make sdk-test` `native SDK ABI test: OK`; host tests 32 passed; `make kernel` x86 BIOS kernel 388,544 bytes (<0x60000). |
 | Documentation | Updated ABI/syscall/SDK/userlib/capability/Flow/Thread/ADR/testing/README/UPDATE/status docs for restriction masks, inheritance, install narrowing and feature bit `THREAD_CAPS`; per-Thread capability restrictions removed from deferred lists (private per-Thread capability tables remain future work). | `docs/**`, `README.md`, `docs/UPDATE.md` | `make docs-check` OK. |
 
 ## Implemented in this pass — per-Thread signal state
@@ -238,7 +248,7 @@ make driver-test
 make sdk-test
   native SDK ABI test: OK
   SDK app: built build/sdk_probe.elf and build/sdk_probe_arm64.elf
-  [sdk] abi query=OK abi=1.0 max=270 features=0xffff
+  [sdk] abi query=OK abi=1.0 max=270 features=0x3ffff
   [sdk] abi require=OK / reject=OK / tail=OK
   [sdk] endpoints/tags=OK / namespace=OK / service audit=OK / flow=OK
   [sdk] PASS / [boot] init SUCCESS
@@ -249,16 +259,17 @@ make iommu-test
 make init-test
   user-space init/service supervisor test: OK
   [boot] starting user-space init (no kernel shell)
-  [init] bootstrap-readonly=OK
+  [init] bootstrap-readonly=OK / namespace views=1 OK
   [init] policy mode=selftest services=2
   [init] echo RPC OK / echo sandbox=OK / fs RPC OK / fs stat RPC OK
   [init] fs write-denial=OK / service grant-denial=OK / auth probe=OK
   [init] endpoint close=OK / endpoint peer-death=OK / endpoint tags/caps=OK
   [init] service audit=OK / abi=OK
   [init] fs cap RPC OK / fs cap-readonly=OK / fs escape-denial=OK
+  [init] fs cap-write-denial=OK / fs bridge legacy open/exec=OK
   [init] service peer-death=OK
-  [init] fs cap-write-denial=OK / fs write RPC OK / fs rename RPC OK
-  [init] fs unlink RPC OK / fs write-escape-denial=OK
+  [init] fs write RPC OK / fs rename RPC OK / fs unlink RPC OK
+  [init] fs write-escape-denial=OK / view mount /data=OK
   [init] fs failure-recovery=OK / fs restart #1 OK
   [init] echo restart #1 OK / stopped services OK / PASS
   [boot] init SUCCESS
@@ -358,9 +369,12 @@ four-line DTB/ACPI event/PRI/SYNC/GERROR GSIV extraction, malformed table
 atomicity, and stream-table geometry bounds (8..20-bit SID). Host
 `filesystem service primitives` covers bounded ramfs mount/umount, read-only
 namespace denial, write/stat, rename follow, escaped rename denial and unlink
-invalidation; `make init-test` and the arm64/driver boots verify the scoped
-`/tmp` writable namespace, `fs` write/rename/unlink/escape RPCs and restart
-re-delegation.
+invalidation; `handles/generation` covers composite mount resolution,
+per-mount rights/containment, mount roots and duplicate-vpath rejection;
+`make init-test` and the arm64/driver boots verify the scoped `/tmp` writable
+namespace, policy `view`/`mount` composition, arbitrary `/data` mount, `fs`
+write/rename/unlink/escape RPCs, `FS_BIND` legacy open/read/exec callers and
+restart re-delegation.
 
 ## Still open / planned (not claimed complete)
 
@@ -382,15 +396,15 @@ re-delegation.
 - **Fault policy granularity:** current Thread fault/self-terminate policy
   terminates the whole Flow; kill-only-Thread or supervisor fault-event
   policies are future work.
-- **Namespace/service architecture:** general client path/namespace policy and
-  object-bound file capabilities are implemented in the ring-3 filesystem
-  service (`T4.2`), including scoped writable namespace delegation (`/tmp`
-  ramfs view, `writable` policy flag) and write/rename/unlink RPCs, while the
-  legacy native/Linux callers remain isolated in `src/core/pathsvc.c` until a
-  follow-up moves them fully onto the service; kernel-created demo processes
-  remain a bootstrap exception for console/namespace startup. General
-  policy-driven mount namespace composition/arbitrary writable view roots
-  remain follow-up work.
+- **Namespace/service architecture:** general client path/namespace policy,
+  object-bound file capabilities, policy-composed mount views (`view`/`mount`
+  and `NS_COMPOSE`, arbitrary virtual mount points with per-mount rights) and
+  write/rename/unlink RPCs are implemented in the ring-3 filesystem service
+  (`T4.2`). Native/Linux legacy path callers on `FS_BIND`-enabled flows route
+  open/stat/exec through the user-space service via the kernel bridge
+  (`FS_RESOLVE`/`FS_OPEN_CRED`); unbound bootstrap/recovery/kernel-created
+  flows still use the explicit `pathsvc.c` compatibility adapter and remain a
+  documented bootstrap boundary.
 - **Capability model:** revocation is node-wide epoch revocation; no
   per-holder revocation domains/transitivity, no move semantics (file
   capabilities are passable over IPC via channel attachment, legacy OFD
@@ -407,11 +421,12 @@ re-delegation.
   capabilities, path escape/write denial, scoped writable namespace
   delegation (`writable` policy flag, `/tmp` ramfs view), write/rename/unlink
   RPCs, service failure recovery and rename/replace file-capability tests; the
-  dedicated init boot image bypasses the kernel shell on success. The legacy
-  native/Linux path calls still use the explicitly isolated
-  `src/core/pathsvc.c` compatibility adapter; fully moving those callers onto
-  the service and arbitrary policy-driven mount namespace composition remain
-  follow-ups.
+  dedicated init boot image bypasses the kernel shell on success. Policy
+  `view`/`mount` composition builds composite namespace views; `fs_svc` uses
+  `FS_RESOLVE` with per-mount rights, and `FS_BIND` flows route legacy
+  native/Linux open/stat/exec callers over the service. Unbound
+  bootstrap/recovery flows retain the explicit isolated `pathsvc.c`
+  compatibility adapter.
   The user-space driver framework/device manager (`T4.3`) is implemented with
   explicit MMIO/IRQ/DMA/queue/reset device rights, kernel registry and
   allowlisted x86 PCI (QEMU edu) discovery, a ring-3 driver host (`drvhost`)
@@ -429,8 +444,9 @@ re-delegation.
   isolated under `src/compat/`: the capability persona translates through
   capability-checked adapters; the x86_64-only ring-3 ELF/a.out runtime has
   compile/runtime/persona guards, negative fixtures and arm64 explicit
-  unsupported-policy tests; full POSIX/Linux compatibility and moving legacy
-  callers fully onto the user-space FS service remain out of scope. The platform layer and arm64
+  unsupported-policy tests; full POSIX/Linux compatibility remains out of
+  scope, while bound Linux path callers use the same FS-service bridge as
+  native callers. The platform layer and arm64
   discovery (`T5.3`) are implemented in `src/platform/`: bounded DTB/ACPI
   parsers select a fixed snapshot (DTB > ACPI > QEMU virt defaults) that feeds
   arm64 MMU/HAL/GICv2/GICv3/PSCI/virtio-mmio/SMMUv3 and PCIe discovery; host
