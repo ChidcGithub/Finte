@@ -36,14 +36,14 @@ Expected report:
 
 ```
 [hw] validation start
-[hw] selfcheck=OK sections=9 checks=372 failures=0
+[hw] selfcheck=OK sections=9 checks=393 failures=0
 [hw] procs=OK
 [hw] user=OK
 [hw] cpus=N disks=N mounts=N
 [hw] PASS
 ```
 
-`hwtest` runs the 372 core checks (9 sections), the four-process IPC/arena/preemption/fault
+`hwtest` runs the 393 core checks (9 sections), the four-process IPC/arena/preemption/fault
 demo, and `init.elf` at ring 3. `disks`/`mounts` report the detected storage.
 The shell `abi` command additionally runs the full process ABI (fd table,
 demand paging, swap, fork/exec, signals, timers) but requires a second raw block
@@ -72,6 +72,6 @@ device (`hd1`) for the swap test.
 | QEMU q35 + NVMe (UEFI) | OVMF | PASS | `make nvme-test`: mount lfc1, read/write/sync |
 | QEMU q35 + xHCI USB2 | OVMF | PASS | `make xhci-test`: USB keyboard `uname`, USB storage mount/read/write |
 | QEMU virt (AAVMF) | AAVMF | PASS | `make arm64-test`, `make arm64-uefi-test` |
-| VMware Workstation, 2 vCPU | VMware UEFI | PASS | `Finte-UEFI.vmx`: `[hw] PASS`, 372 checks, procs/user OK |
+| VMware Workstation, 2 vCPU | VMware UEFI | PASS | `Finte-UEFI.vmx`: `[hw] PASS`, 393 checks, procs/user OK |
 | Physical x86_64 | user hardware | PASS | `hwtest` passed on real hardware (user-reported) |
 | Physical arm64 | | blocked | Needs DTB/ACPI platform discovery |

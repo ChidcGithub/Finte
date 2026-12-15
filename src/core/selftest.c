@@ -183,6 +183,66 @@ static void st_objects(void)
         ST(finte_dir_add(dir, "st-file", file).status == FINTE_OK);
         ST(finte_node_refs(file) >= 1);
     }
+
+    char norm[64];
+    ST(finte_path_normalize("/mnt/data", "file.txt", norm,
+                            sizeof(norm)) == 0);
+    ST(finte_strcmp(norm, "/mnt/data/file.txt") == 0);
+    ST(finte_path_normalize("/mnt/data", "../escape", norm,
+                            sizeof(norm)) != 0);
+    ST(finte_path_normalize("/", "./a//b", norm, sizeof(norm)) == 0);
+    ST(finte_strcmp(norm, "/a/b") == 0);
+    ST(finte_path_is_canonical("/a/b") == 1);
+    ST(finte_path_is_canonical("/a/../b") == 0);
+    ST(finte_path_is_canonical("//a") == 0);
+
+    fflow_t *vf = finte_flow_lookup(
+        finte_flow_create("st-pathns", NULL, 1024, FINTE_PERSONA_NATIVE));
+    ST(vf != NULL);
+    if (vf) {
+        fhandle_t ns1 = finte_namespace_create_at("st-alias-a", "/alpha");
+        fhandle_t ns2 = finte_namespace_create_at("st-alias-b", "/beta");
+        int c1 = finte_cap_install(vf, ns1, FINTE_R_READ);
+        ST(c1 == 0);
+        ST(finte_path_resolve_flow(vf, FINTE_R_READ, "item", norm,
+                                   sizeof(norm)) == 0 &&
+           finte_strcmp(norm, "/alpha/item") == 0);
+        ST(finte_cap_drop_index(vf, (uint16_t)c1) == 0);
+        int c2 = finte_cap_install(vf, ns2, FINTE_R_READ);
+        ST(c2 == 0);
+        ST(finte_path_resolve_flow(vf, FINTE_R_READ, "item", norm,
+                                   sizeof(norm)) == 0 &&
+           finte_strcmp(norm, "/beta/item") == 0);
+        ST(finte_cap_drop_index(vf, (uint16_t)c2) == 0);
+        ST(finte_path_resolve_flow(vf, FINTE_R_READ, "item", norm,
+                                   sizeof(norm)) != 0);
+    }
+
+    ffile_t *vf_file = NULL;
+    for (uint32_t i = 0; i < FINTE_MAX_FILES; i++) {
+        if (!finte_core.files[i].in_use) {
+            vf_file = &finte_core.files[i];
+            break;
+        }
+    }
+    ST(vf_file != NULL);
+    if (vf_file) {
+        finte_memset(vf_file, 0, sizeof(*vf_file));
+        vf_file->in_use = 1;
+        vf_file->backend = 1;
+        vf_file->rights = FINTE_R_READ;
+        finte_strlcpy(vf_file->path, "/mnt/replace-old",
+                      sizeof(vf_file->path));
+        finte_file_notify_rename("/mnt/replace-old", "/mnt/replace-new");
+        ST(finte_strcmp(vf_file->path, "/mnt/replace-new") == 0);
+        finte_file_notify_unlink("/mnt/replace-old");
+        ST(vf_file->deleted == 0);
+        finte_file_notify_rename("/mnt/replace-new", "/mnt/replace-final");
+        ST(finte_strcmp(vf_file->path, "/mnt/replace-final") == 0);
+        finte_file_notify_unlink("/mnt/replace-final");
+        ST(vf_file->deleted == 1);
+        finte_memset(vf_file, 0, sizeof(*vf_file));
+    }
 }
 
 static void st_caps(void)

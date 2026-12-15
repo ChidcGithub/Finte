@@ -309,7 +309,7 @@ Before the shell starts, the kernel runs:
 - 64 MiB kernel mapping
 - monotonic TSC
 - page-aligned, writable heap
-- shared core self-check: 9 sections, 372 checks
+- shared core self-check: 9 sections, 393 checks
 
 Any failure prints the failing check/section and halts. The shell is only
 started after `startup: PASS`.
@@ -357,7 +357,7 @@ A Windows process is holding the directory. Close QEMU/editors or remove
   test, boot protocol v1 with E820 and ramdisk module, kernel POST, USB
   mass-storage boot, VGA screenshot, PS/2 keyboard, timer preemption
   (`preempt=OK`), ring-3 `user`/`procs`, 4-CPU SMP boot.
-- 4-CPU scheduler: `selfcheck` 372/372, `demo`, `preempt`, `compat`, `smp`,
+- 4-CPU scheduler: `selfcheck` 393/393, `demo`, `preempt`, `compat`, `smp`,
   `procs`; AP LAPIC ticks and context switches advance.
 - 3-strike watchdog: `watchdog test` ×3 prints a panic and powers off;
   `selfcheck` and the expected `procs` fault leave 0 strikes.
@@ -388,7 +388,7 @@ A Windows process is holding the directory. Close QEMU/editors or remove
 - arm64 direct QEMU `virt`: MMU identity translations, GICv2 timer ticks,
   4-CPU PSCI startup, per-CPU flow hits, EL0 `init.elf`, the four-process
   `procs` IPC/preemption/fault demo, the same process ABI suite on 4 CPUs and
-  372 core checks.
+  393 core checks.
 - arm64 AAVMF: boot protocol v1, memory map/ACPI, PMM, the same MMU/GIC/SMP/EL0
   checks, stable PMM teardown, ISO and IMG boot.
 - arm64 virtio disk: legacy v1 and modern v2 virtio-mmio transports, lfc1/ext4/

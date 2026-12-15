@@ -25,9 +25,16 @@ for pat in \
     '\[init\] echo RPC OK' \
     '\[init\] echo sandbox=OK' \
     '\[init\] fs RPC OK' \
+    '\[init\] fs stat RPC OK' \
     '\[init\] fs write-denial=OK' \
     '\[init\] service grant-denial=OK' \
     '\[init\] auth probe=OK' \
+    '\[init\] fs cap RPC OK' \
+    '\[init\] fs cap-readonly=OK' \
+    '\[init\] fs escape-denial=OK' \
+    '\[init\] fs cap-write-denial=OK' \
+    '\[init\] fs failure-recovery=OK' \
+    '\[init\] fs restart #1 OK' \
     '\[init\] echo service killed pid=[0-9]' \
     '\[init\] echo restart #1 OK' \
     '\[init\] stopped services OK' \

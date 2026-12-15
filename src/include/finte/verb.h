@@ -53,6 +53,8 @@ typedef struct fcap_info {
 #define FINTE_OPEN_TRUNC 8u
 
 int finte_disk_file_open(const char *path, uint32_t flags, fhandle_t *out);
+/* Open an immutable initrd entry as an object-bound file capability. */
+int finte_file_open_ramfs(const char *path, uint32_t flags, fhandle_t *out);
 int64_t finte_file_handle_read(fhandle_t h, void *buf, size_t len);
 int64_t finte_file_handle_write(fhandle_t h, const void *buf, size_t len);
 int64_t finte_file_handle_read_at(fhandle_t h, uint64_t offset, void *buf,

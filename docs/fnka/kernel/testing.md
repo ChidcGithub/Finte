@@ -28,7 +28,7 @@ a named platform.
 | --- | --- | --- |
 | Compile-time | Types, warnings, architecture builds | `make all`, `make images`, `build-win.bat` |
 | Unit tests | Objects, caps, queues, allocators, boot protocol, PMM, address spaces, Flow execution model | `make test` (29 host tests) |
-| Kernel self-tests | Controlled kernel environment | 372 checks, 9 sections |
+| Kernel self-tests | Controlled kernel environment | 393 checks, 9 sections |
 | QEMU boot tests | Startup, shell, exceptions, timers | `make qemu-test`, `make qemu-uefi-test` |
 | Integration tests | Userland, IPC, storage, drivers | `make qemu-disk-test`, `procs`, `services` |
 | Stress tests | Concurrency, allocation pressure, repeated teardown | PMM churn/fragmentation host test; no SMP allocator stress suite |
@@ -38,7 +38,7 @@ a named platform.
 
 ```bash
 make test                 # 29 host tests
-make selfcheck            # 372 core checks (9 sections) on the host
+make selfcheck            # 393 core checks (9 sections) on the host
 make qemu-test            # BIOS boot and CLI checks
 make qemu-uefi-test       # UEFI/OVMF boot and CLI checks
 make qemu-disk-test       # BIOS + ATA PIO + lfc1/ext4/NTFS
@@ -80,7 +80,7 @@ matrix.
 | Build and link | Required / passing | Required / passing | CI builds both |
 | Boot to kernel entry | Passing | Passing | BIOS/UEFI; `-kernel` and AAVMF |
 | Boot protocol v1 | Passing | Passing | E820/UEFI map, ACPI/DTB, modules, validator |
-| Core self-tests | Passing (372, 9 sections) | Passing (372, 9 sections) | Same core suite |
+| Core self-tests | Passing (393, 9 sections) | Passing (393, 9 sections) | Same core suite |
 | Physical allocator | Passing | Passing | Shared PMM from boot map; static-heap fallback |
 | Virtual memory | Partial | Partial | Shared process core; per-process roots, NX/RO, anonymous mmap on both |
 | Exception handling | Passing | Passing | arm64 user faults, IRQ and SVC return; EL1 sync panics |
@@ -96,6 +96,7 @@ matrix.
 | User-mode transition | Passing | Passing | x86 ring 3 `int 0x80`; arm64 EL0 `svc #0` |
 | Process ABI | Passing (1 CPU) | Passing (4 CPUs) | dynamic fd table with dup/dup2/fcntl and shared open-file descriptions, demand-paged mmap, file-backed mmap, mincore, MADV_PAGEOUT, raw-block swap, COW fork, waitpid, exec, signal masks/SIGUSR1/2/SIGCHLD/defaults, SIGSTOP/SIGCONT job control, process groups via setpgid/getpgrp and group kill/waitpid, SIGALRM/SIGVTALRM/SIGPROF timers, cap transfer, service registry, ET_DYN load, churn, blocked abort |
 | Init/service supervisor | Passing (`make init-test`, shell-less) | Passing (init role in arm64 boot) | policy-driven start, req/reply RPC, echo/fs capability narrowing, auth-probe/grant/write/console denial, SIGKILL reap/restart with fresh endpoints, stop cleanup |
+| Filesystem service/path policy | Passing | Passing (shared self-check + arm64 init selftest) | isolated `pathsvc.c` compat adapter, user-space fs service namespace normalization + escape/write denial, file-capability stat/read-only/recovery/restart, race-safe rename/replace/unlink capability transitions |
 | Block storage | Passing | Passing | x86 ATA/AHCI + polled NVMe (UEFI) + USB BOT; arm64 virtio-mmio legacy + modern |
 | ISO/IMG boot | Passing | Passing | Local checks and CI arm64 targets |
 | Hardware validation | Passing (bare metal + VMware UEFI) | Pending | x86_64 `hwtest`; arm64 needs ACPI/DTB/GICv3 |
@@ -152,7 +153,7 @@ Test output should state:
 
 An example claim is:
 
-> “arm64 QEMU `virt` boots through AAVMF and passes the 372 core checks and
+> “arm64 QEMU `virt` boots through AAVMF and passes the 393 core checks and
 > 4-CPU SMP Flow checks.”
 
 It is not:

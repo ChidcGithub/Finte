@@ -19,7 +19,7 @@
 | Flow Groups | Added `fflow_group_t` pool (`FINTE_MAX_FLOW_GROUPS = 16`, 16 members each) and `FINTE_NODE_FLOW_GROUP` node type with release callback. APIs: `finte_flow_group_create/add/remove/count/suspend/resume/terminate`. Membership holds node references, grants no capabilities/Fuel/authority, add is idempotent and rejects dead/free Flows; group suspend/resume skip dead/already-target members and defer a calling-Flow member last; group terminate is two-phase deterministic (mark all `TERMINATING`, then wait each to `DEAD`, calling member last), idempotent for dead members. Group destruction releases member references. | `src/include/finte/base.h`, `src/include/finte/object.h`, `src/core/flow.c`, `src/core/object.c` | Host `flow groups`; kernel `flow suspend groups` group section (membership/count/idempotent add, no caps granted, group suspend/resume freeze/resume, two-phase terminate exit code 55/freeze/idempotent, joins, remove/release). |
 | Scheduler and batch completion | Serial/Parallel enqueue paths, serial queue cleanup on suspend/cancel/remove/exit, per-Thread `running_threads` accounting with atomic stats, `finte_sched_flow_busy()` quiescence helper, terminating/suspended dispatch handling (reap/park without switching), and owner batch drain now scans all Threads and Flows including `TERMINATING` and `running_threads` so 4-CPU batches cannot return while another CPU is still reaping cancelled Threads. | `src/core/sched.c`, `src/include/finte/object.h` | 4-CPU x86 `hwtest` reruns the 9-section suite with 0 failures; arm64 4-CPU boot `arm64 smp flow` status=OK; Linux pthread/ABI regressions pass. |
 | Info ABI and diagnostics | Extended `fflow_info_t` / verb `FLOW_INFO` (11) with `mode`, `threads`, `live_threads`, `running_threads`, `flags` (`FINTE_FLOW_INFO_SUSPENDED`, `FINTE_FLOW_INFO_TERMINATING`). Shell flow state names now include `created`, `suspended`, `terminating`. Startup POST text and docs report the new 9-section suite. | `src/include/finte/verb.h`, `src/core/verb.c`, `src/arch/x86_64/shell.c`, `src/arch/x86_64/post.c` | Host build, x86 boot POST, `hwtest`, arm64 boot; `docs/abi.md` updated. |
-| Tests and documentation | Host suite grew from 25 to 29 tests (`flow lifecycle`, `flow threads/fuel`, `flow suspend/cancel`, `flow groups`); kernel self-check grew from 6 sections/147 checks to 9 sections/372 checks (`flow lifecycle`, `flow threads`, `flow suspend groups`); arm64 4-CPU SMP adds Serial/Parallel/shared-Fuel Flow test (`arm64 smp flow`). Updated Flow/Thread/Flow-Group contracts, scheduler/testing/boot/architecture/ABI docs and README. | `src/tests/test_main.c`, `src/core/selftest.c`, `src/arch/arm64/kmain_arm64.c`, `Makefile`, `tools/mkvmware.sh`, `docs/**`, `README.md` | All commands in the verification block below executed. |
+| Tests and documentation | Host suite grew from 25 to 29 tests (`flow lifecycle`, `flow threads/fuel`, `flow suspend/cancel`, `flow groups`); kernel self-check grew from 6 sections/147 checks to 9 sections/393 checks (`flow lifecycle`, `flow threads`, `flow suspend groups`); arm64 4-CPU SMP adds Serial/Parallel/shared-Fuel Flow test (`arm64 smp flow`). Updated Flow/Thread/Flow-Group contracts, scheduler/testing/boot/architecture/ABI docs and README. | `src/tests/test_main.c`, `src/core/selftest.c`, `src/arch/arm64/kmain_arm64.c`, `Makefile`, `tools/mkvmware.sh`, `docs/**`, `README.md` | All commands in the verification block below executed. |
 
 ## Implemented in this pass — Phase 4 T4.1 user-space init/service manager
 
@@ -27,9 +27,19 @@
 | --- | --- | --- | --- |
 | Init bootstrap role and boot path | Added `FPROC_ROLE_INIT` / `finte_usermode_run_init()`: init is an ordinary ring-3 process with minimal bootstrap caps — cap 0 read-only root namespace + cap 1 write-only console (no writable root, control, grant, or console read). x86 boot checks the initrd `boot-init` marker and launches init before the shell, powering off on success with no kernel shell (failure falls back to the recovery shell). Arm64 direct boot launches init with the same role. | `src/include/finte/process.h`, `src/core/process.c`, `src/arch/x86_64/kmain.c`, `src/arch/arm64/kmain_arm64.c`, `Makefile` | `make init-test` log: `[boot] starting user-space init (no kernel shell)`, `[init] bootstrap-readonly=OK`, `[init] PASS`, `[boot] init SUCCESS`, and no shell banner/prompt; arm64 `arm64 user: init.elf PASS`; x86 `hwtest` `user=OK`. |
 | Capability-bounded service launch primitives | Added native syscall `CHAN_CREATE` (214) gated by a readable namespace capability (creates an endpoint cap with bounded channel rights); extended `SERVICE_REG` (15) with optional client-rights mask (`finte_service_register_rights`) so lookup installs only narrowed `SEND`/`RECV` rights while the supervisor retains `GRANT`/`CONTROL`; userlib wrappers `channel_create`, `channel_create_rights`, `service_register_rights`. Fixed fork propagation of `console_required` so dropped console caps are enforced in forked services, and made SIGKILL abort blocked Channel/IPC waits so supervision kill/reap does not deadlock. | `src/include/finte/{process,service}.h`, `src/core/{process,service}.c`, `src/user/lib/{service.c,include/service.h}` | `make init-test` (`service grant-denial=OK`, `auth probe=OK`, `echo sandbox=OK`, `fs write-denial=OK`, kill/restart/stop); `make abi-test` (`service=OK`, `signal=OK`, all stages); `make linux-test`; `make usersh-test`. |
-| Native user-space init/service supervisor | Replaced the hello `init.elf` with `src/user/init.c`: reads `/init.policy` (or `argv[1]`), parses `mode selftest|supervise` and `service <name> <elf> <restart-limit>`; creates request/reply channels, registers `<name>`/`<name>.reply` with narrowed client rights in its namespace scope, forks and execs services with a narrowed bundle (read-only namespace only for exec/FS + channel caps; console and other caps dropped; namespace/channel rights masked); implements start, WNOHANG supervision with restart limits, kill/reap/unregister/restart, stop cleanup and structured logging; selftest verifies read-only bootstrap, echo RPC/sandbox, filesystem-like read RPC and write denial, service grant denial, capability-free auth probe denial, and echo kill/restart with fresh endpoint. Added `echo_svc.c`, `fs_svc.c`, `src/ramdisk/init.policy`. | `src/user/init.c`, `src/user/echo_svc.c`, `src/user/fs_svc.c`, `src/ramdisk/init.policy`, `Makefile` | `make init-test`: all 17 expected markers including `[init] echo RPC OK`, `[init] fs RPC OK`, `[init] auth probe=OK`, `[init] echo service killed`, `[init] echo restart #1 OK`, `[init] stopped services OK`, `[init] PASS`, `[boot] init SUCCESS`; arm64 boot and x86 4-CPU `hwtest` also run the init selftest. |
+| Native user-space init/service supervisor | Replaced the hello `init.elf` with `src/user/init.c`: reads `/init.policy` (or `argv[1]`), parses `mode selftest|supervise` and `service <name> <elf> <restart-limit>`; creates request/reply channels, registers `<name>`/`<name>.reply` with narrowed client rights in its namespace scope, forks and execs services with a narrowed bundle (read-only namespace only for exec/FS + channel caps; console and other caps dropped; namespace/channel rights masked); implements start, WNOHANG supervision with restart limits, kill/reap/unregister/restart, stop cleanup and structured logging; selftest verifies read-only bootstrap, echo RPC/sandbox, filesystem-like read RPC and write denial, service grant denial, capability-free auth probe denial, and echo kill/restart with fresh endpoint. Added `echo_svc.c`, `fs_svc.c`, `src/ramdisk/init.policy`. | `src/user/init.c`, `src/user/echo_svc.c`, `src/user/fs_svc.c`, `src/ramdisk/init.policy`, `Makefile` | `make init-test`: all expected markers including `[init] echo RPC OK`, `[init] fs RPC OK`, `[init] fs stat RPC OK`, `[init] auth probe=OK`, `[init] fs failure-recovery=OK`, `[init] fs restart #1 OK`, `[init] echo restart #1 OK`, `[init] stopped services OK`, `[init] PASS`, `[boot] init SUCCESS`; arm64 boot and x86 4-CPU `hwtest` also run the init selftest. |
 | Initrd/ELF sizing and build | Added `-ffunction-sections -fdata-sections` to user compilation and `--gc-sections -z max-page-size=0x10` to all x86 user ELF links, allowing the new supervisor/services/policy to fit comfortably inside the 192 KiB low-memory window (main initrd now ~100 KB). Added dedicated `initrd-init.bin` / `finte-init.img` / `init-test` target and `tools/qemu_init_test.sh`. | `Makefile`, `tools/qemu_init_test.sh` | `make initrd` reports `41 files, 99508 bytes`; all native ELF ABI/usersh tests pass with the compact layout. |
 | Documentation | Documented init bootstrap bundle, policy format, service capability bundles, narrow service registration/channel creation, supervision lifecycle, auth denials and init-test in services/ABI/architecture/status docs. | `docs/services.md`, `docs/abi.md`, `docs/fnka/kernel/syscall-abi.md`, `docs/architecture.md`, `docs/architecture/implementation-status.md`, `docs/UPDATE.md`, `README.md` | Docs updated with executed evidence. |
+
+## Implemented in this pass — Phase 4 T4.2 user-space filesystem service
+
+| Area | Change | Key files | Verification |
+| --- | --- | --- | --- |
+| Path/namespace policy isolation | Moved namespace-root selection, path normalization and resolved-path stat out of `src/core/process.c` into a dedicated compatibility adapter `src/core/pathsvc.c` (`finte_path_ns_lookup_flow`, `finte_path_resolve_flow`, `finte_path_stat_flow`, `finte_path_stat_resolved`, `finte_path_is_canonical`). Native open/stat/exec/Linux/uselib/dynsvc and swapon gates now call this explicit adapter; process.c contains no path-resolution/namespace scan helpers. | `src/core/pathsvc.c`, `src/include/finte/pathsvc.h`, `src/core/process.c`, `src/include/finte/finte.h`, `Makefile` | Host test namespace view resolution/isolation/normalization/escape; kernel self-check `st_objects` namespace alias views; `make test`, host/kernel self-check; all existing ABI/usersh/Linux path tests pass. |
+| Object-bound file service primitives | Added FS service syscalls `FS_NS_ROOT` (250), `FS_OPEN` (251), `FS_STAT` (252), `FD_FROM_CAP` (253) plus userlib wrappers (`fs_ns_root`, `fs_open_cap`, `fs_stat_cap`, `fd_from_cap`). `FS_OPEN` takes a service-normalized canonical path, enforces that it remains within the supplied namespace capability's root view and checks `READ`/`WRITE` rights, then returns a `FINTE_NODE_FILE` Flow capability (with `GRANT` for service-to-client attachment); `FD_FROM_CAP` binds it to a process fd for existing read/write/lseek/mmap paths. Unified read-only initrd/ramfs backend and writable disk backend under file capabilities; file reads/writes/size/rename/unlink notifications respect backend type. | `src/core/pathsvc.c`, `src/core/file.c`, `src/core/process.c`, `src/include/finte/{process,verb}.h`, `src/user/lib/{service.c,include/service.h}` | Kernel self-check file-capability rename/replace/unlink transitions; host `test_handles` rename/replace/unlink and path adapter checks; `make init-test` file-capability RPC/read/stat/write-denial/recovery tests; `make abi-test` fd/file/mmap paths. |
+| User-space FS service | `src/user/fs_svc.c` now holds the namespace capability, reads its root with `FS_NS_ROOT`, normalizes/validates paths in ring 3 (rejects `../` escapes and duplicate/dot traversal), and serves an IPC contract: `O:R:<path>`/`O:W:<path>` return file capabilities or `ERR`, `S:<path>` returns 32-byte stat, legacy `<path>` reads via capability, `W:<path>` write-denial check. No console cap, namespace WRITE/GRANT authority by default; only narrowed channel endpoints plus read-only namespace bundle. | `src/user/fs_svc.c`, `src/user/init.c`, `src/user/echo_svc.c` | `make init-test`: `fs RPC OK`, `fs stat RPC OK`, `fs write-denial=OK`, `fs cap RPC OK`, `fs cap-readonly=OK`, `fs escape-denial=OK`, `fs cap-write-denial=OK`, `fs failure-recovery=OK`, `fs restart #1 OK`, `stopped services OK`, `PASS`; arm64 boot runs the same init selftest (`[init] PASS`). |
+| Failure recovery and rename/replace evidence | Init opens a file capability through `fs`, verifies read-only write denial, kills/reaps the `fs` service, confirms stale service names fail while the already-open file descriptor still reads the same object, restarts the service with fresh channels and verifies a new capability/open RPC works. Core self-check and host tests cover namespace alias isolation and file-capability rename/replace/unlink identity (replacement at old name does not retarget open object; rename follows object; unlink invalidates). | `src/user/init.c`, `tools/qemu_init_test.sh`, `src/core/selftest.c`, `src/tests/test_main.c` | `make init-test` markers and host/kernel counts (9 sections, 393 checks); `make arm64-test` init PASS; QEMU boot runs on x86_64 and arm64. |
+| Docs/build | Documented T4.2 FS service contract, file-capability syscalls, path policy boundary, namespace/rights/escape/recovery tests and remaining writable-service follow-up; added `pathsvc.c` to build and optimized large x86 kernel objects with `-Os` to keep BIOS image within 0x60000. | `docs/services.md`, `docs/abi.md`, `docs/fnka/kernel/syscall-abi.md`, `docs/architecture.md`, `docs/architecture/implementation-status.md`, `docs/UPDATE.md`, `README.md`, `Makefile` | All verification below. |
 
 ## Previously implemented (retained)
 
@@ -60,8 +70,8 @@ make test
   29 passed, 0 failed
 
 ./build/finte selfcheck
-  [post] self-check PASS: 9 sections, 372 checks
-  result     OK (9 sections, 372 checks, 0 failures)
+  [post] self-check PASS: 9 sections, 393 checks
+  result     OK (9 sections, 393 checks, 0 failures)
 
 make abi-test
   x86 process ABI test: OK
@@ -70,7 +80,7 @@ make abi-test
 
 make arm64-test
   arm64 boot test: OK
-  arm64 self-check: PASS (9 sections, 372 checks, 0 failures)
+  arm64 self-check: PASS (9 sections, 393 checks, 0 failures)
   arm64 smp flow: serial=OK parallel=OK fuel=OK status=OK max=4 cpus=f
   arm64 abi: PASS
 
@@ -79,8 +89,10 @@ make init-test
   [boot] starting user-space init (no kernel shell)
   [init] bootstrap-readonly=OK
   [init] policy mode=selftest services=2
-  [init] echo RPC OK / echo sandbox=OK / fs RPC OK / fs write-denial=OK
-  [init] service grant-denial=OK / auth probe=OK
+  [init] echo RPC OK / echo sandbox=OK / fs RPC OK / fs stat RPC OK
+  [init] fs write-denial=OK / service grant-denial=OK / auth probe=OK
+  [init] fs cap RPC OK / fs cap-readonly=OK / fs escape-denial=OK
+  [init] fs cap-write-denial=OK / fs failure-recovery=OK / fs restart #1 OK
   [init] echo restart #1 OK / stopped services OK / PASS
   [boot] init SUCCESS
 
@@ -97,7 +109,7 @@ make linux-test
 
 make qemu-test
   CLI boot test: OK
-  [hw] selfcheck=OK sections=9 checks=372 failures=0
+  [hw] selfcheck=OK sections=9 checks=393 failures=0
   [hw] PASS
 
 make qemu-uefi-test
@@ -125,24 +137,33 @@ make account-test
 - **Fault policy granularity:** current Thread fault/self-terminate policy
   terminates the whole Flow; kill-only-Thread or supervisor fault-event
   policies are future work.
-- **Namespace/service architecture:** path resolution still lives in the
-  process helper layer, not a separate user-space filesystem service;
+- **Namespace/service architecture:** general client path/namespace policy
+  and object-bound file capabilities are implemented in the ring-3 filesystem
+  service (`T4.2`), with the legacy native/Linux callers isolated in
+  `src/core/pathsvc.c` until a follow-up moves them fully onto the service;
   kernel-created demo processes remain a bootstrap exception for console/
-  namespace startup.
+  namespace startup. Writable-service rename/unlink RPC and namespace WRITE
+  delegation remain follow-up work.
 - **Capability model:** revocation is node-wide epoch revocation; no
-  per-holder revocation domains/transitivity, no move semantics, and open-file
-  capabilities are not yet passable over IPC. File handles follow renames and
-  fail on unlink but do not preserve deleted file data like a true inode.
+  per-holder revocation domains/transitivity, no move semantics (file
+  capabilities are passable over IPC via channel attachment, legacy OFD
+  descriptors remain process-local). File handles follow renames and fail on
+  unlink but do not preserve deleted file data like a true inode.
 - **Resource lifecycle and SMP stress:** some fixed pools still have ad hoc
   rollback paths; console input is still a shared global line buffer with
   polling; work stealing remains disabled; no sustained SMP stress/lockdep
   coverage is in CI.
 - **User-space service architecture:** the native init/service supervisor
-  (`T4.1`) is implemented with capability bundles, policy input, service
-  start/restart/stop, namespace-scoped discovery and authorization tests; the
-  dedicated init boot image bypasses the kernel shell on success. Remaining
-  Phase 4 work: T4.2 general path resolution/file-service migration out of the
-  process helper layer, T4.3 user-space driver framework/device manager and
+  (`T4.1`) and user-space filesystem service (`T4.2`) are implemented with
+  capability bundles, policy input, service start/restart/stop,
+  namespace-scoped discovery, authorization denial, object-bound file
+  capabilities, path escape/write denial, service failure recovery and
+  rename/replace file-capability tests; the dedicated init boot image
+  bypasses the kernel shell on success. The legacy native/Linux path calls
+  still use the explicitly isolated `src/core/pathsvc.c` compatibility
+  adapter; fully moving those callers onto a writable FS service (with
+  write/rename/unlink RPC and namespace WRITE delegation) remains a follow-up.
+  Remaining Phase 4 work: T4.3 user-space driver framework/device manager and
   MMIO/IRQ/DMA caps, and T4.4 endpoint/peer-death/discovery improvements.
 - **Drivers/platform:** all drivers remain kernel-resident; arm64 lacks
   ACPI/DTB/GICv3/SMMU and physical hardware validation; Linux compatibility is

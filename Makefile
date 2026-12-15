@@ -60,7 +60,7 @@ ARM64_USER_ELF := $(addprefix $(BUILD)/arm64/,$(addsuffix .elf,$(USER_PROGS)))
 
 HEADERS := $(wildcard src/include/finte/*.h) $(wildcard src/arch/x86_64/*.h)
 CORE_SRC := src/core/util.c src/core/object.c src/core/cap.c src/core/arena.c src/core/channel.c \
-            src/core/flow.c src/core/sched.c src/core/verb.c src/core/compat_linux.c \
+            src/core/flow.c src/core/sched.c src/core/pathsvc.c src/core/verb.c src/core/compat_linux.c \
             src/core/linux_user.c \
             src/core/demo.c src/core/guest_linux.c src/core/selftest.c src/core/initrd.c \
             src/core/disk.c src/core/lfc1.c src/core/ext4.c src/core/ntfs.c src/core/file.c \
@@ -264,6 +264,14 @@ $(BUILD)/kobj/%.o: %.c $(HEADERS) $(VERSION_HEADER)
 	$(CC) $(KCFLAGS) -c $< -o $@
 
 $(BUILD)/kobj/src/core/selftest.o: src/core/selftest.c $(HEADERS) $(VERSION_HEADER)
+	@mkdir -p $(dir $@)
+	$(CC) $(KCFLAGS) -Os -c $< -o $@
+
+$(BUILD)/kobj/src/core/process.o: src/core/process.c $(HEADERS) $(VERSION_HEADER)
+	@mkdir -p $(dir $@)
+	$(CC) $(KCFLAGS) -Os -c $< -o $@
+
+$(BUILD)/kobj/src/core/pathsvc.o: src/core/pathsvc.c $(HEADERS) $(VERSION_HEADER)
 	@mkdir -p $(dir $@)
 	$(CC) $(KCFLAGS) -Os -c $< -o $@
 

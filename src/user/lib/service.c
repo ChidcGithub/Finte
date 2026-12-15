@@ -10,6 +10,10 @@
 #define SYS_IPC_SEND_CAP  212
 #define SYS_IPC_RECV_CAP  213
 #define SYS_CHAN_CREATE   214
+#define SYS_FS_NS_ROOT    250
+#define SYS_FS_OPEN       251
+#define SYS_FS_STAT       252
+#define SYS_FD_FROM_CAP   253
 #define SYS_CAP_DROP      34
 #define SYS_CAP_MASK_TYPE 35
 
@@ -37,6 +41,48 @@ int channel_create_rights(unsigned rights, unsigned capacity)
 int channel_create(void)
 {
     return channel_create_rights(0, 0);
+}
+
+int fs_ns_root(int ns_cap, char *buf, size_t len)
+{
+    if (!buf || len == 0) {
+        return -1;
+    }
+    long r = fuser_syscall(SYS_FS_NS_ROOT, ns_cap, (long)buf, (long)len);
+    return (int)r;
+}
+
+int fs_open_cap(int ns_cap, const char *path, unsigned flags)
+{
+    if (!path) {
+        return -1;
+    }
+    long plen = (long)strlen(path);
+    if (plen <= 0 || plen >= 96) {
+        return -1;
+    }
+    long r = fuser_syscall6(SYS_FS_OPEN, ns_cap, (long)path, plen,
+                            (long)flags, 0, 0);
+    return (int)r;
+}
+
+int fs_stat_cap(int ns_cap, const char *path, fs_stat_t *out)
+{
+    if (!path || !out) {
+        return -1;
+    }
+    long plen = (long)strlen(path);
+    if (plen <= 0 || plen >= 96) {
+        return -1;
+    }
+    long r = fuser_syscall6(SYS_FS_STAT, ns_cap, (long)path, plen,
+                            (long)out, 0, 0);
+    return (int)r;
+}
+
+int fd_from_cap(int cap)
+{
+    return (int)fuser_syscall(SYS_FD_FROM_CAP, cap, 0, 0);
 }
 
 int service_lookup(const char *name)

@@ -309,6 +309,79 @@ static int reply_is(const char *reply, long len, const char *expect)
     return len == (long)n && memcmp(reply, expect, n) == 0;
 }
 
+/* Ask the filesystem service to open an object-bound file capability. */
+static int fs_open_rpc(const char *name, char mode, const char *path)
+{
+    char req[32];
+    size_t plen = strlen(path);
+    if (plen == 0 || 4u + plen >= sizeof(req) ||
+        (mode != 'R' && mode != 'W')) {
+        return -1;
+    }
+    req[0] = 'O';
+    req[1] = ':';
+    req[2] = mode;
+    req[3] = ':';
+    memcpy(req + 4, path, plen);
+    long reqlen = (long)(4u + plen);
+    char reply_name[24];
+    service_reply_name(name, reply_name, sizeof(reply_name));
+    int req_slot = service_lookup(name);
+    int rep_slot = req_slot >= 0 ? service_lookup(reply_name) : -1;
+    if (req_slot < 0 || rep_slot < 0) {
+        if (req_slot >= 0) {
+            (void)cap_drop(req_slot);
+        }
+        if (rep_slot >= 0) {
+            (void)cap_drop(rep_slot);
+        }
+        return -1;
+    }
+    long sent = ipc_send(req_slot, req, (size_t)reqlen);
+    (void)cap_drop(req_slot);
+    int file_cap = -1;
+    if (sent == reqlen) {
+        file_cap = cap_recv(rep_slot);
+    } else {
+        /* Service error replies are data messages; still consume the reply. */
+        file_cap = cap_recv(rep_slot);
+    }
+    (void)cap_drop(rep_slot);
+    return file_cap;
+}
+
+static int fs_stat_rpc(const char *name, const char *path, fs_stat_t *out)
+{
+    char req[32];
+    size_t plen = strlen(path);
+    if (plen == 0 || 2u + plen >= sizeof(req)) {
+        return -1;
+    }
+    req[0] = 'S';
+    req[1] = ':';
+    memcpy(req + 2, path, plen);
+    char reply_name[24];
+    service_reply_name(name, reply_name, sizeof(reply_name));
+    int req_slot = service_lookup(name);
+    int rep_slot = req_slot >= 0 ? service_lookup(reply_name) : -1;
+    if (req_slot < 0 || rep_slot < 0) {
+        if (req_slot >= 0) {
+            (void)cap_drop(req_slot);
+        }
+        if (rep_slot >= 0) {
+            (void)cap_drop(rep_slot);
+        }
+        return -1;
+    }
+    long sent = ipc_send(req_slot, req, (size_t)(2u + plen));
+    (void)cap_drop(req_slot);
+    long n = sent == (long)(2u + plen)
+                 ? ipc_recv(rep_slot, out, sizeof(*out))
+                 : -1;
+    (void)cap_drop(rep_slot);
+    return n == (long)sizeof(*out) ? 0 : -1;
+}
+
 static int run_auth_probe(void)
 {
     int pid = fork();
@@ -444,6 +517,15 @@ static int selftest_run(void)
         failed = 1;
     }
 
+    fs_stat_t fst;
+    if (fs_stat_rpc("fs", "/hello.txt", &fst) == 0 && fst.mode == 2u &&
+        fst.size > (unsigned long long)local_len) {
+        printf("[init] fs stat RPC OK\n");
+    } else {
+        printf("[init] FAIL fs stat RPC\n");
+        failed = 1;
+    }
+
     static const char write_req[] = "W:/hello.txt";
     rlen = 0;
     if (rpc_call("fs", write_req, (long)strlen(write_req), reply,
@@ -471,6 +553,110 @@ static int selftest_run(void)
         printf("[init] auth probe=OK\n");
     } else {
         printf("[init] FAIL auth probe\n");
+        failed = 1;
+    }
+
+    /* Filesystem service: obtain an object-bound file capability, prove the
+     * namespace escape/write denials, and prove the file capability survives
+     * a service crash/restart while new requests use fresh endpoints. */
+    int fcap = fs_open_rpc("fs", 'R', "/hello.txt");
+    int ffd = fcap >= 0 ? fd_from_cap(fcap) : -1;
+    char capbuf[32];
+    long capread = ffd >= 0 ? read(ffd, capbuf, sizeof(capbuf)) : -1;
+    if (fcap >= 0 && ffd >= 0 && local_len > 0 && capread == local_len &&
+        memcmp(capbuf, local, (size_t)local_len) == 0) {
+        printf("[init] fs cap RPC OK\n");
+    } else {
+        printf("[init] FAIL fs cap RPC\n");
+        failed = 1;
+    }
+    if (ffd >= 0 && write(ffd, "x", 1) < 0) {
+        printf("[init] fs cap-readonly=OK\n");
+    } else {
+        printf("[init] FAIL fs cap-readonly\n");
+        failed = 1;
+    }
+    int esc_cap = fs_open_rpc("fs", 'R', "../hello.txt");
+    if (esc_cap >= 0) {
+        (void)cap_drop(esc_cap);
+    }
+    if (esc_cap < 0) {
+        printf("[init] fs escape-denial=OK\n");
+    } else {
+        printf("[init] FAIL fs escape-denial\n");
+        failed = 1;
+    }
+    int wcap = fs_open_rpc("fs", 'W', "/hello.txt");
+    if (wcap >= 0) {
+        (void)cap_drop(wcap);
+    }
+    if (wcap < 0) {
+        printf("[init] fs cap-write-denial=OK\n");
+    } else {
+        printf("[init] FAIL fs cap-write-denial\n");
+        failed = 1;
+    }
+
+    int old_fs_pid = fs->pid;
+    (void)kill(old_fs_pid, SIGKILL);
+    reap_child(old_fs_pid);
+    fs->pid = 0;
+    if (service_unregister("fs") != 0 ||
+        service_unregister("fs.reply") != 0) {
+        printf("[init] FAIL fs unregister\n");
+        failed = 1;
+    }
+    if (fs->req_cap >= 0) {
+        (void)cap_drop(fs->req_cap);
+        fs->req_cap = -1;
+    }
+    if (fs->rep_cap >= 0) {
+        (void)cap_drop(fs->rep_cap);
+        fs->rep_cap = -1;
+    }
+    fs->running = 0;
+    int fs_gone = service_lookup("fs");
+    if (fs_gone >= 0) {
+        (void)cap_drop(fs_gone);
+    }
+    char survive[32];
+    long sread = ffd >= 0 ? lseek(ffd, 0, 0) : -1;
+    if (sread == 0) {
+        sread = read(ffd, survive, local_len);
+    }
+    if (fs_gone < 0 && ffd >= 0 && sread == local_len &&
+        memcmp(survive, local, (size_t)local_len) == 0) {
+        printf("[init] fs failure-recovery=OK\n");
+    } else {
+        printf("[init] FAIL fs failure-recovery\n");
+        failed = 1;
+    }
+    if (ffd >= 0) {
+        close(ffd);
+    }
+    if (fcap >= 0) {
+        (void)cap_drop(fcap);
+    }
+    fs->restarts++;
+    if (spawn_service(fs) == 0) {
+        int ncap = fs_open_rpc("fs", 'R', "/hello.txt");
+        int nfd = ncap >= 0 ? fd_from_cap(ncap) : -1;
+        long nread = nfd >= 0 ? read(nfd, capbuf, sizeof(capbuf)) : -1;
+        if (ncap >= 0 && nfd >= 0 && nread == local_len &&
+            memcmp(capbuf, local, (size_t)local_len) == 0) {
+            printf("[init] fs restart #%d OK\n", fs->restarts);
+        } else {
+            printf("[init] FAIL fs restart RPC\n");
+            failed = 1;
+        }
+        if (nfd >= 0) {
+            close(nfd);
+        }
+        if (ncap >= 0) {
+            (void)cap_drop(ncap);
+        }
+    } else {
+        printf("[init] FAIL fs respawn\n");
         failed = 1;
     }
 

@@ -26,6 +26,23 @@ int service_unregister(const char *name);
 int channel_create(void);
 int channel_create_rights(unsigned rights, unsigned capacity);
 
+/* User-space filesystem service primitives: the service holds a namespace
+ * capability, normalizes paths itself, then obtains object-bound file
+ * capabilities for clients. */
+typedef struct fs_stat {
+    unsigned long long size;
+    unsigned mode;
+    unsigned perm;
+    unsigned uid;
+    unsigned gid;
+    unsigned long long mtime;
+} fs_stat_t;
+
+int fs_ns_root(int ns_cap, char *buf, size_t len);
+int fs_open_cap(int ns_cap, const char *path, unsigned flags);
+int fs_stat_cap(int ns_cap, const char *path, fs_stat_t *out);
+int fd_from_cap(int cap);
+
 long ipc_send(int cap, const void *buf, size_t len);
 long ipc_recv(int cap, void *buf, size_t len);
 int cap_send(int channel_cap, int cap);

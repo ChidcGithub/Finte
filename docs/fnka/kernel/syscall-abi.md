@@ -93,6 +93,10 @@ The native syscall numbers are defined in `src/include/finte/process.h` and
 | 212/213 | IPC send/recv capability attachment |
 | 214 | `CHAN_CREATE` channel endpoint creation (requires readable namespace) |
 | 220/230 | shared-memory address, arena map |
+| 250 | `FS_NS_ROOT` read namespace view root (service holds namespace cap) |
+| 251 | `FS_OPEN` open normalized backend path into object-bound file capability |
+| 252 | `FS_STAT` stat normalized backend path inside namespace view |
+| 253 | `FD_FROM_CAP` bind a file capability to a process descriptor |
 | 240-246 | socket, connect, send, recv, bind, sendto, recvfrom |
 
 The current convention returns a single `uint64_t`; `-1` indicates failure.

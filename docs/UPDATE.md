@@ -2,6 +2,25 @@
 
 Short notes only. GitHub releases carry the per-commit changes.
 
+## 2026-12-15 — User-space filesystem service and path policy (Phase 4 T4.2)
+- Moved namespace-root selection/path normalization/resolved stat out of
+  `src/core/process.c` into the explicit compatibility adapter
+  `src/core/pathsvc.c`; updated native open/stat/exec/Linux/uselib/dynsvc and
+  swapon namespace gates to use it.
+- Added filesystem service syscalls `FS_NS_ROOT` (250), `FS_OPEN` (251),
+  `FS_STAT` (252) and `FD_FROM_CAP` (253), with userlib wrappers; unified
+  immutable initrd/ramfs and disk backends behind object-bound file
+  capabilities.
+- Upgraded `fs_svc.elf` into a ring-3 filesystem service holding a namespace
+  capability, reading its root via `FS_NS_ROOT`, normalizing/rejecting escape
+  paths in user space and returning file capabilities/stat data over IPC.
+- Extended init selftest with file-capability read-only/write-open/escape
+  denial, stat RPC, failure recovery (old fd survives service kill) and
+  service restart with fresh endpoints; extended core/host tests for
+  namespace alias isolation and file-capability rename/replace/unlink.
+- Optimized large x86 kernel objects with `-Os` to keep BIOS image space
+  within limits; docs/status updated.
+
 ## 2026-12-15 — User-space init/service manager (Phase 4 T4.1)
 - Added `FPROC_ROLE_INIT` / `finte_usermode_run_init()` with minimal bootstrap
   capabilities: read-only root namespace + write-only console. The x86 boot
@@ -45,7 +64,7 @@ Short notes only. GitHub releases carry the per-commit changes.
   membership, suspend/resume, and deterministic two-phase group termination.
 - Extended `fflow_info_t` / `FLOW_INFO` with mode, thread counts and
   suspended/terminating flags; updated shell state names and docs.
-- Tests: 29 host tests; 9-section/372-check kernel self-check on x86_64 and
+- Tests: 29 host tests; 9-section/393-check kernel self-check on x86_64 and
   arm64; arm64 4-CPU `arm64 smp flow: serial=OK parallel=OK fuel=OK status=OK
   max=4 cpus=f`; all existing ABI, BIOS/UEFI, user-shell, Linux/pthread,
   a.out and account tests remain green.

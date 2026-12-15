@@ -1,5 +1,6 @@
-/* Capability-backed file handles for mounted filesystems. */
+/* Capability-backed file handles for mounted filesystems and initrd entries. */
 #include "finte/finte.h"
+#include "finte/initrd.h"
 
 static const char *base_name(const char *path)
 {
@@ -76,6 +77,51 @@ int finte_disk_file_open(const char *path, uint32_t flags, fhandle_t *out)
     return FINTE_ERR_LIMIT;
 }
 
+int finte_file_open_ramfs(const char *path, uint32_t flags, fhandle_t *out)
+{
+    if (!path || path[0] != '/' || !out) {
+        return FINTE_ERR_INVAL;
+    }
+    if (flags & (FINTE_OPEN_WRITE | FINTE_OPEN_CREATE | FINTE_OPEN_TRUNC)) {
+        return FINTE_ERR_PERM;
+    }
+    if (!(flags & FINTE_OPEN_READ)) {
+        return FINTE_ERR_INVAL;
+    }
+    const char *name = path;
+    while (*name == '/') {
+        name++;
+    }
+    int idx = finte_initrd_find(name);
+    if (idx < 0) {
+        return FINTE_ERR_NOENT;
+    }
+    for (uint32_t i = 0; i < FINTE_MAX_FILES; i++) {
+        ffile_t *f = &finte_core.files[i];
+        if (f->in_use) {
+            continue;
+        }
+        finte_memset(f, 0, sizeof(*f));
+        f->in_use = 1;
+        f->backend = 2; /* immutable initrd entry */
+        f->writable = 0;
+        f->rights = FINTE_R_READ;
+        f->data = (const uint8_t *)finte_initrd_data((uint32_t)idx);
+        f->size = finte_initrd_size((uint32_t)idx);
+        finte_strlcpy(f->path, path, sizeof(f->path));
+        finte_strlcpy(f->name, base_name(path), sizeof(f->name));
+        fhandle_t h = finte_node_alloc(FINTE_NODE_FILE, i, 0);
+        if (!h) {
+            f->in_use = 0;
+            return FINTE_ERR_NOMEM;
+        }
+        finte_node_ref(h);
+        *out = h;
+        return 0;
+    }
+    return FINTE_ERR_LIMIT;
+}
+
 static ffile_t *file_get(fhandle_t h)
 {
     fnode_t *n = finte_node_get(h);
@@ -94,7 +140,7 @@ int64_t finte_file_handle_read(fhandle_t h, void *buf, size_t len)
     if (f->deleted) {
         return FINTE_ERR_NOENT;
     }
-    if (f->backend) {
+    if (f->backend == 1) {
         int64_t n = finte_disk_read(f->path, f->offset, buf, len);
         if (n > 0) {
             f->offset += (uint64_t)n;
@@ -116,7 +162,7 @@ int64_t finte_file_handle_read(fhandle_t h, void *buf, size_t len)
 int64_t finte_file_handle_write(fhandle_t h, const void *buf, size_t len)
 {
     ffile_t *f = file_get(h);
-    if (!f || !(f->rights & FINTE_R_WRITE) || !f->backend) {
+    if (!f || !(f->rights & FINTE_R_WRITE) || f->backend != 1) {
         return FINTE_ERR_PERM;
     }
     if (f->deleted) {
@@ -142,7 +188,7 @@ int64_t finte_file_handle_read_at(fhandle_t h, uint64_t offset, void *buf,
     if (f->deleted) {
         return FINTE_ERR_NOENT;
     }
-    if (f->backend) {
+    if (f->backend == 1) {
         return finte_disk_read(f->path, offset, buf, len);
     }
     if (offset >= f->size) {
@@ -160,7 +206,7 @@ int64_t finte_file_handle_write_at(fhandle_t h, uint64_t offset,
                                    const void *buf, size_t len)
 {
     ffile_t *f = file_get(h);
-    if (!f || !(f->rights & FINTE_R_WRITE) || !f->backend) {
+    if (!f || !(f->rights & FINTE_R_WRITE) || f->backend != 1) {
         return FINTE_ERR_PERM;
     }
     if (f->deleted) {
@@ -195,7 +241,7 @@ int64_t finte_file_handle_size(fhandle_t h)
     if (f->deleted) {
         return FINTE_ERR_NOENT;
     }
-    if (f->backend) {
+    if (f->backend == 1) {
         fdfs_stat_t st;
         int rc = finte_disk_stat(f->path, &st);
         if (rc != 0) {
@@ -248,7 +294,8 @@ void finte_file_notify_rename(const char *from, const char *to)
     size_t flen = finte_strlen(from);
     for (uint32_t i = 0; i < FINTE_MAX_FILES; i++) {
         ffile_t *f = &finte_core.files[i];
-        if (!f->in_use || !f->backend || !path_matches(f->path, from, flen)) {
+        if (!f->in_use || f->backend != 1 ||
+            !path_matches(f->path, from, flen)) {
             continue;
         }
         char updated[FDISK_PATH_MAX];
@@ -265,7 +312,7 @@ void finte_file_notify_unlink(const char *path)
     size_t plen = finte_strlen(path);
     for (uint32_t i = 0; i < FINTE_MAX_FILES; i++) {
         ffile_t *f = &finte_core.files[i];
-        if (!f->in_use || !f->backend) {
+        if (!f->in_use || f->backend != 1) {
             continue;
         }
         if (finte_strcmp(f->path, path) == 0 ||

@@ -313,7 +313,7 @@ Native multi-Thread Flows are the target model for Finte-native programs.
   Flows with pending waits, terminate quiescence/waiter wake/cap drop, Thread
   fault escalation, group suspend/resume/terminate/cleanup and no-authority
   membership.
-- `src/core/selftest.c`: 9 sections, 372 core checks (shared by x86_64 and
+- `src/core/selftest.c`: 9 sections, 393 core checks (shared by x86_64 and
   arm64) including the same Flow lifecycle, Thread, Fuel, suspend/cancel and
   group scenarios.
 - `make abi-test`, `make qemu-test` (`hwtest` reruns the 9-section suite with

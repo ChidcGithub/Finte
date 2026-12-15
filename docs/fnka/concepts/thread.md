@@ -239,7 +239,7 @@ Completed in the multi-Thread pass:
 5. Implemented join, per-Thread exit codes, self-join rejection, dynamic
    Thread creation and whole-Flow fault escalation.
 6. Extended `fflow_info_t`/`FLOW_INFO` with mode, Thread counts and flags;
-   added host (29 tests) and kernel (9 sections, 372 checks) coverage.
+   added host (29 tests) and kernel (9 sections, 393 checks) coverage.
 7. Preserved Linux compatibility (`clone(CLONE_VM)` creates separate
    compatibility Flows sharing `fproc_t`) and x86_64-only Linux scope.
 
@@ -274,7 +274,7 @@ Next stages / partial items:
   capability context, shared Fuel/epoch math, join codes and deadlock
   rejection, suspend with pending Channel waits, terminate quiescence/waiters/
   capability drop, fault escalation, and group suspend/resume/terminate.
-- `make selfcheck`: 9 sections, 372 core checks pass on the host.
+- `make selfcheck`: 9 sections, 393 core checks pass on the host.
 - `make arm64-test`: 4-CPU arm64 boot with 9-section self-check and dedicated
   SMP Flow test `arm64 smp flow: serial=OK parallel=OK fuel=OK status=OK
   max=4 cpus=f` (observed simultaneous execution on all four CPUs plus shared

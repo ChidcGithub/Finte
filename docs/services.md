@@ -70,14 +70,14 @@ no namespace unless explicitly granted and retain the kernel demo console
 allowance. Capability attachments over channels require `FINTE_R_GRANT` on the
 attached capability.
 
-The root namespace helper still lives in the process layer
-(`src/core/process.c`) so existing native tools can use familiar paths.
-Open-file handles are not yet passable over IPC; only installed Flow
-capabilities can be passed. The user-space init/service supervisor and a
-filesystem-like read-only test service are implemented (T4.1); moving general
-path resolution out of the kernel into a user-space filesystem service that
-holds the namespace capability and returns file capabilities remains T4.2,
-while keeping the core path-free.
+The legacy native/Linux path-resolution policy now lives in the explicitly
+isolated compatibility adapter `src/core/pathsvc.c` (not spread across
+`src/core/process.c`), while general client path resolution/file capability
+requests go through the ring-3 filesystem service described above. Open file
+capabilities (new `FINTE_NODE_FILE` capabilities from `FS_OPEN`) are passable
+over IPC; legacy open-file descriptions remain process-local. Fully moving the
+legacy native/Linux callers onto the user-space filesystem service is a
+follow-up; the core stays path-free.
 
 ## Passing capabilities
 
@@ -158,6 +158,74 @@ kernel service lifecycle test.
   and are removed, and their channels closed, when the process exits (not only
   when it is reaped).
 
+## User-space filesystem service and path policy
+
+General namespace/path policy is removed from `src/core/process.c`. The legacy
+native/Linux compatibility path (`open`, `stat`, `exec_args`, Linux `execve`,
+`uselib`, `dynsvc`, `swapon` namespace gate) goes through an explicitly
+isolated compatibility adapter in `src/core/pathsvc.c`; `process.c` holds no
+namespace-root scan or path-normalization logic. The adapter still provides the
+compatibility ABI for existing filesystems and Linux, as permitted by the T4.2
+acceptance boundary; moving the remaining legacy callers onto the service is a
+follow-up.
+
+The isolated user-space filesystem service is `src/user/fs_svc.c` (`fs.elf` in
+the supervisor policy). It holds a namespace capability (cap 0 from the
+supervisor bundle), reads that namespace root with `FS_NS_ROOT` (syscall 250),
+and performs its own path normalization and escape rejection in ring 3 before
+calling the low-level FS service primitives:
+
+| Syscall | Arguments | Result |
+| ---: | --- | --- |
+| 250 `FS_NS_ROOT` | `ns_cap`, `buf*`, `len` | copies the namespace view root |
+| 251 `FS_OPEN` | `ns_cap`, `path*`, `len`, `flags` | returns a Flow file-capability slot |
+| 252 `FS_STAT` | `ns_cap`, `path*`, `len`, `out*` | fills `fdfs_stat_t` |
+| 253 `FD_FROM_CAP` | `file_cap` | binds a file capability to a process fd |
+
+`FS_OPEN` takes the service-normalized absolute path, verifies it is canonical
+and remains inside the supplied namespace capability's root view, checks the
+capability rights (read requires `READ`; write/create/truncate require
+`READ|WRITE`), and returns an object-bound `FINTE_NODE_FILE` capability. It
+unifies initrd/ramfs entries (immutable read-only backend) and mounted disk
+files (read/write backend), so a client receives the same capability object
+regardless of backing filesystem. The service exports the capability to the
+client over its reply channel (`cap_send`/`cap_recv`); the client binds it to a
+descriptor with `FD_FROM_CAP` and uses normal `read`/`write`/`lseek`/`mmap`
+paths. File capabilities retain the rename/unlink behavior from the file
+layer: open objects follow renames, a replacement at the old name does not
+retarget them, and unlink invalidates stale paths rather than retargeting.
+
+The `fs` service RPC contract over its request/reply channels is:
+
+- `O:R:<path>` / `O:W:<path>`: normalize `<path>` against the service namespace
+  and open a file capability (read-only or write/create). Success sends the
+  file capability as an attached message; failure sends `ERR` data.
+- `S:<path>`: namespace-normalized stat; replies with a 32-byte `fs_stat_t` or
+  `ERR`.
+- `<path>` (legacy read helper): reads file contents via the capability path
+  and replies with bytes (bounded by the 32-byte message payload).
+- `W:<path>`: attempts a write/create and replies `DENIED` when the namespace
+  lacks write rights.
+
+Namespace/service security tests cover: client path escape (`../hello.txt`)
+denied by service normalization; write-open denied because the service holds
+a read-only namespace capability; read-only file capability rejects write;
+a forked capability-free auth probe cannot open paths; and a client's
+filesystem service lookup is scoped by namespace. Failure recovery is tested
+by killing the `fs` service while a client holds an open file capability/fd:
+the old descriptor continues to read the same object (capabilities are
+object-bound, not tied to the service process), the stale service names
+disappear, and after init restarts `fs` a fresh RPC opens a new capability and
+reads the same file. The service never runs in kernel mode and its failure
+does not corrupt kernel state or leak file references.
+
+Rename/replace behavior is covered on both architectures by the shared core
+self-check (namespace view resolution plus file-capability rename/replace/
+unlink transitions) and the host suite; the init QEMU test exercises the
+service path on initrd files. A fully writable filesystem-service deployment
+(service granted a writable namespace plus rename/create/unlink RPC) remains a
+follow-up on top of the same `FS_OPEN`/`FS_STAT` primitives.
+
 ## User-space init / service supervisor
 
 `src/user/init.c` is the native ring-3 supervisor. The kernel launches it via
@@ -224,7 +292,8 @@ The default x86 image keeps the kernel shell as the recovery/debug CLI. The
 dedicated `make init-test` image contains a `boot-init` initrd marker; the
 kernel then launches `init.elf` as the normal startup path (no kernel shell),
 and powers off after init reports success. Failure falls back to the recovery
-shell. Arm64 direct boot runs `init.elf` with the same init role and policy.
+shell. Arm64 direct boot runs `init.elf` with the same init role and policy,
+including the FS service file-capability/stat/denial/failure-recovery selftest.
 
 `service_register_rights()` and `channel_create()` are available through
 `src/user/lib/include/service.h`. `make init-test` boots the dedicated image

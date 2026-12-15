@@ -97,9 +97,40 @@ static void test_handles(void)
     finte_strlcpy(ftmp->path, "/mnt/old", sizeof(ftmp->path));
     finte_file_notify_rename("/mnt/old", "/mnt/new");
     CHECK(finte_strcmp(ftmp->path, "/mnt/new") == 0);
-    finte_file_notify_unlink("/mnt/new");
+    /* Creating a replacement at the old name must not retarget the open
+     * object; unlinking the old name does not invalidate it. */
+    finte_file_notify_unlink("/mnt/old");
+    CHECK(ftmp->deleted == 0);
+    finte_file_notify_rename("/mnt/new", "/mnt/final");
+    CHECK(finte_strcmp(ftmp->path, "/mnt/final") == 0);
+    finte_file_notify_unlink("/mnt/final");
     CHECK(ftmp->deleted == 1);
     finte_memset(ftmp, 0, sizeof(*ftmp));
+
+    /* Isolated path policy adapter helpers and namespace view resolution. */
+    char norm[64];
+    CHECK(finte_path_normalize("/mnt/data", "file.txt", norm,
+                               sizeof(norm)) == 0);
+    CHECK(finte_strcmp(norm, "/mnt/data/file.txt") == 0);
+    CHECK(finte_path_normalize("/mnt/data", "../escape", norm,
+                               sizeof(norm)) != 0);
+    CHECK(finte_path_normalize("/", "./a//b", norm, sizeof(norm)) == 0);
+    CHECK(finte_strcmp(norm, "/a/b") == 0);
+    CHECK(finte_path_is_canonical("/a/b") == 1);
+    CHECK(finte_path_is_canonical("/a/../b") == 0);
+    fflow_t *vf = flow_with_handle("path-ns", NULL, 1024);
+    CHECK(vf != NULL);
+    if (vf) {
+        fhandle_t ns1 = finte_namespace_create_at("alias-a", "/alpha");
+        int c1 = finte_cap_install(vf, ns1, FINTE_R_READ);
+        CHECK(c1 == 0);
+        CHECK(finte_path_resolve_flow(vf, FINTE_R_READ, "item", norm,
+                                      sizeof(norm)) == 0);
+        CHECK(finte_strcmp(norm, "/alpha/item") == 0);
+        CHECK(finte_cap_drop_index(vf, (uint16_t)c1) == 0);
+        CHECK(finte_path_resolve_flow(vf, FINTE_R_READ, "item", norm,
+                                      sizeof(norm)) != 0);
+    }
 }
 
 static void test_cap_rights(void)

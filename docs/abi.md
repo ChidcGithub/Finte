@@ -238,10 +238,18 @@ Native ring-3 additions for the user-space init/service manager:
 - syscall `214` (`CHAN_CREATE`) creates a channel endpoint capability for a
   process holding a readable namespace capability (default rights
   `SEND|RECV|GRANT|CONTROL`, bounded capacity);
+- filesystem service primitives `250` (`FS_NS_ROOT`), `251` (`FS_OPEN`),
+  `252` (`FS_STAT`) and `253` (`FD_FROM_CAP`): a ring-3 filesystem service
+  holds a namespace capability, normalizes paths itself, and obtains
+  object-bound file capabilities for clients; `FS_OPEN` verifies the
+  canonical path remains inside the namespace root and checks capability
+  rights before returning a file cap. Initrd entries and mounted disk files
+  both use `FINTE_NODE_FILE` capability objects; file caps keep rename/unlink
+  identity rules;
 - `FPROC_ROLE_INIT` launches `init.elf` with the minimal bootstrap bundle:
   cap 0 read-only root namespace + cap 1 write-only console. `make init-test`
   boots directly into `init.elf` with no kernel shell and exercises service
-  start/RPC/authorization/restart/stop.
+  start/RPC/stat/authorization/file-capability/restart/stop.
 
 - Default quantum: `FINTE_FUEL_QUANTUM` (24), stored on each Thread.
 - `fuel_max` is the shared refill amount at the start of an epoch, stored on
