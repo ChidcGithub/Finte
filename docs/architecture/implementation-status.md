@@ -28,6 +28,14 @@
   multi-SMMU/>4 GiB/wider-SID/MSI validation, physical arm64 qualification
   and partial user-ABI exposure remain documented as limits.
 
+## Implemented in this pass — Linux ring-3 fault and error conformance
+
+| Area | Change | Key files | Verification |
+| --- | --- | --- | --- |
+| Descriptor/user-range error separation | Added `finte_proc_fd_valid()` and `finte_user_range_ok()` helpers; Linux `read`, `write`, `readv`, `writev`, `pread64` and `pwrite64` now check descriptor validity (`EBADF`) and user buffer/iovec ranges (`EFAULT`) before core I/O, preventing bad-buffer reads from consuming file offsets and returning the wrong error. Legacy 32-bit a.out read/write share the corrected mapping. | `src/include/finte/process.h`, `src/core/process.c`, `src/compat/linux_x86_64.c` | `make test` 32 passed; `make linux-test` `[linux-conform] edge=OK` and all existing Linux fixtures pass. |
+| Linux fcntl/edge semantics | `fcntl` validates the fd first, returns `EINVAL` for unknown commands and negative `F_DUPFD` arguments, and translates core access bits to Linux `O_RDONLY`/`O_WRONLY`/`O_RDWR` on `F_GETFL`. `tools/linux_conform.c` adds failure-injection checks for `EFAULT` buffers/iovecs, negative pread/pwrite offsets, `dup2(fd,fd)`, `openat` bad path, `gettimeofday(0,0)`, `getrandom` bad buffer and invalid `clock_gettime`. Prints `[linux-conform] edge=OK`; `tools/qemu_linux_test.sh` requires both edge and gap markers. | `src/compat/linux_x86_64.c`, `tools/linux_conform.c`, `tools/qemu_linux_test.sh` | `make linux-test`: `[linux-conform] edge=OK` + `[linux-conform] gap-syscalls=8 OK`, `Linux musl test: OK`. |
+| Documentation | Documented Linux failure/error probes and updated status/testing/compat/syscall-matrix/README text. | `docs/**`, `README.md` | `make docs-check` OK. |
+
 ## Implemented in this pass — native syscall semantic edge hardening
 
 | Area | Change | Key files | Verification |
@@ -346,7 +354,8 @@ make usersh-test
 make linux-test
   Linux musl test: OK (including pthread/clone/futex, network stages,
   [linux-sigthread] perthread=1 OK, [linux-threads] clone_flow=1 tid=1 tls=1
-  clear_tid=1 exit_group=1 OK, [linux-conform] gap-syscalls=8 OK and
+  clear_tid=1 exit_group=1 OK, [linux-conform] edge=OK,
+  [linux-conform] gap-syscalls=8 OK and
   [linux-neg] enosys=1 efault=1 escape=1 arch_gs=1 gate=1 OK)
 
 make aout-test
@@ -426,7 +435,7 @@ make account-test
   account isolation test: OK
 
 make kernel
-  x86 BIOS kernel: 384,768 bytes (< 0x60000); initrd: 149,716 bytes;
+  x86 BIOS kernel: 385,472 bytes (< 0x60000); initrd: 149,716 bytes;
   initrd-linux: 194,816 bytes (< 192 KiB)
 
 make docs-check

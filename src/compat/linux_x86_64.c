@@ -354,9 +354,14 @@ static int64_t lx_stat_path(fflow_t *f, fproc_t *p, uint64_t path_uva,
 static int64_t lx_write(fflow_t *f, fproc_t *p, uint64_t fd, uint64_t uva,
                         uint64_t len)
 {
-    (void)f;
     if (!p || len > (1024u * 1024u)) {
         return lx_err(LX_EINVAL);
+    }
+    if (!finte_proc_fd_valid(p, fd)) {
+        return lx_err(LX_EBADF);
+    }
+    if (finte_user_range_ok(f, uva, len, 0) != 0) {
+        return lx_err(LX_EFAULT);
     }
     int n = finte_proc_fd_write(p, fd, uva, len);
     return n < 0 ? lx_err(LX_EBADF) : n;
@@ -365,9 +370,14 @@ static int64_t lx_write(fflow_t *f, fproc_t *p, uint64_t fd, uint64_t uva,
 static int64_t lx_read(fflow_t *f, fproc_t *p, uint64_t fd, uint64_t uva,
                        uint64_t len)
 {
-    (void)f;
     if (!p || len > (1024u * 1024u)) {
         return lx_err(LX_EINVAL);
+    }
+    if (!finte_proc_fd_valid(p, fd)) {
+        return lx_err(LX_EBADF);
+    }
+    if (finte_user_range_ok(f, uva, len, 1) != 0) {
+        return lx_err(LX_EFAULT);
     }
     int n = finte_proc_fd_read(p, fd, uva, len);
     return n < 0 ? lx_err(LX_EBADF) : n;
@@ -381,14 +391,21 @@ static int64_t lx_readv(fflow_t *f, fproc_t *p, const uint64_t args[6])
     if (!p || count > 1024u) {
         return lx_err(LX_EINVAL);
     }
+    if (!finte_proc_fd_valid(p, fd)) {
+        return lx_err(LX_EBADF);
+    }
     uint64_t total = 0;
     for (uint64_t i = 0; i < count; i++) {
         lx_iovec_t iov;
-        if (lx_copy_in(f, &iov, iov_uva + i * sizeof(iov), sizeof(iov)) != 0) {
+        if (i > ((~(uint64_t)0) - iov_uva) / sizeof(iov) ||
+            lx_copy_in(f, &iov, iov_uva + i * sizeof(iov), sizeof(iov)) != 0) {
             return total ? (int64_t)total : lx_err(LX_EFAULT);
         }
         if (iov.len == 0) {
             continue;
+        }
+        if (finte_user_range_ok(f, iov.base, iov.len, 1) != 0) {
+            return total ? (int64_t)total : lx_err(LX_EFAULT);
         }
         int n = finte_proc_fd_read(p, fd, iov.base, iov.len);
         if (n < 0) {
@@ -404,12 +421,17 @@ static int64_t lx_readv(fflow_t *f, fproc_t *p, const uint64_t args[6])
 
 static int64_t lx_pread(fflow_t *f, fproc_t *p, const uint64_t args[6])
 {
-    (void)f;
     if (!p) {
         return lx_err(LX_EINVAL);
     }
     if ((int64_t)args[3] < 0) {
         return lx_err(LX_EINVAL);
+    }
+    if (!finte_proc_fd_valid(p, args[0])) {
+        return lx_err(LX_EBADF);
+    }
+    if (finte_user_range_ok(f, args[1], args[2], 1) != 0) {
+        return lx_err(LX_EFAULT);
     }
     int n = finte_proc_fd_pread(p, (int)args[0], args[3], args[1], args[2]);
     return n < 0 ? lx_err(LX_EBADF) : n;
@@ -417,12 +439,17 @@ static int64_t lx_pread(fflow_t *f, fproc_t *p, const uint64_t args[6])
 
 static int64_t lx_pwrite(fflow_t *f, fproc_t *p, const uint64_t args[6])
 {
-    (void)f;
     if (!p) {
         return lx_err(LX_EINVAL);
     }
     if ((int64_t)args[3] < 0) {
         return lx_err(LX_EINVAL);
+    }
+    if (!finte_proc_fd_valid(p, args[0])) {
+        return lx_err(LX_EBADF);
+    }
+    if (finte_user_range_ok(f, args[1], args[2], 0) != 0) {
+        return lx_err(LX_EFAULT);
     }
     int n = finte_proc_fd_pwrite(p, (int)args[0], args[3], args[1], args[2]);
     return n < 0 ? lx_err(LX_EBADF) : n;
@@ -436,14 +463,21 @@ static int64_t lx_writev(fflow_t *f, fproc_t *p, const uint64_t args[6])
     if (!p || count > 1024u) {
         return lx_err(LX_EINVAL);
     }
+    if (!finte_proc_fd_valid(p, fd)) {
+        return lx_err(LX_EBADF);
+    }
     uint64_t total = 0;
     for (uint64_t i = 0; i < count; i++) {
         lx_iovec_t iov;
-        if (lx_copy_in(f, &iov, iov_uva + i * sizeof(iov), sizeof(iov)) != 0) {
+        if (i > ((~(uint64_t)0) - iov_uva) / sizeof(iov) ||
+            lx_copy_in(f, &iov, iov_uva + i * sizeof(iov), sizeof(iov)) != 0) {
             return total ? (int64_t)total : lx_err(LX_EFAULT);
         }
         if (iov.len == 0) {
             continue;
+        }
+        if (finte_user_range_ok(f, iov.base, iov.len, 0) != 0) {
+            return total ? (int64_t)total : lx_err(LX_EFAULT);
         }
         int n = finte_proc_fd_write(p, fd, iov.base, iov.len);
         if (n < 0) {
@@ -1715,14 +1749,10 @@ int64_t finte_linux32_proc_syscall(fproc_t *p, uint32_t nr,
         return r > 0 && r < 0x80000000ull ? (int64_t)(uint32_t)r
                                           : (int64_t)r;
     }
-    case 3: { /* read */
-        int n = finte_proc_fd_read(p, args[0], args[1], args[2]);
-        return n < 0 ? lx_err(LX_EBADF) : n;
-    }
-    case 4: { /* write */
-        int n = finte_proc_fd_write(p, args[0], args[1], args[2]);
-        return n < 0 ? lx_err(LX_EBADF) : n;
-    }
+    case 3: /* read */
+        return lx_read(f, p, args[0], args[1], args[2]);
+    case 4: /* write */
+        return lx_write(f, p, args[0], args[1], args[2]);
     case 5: /* open */
         return lx_openat(f, p, (uint64_t)(int64_t)LX_AT_FDCWD, args[0],
                          args[1]);
@@ -2206,9 +2236,31 @@ uint64_t finte_linux_proc_syscall(fproc_t *p, uint64_t nr,
     case FINTE_NR_setitimer:
         return 0;
     case FINTE_NR_fcntl: {
-        int r = finte_proc_fd_fcntl(p, (int)args[0], (int)args[1],
-                                    (long)args[2]);
-        return r < 0 ? (uint64_t)lx_err(LX_EBADF) : (uint64_t)r;
+        if (!p || !finte_proc_fd_valid(p, args[0])) {
+            return (uint64_t)lx_err(LX_EBADF);
+        }
+        int cmd = (int)args[1];
+        if (cmd < FPROC_F_DUPFD || cmd > FPROC_F_SETFL) {
+            return (uint64_t)lx_err(LX_EINVAL);
+        }
+        if (cmd == FPROC_F_DUPFD && (int32_t)args[2] < 0) {
+            return (uint64_t)lx_err(LX_EINVAL);
+        }
+        int r = finte_proc_fd_fcntl(p, (int)args[0], cmd, (long)args[2]);
+        if (r < 0) {
+            return (uint64_t)lx_err(LX_EBADF);
+        }
+        if (cmd == FPROC_F_GETFL) {
+            uint32_t fl = (uint32_t)r;
+            uint32_t out = 0;
+            if ((fl & FPROC_OPEN_READ) && (fl & FPROC_OPEN_WRITE)) {
+                out = LX_O_RDWR;
+            } else if (fl & FPROC_OPEN_WRITE) {
+                out = LX_O_WRONLY;
+            }
+            return out;
+        }
+        return (uint64_t)r;
     }
     case FINTE_NR_sched_yield:
         finte_flow_yield(f);

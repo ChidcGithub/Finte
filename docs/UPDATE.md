@@ -2,6 +2,32 @@
 
 Short notes only. GitHub releases carry the per-commit changes.
 
+## 2026-12-16 — Linux ring-3 fault/error conformance
+
+- Added `finte_proc_fd_valid()` and `finte_user_range_ok()` core helpers and
+  tightened Linux ring-3 x86_64 error semantics in `src/compat/linux_x86_64.c`:
+  `read`/`write`/`readv`/`writev`/`pread64`/`pwrite64` now validate descriptor
+  presence and user buffer ranges separately, returning `-EBADF` for invalid
+  descriptors and `-EFAULT` for bad buffers without consuming file data.
+  `fcntl` now validates the descriptor first, returns `-EINVAL` for unknown
+  commands and negative `F_DUPFD` arguments, and translates core read/write
+  access flags to Linux `O_RDONLY`/`O_WRONLY`/`O_RDWR` `F_GETFL` values.
+  Legacy 32-bit a.out `read`/`write` share the corrected error mapping.
+- Extended `tools/linux_conform.c` with failure-injection/edge probes:
+  `read`/`write`/`readv`/`writev`/`pread64`/`pwrite64` `EFAULT` cases for bad
+  iovec arrays and data pointers, negative-offset `EINVAL`,
+  `fcntl` `EBADF`/`EINVAL`/`F_DUPFD` validation and `F_GETFL` access modes,
+  `dup2(fd, fd)`, `openat` bad path `EFAULT`, `gettimeofday(NULL, NULL)`,
+  `getrandom` bad buffer `EFAULT` and `clock_gettime` invalid clock `EINVAL`.
+  Prints `[linux-conform] edge=OK` before `gap-syscalls=8 OK`; the Linux QEMU
+  script requires both.
+- Updated docs/syscall-matrix.md, compat/testing/status docs. Verified:
+  `make test` 32 passed; `make linux-test` passes with
+  `[linux-conform] edge=OK` and all musl/a.out/pthread/forks/signal/network
+  fixtures; full regression (host, native ABI/arm64, init/usersh/Linux/a.out,
+  SDK, kernel, x86/arm64 QEMU/UEFI/platform/SMMU/driver/IOMMU and docs-check)
+  passes; kernel 385,472 bytes (<0x60000), initrd-linux 194,816 bytes.
+
 ## 2026-12-16 — native syscall semantic edge hardening
 
 - Fixed native syscall argument-width truncation: capability indices are

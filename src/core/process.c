@@ -2918,6 +2918,15 @@ int finte_user_copy_out(fflow_t *f, uint64_t uva, const void *src, size_t len)
     return proc_copy_out(p, uva, src, len);
 }
 
+int finte_user_range_ok(fflow_t *f, uint64_t uva, uint64_t len, int write)
+{
+    fproc_t *p = (f && f->user) ? (fproc_t *)f->user : NULL;
+    if (len > (uint64_t)(size_t)-1) {
+        return -1;
+    }
+    return proc_user_range(p, uva, (size_t)len, write);
+}
+
 static int proc_sockaddr(fproc_t *p, uint64_t uva, uint64_t len,
                          fnet_peer_t *out)
 {
@@ -4543,6 +4552,14 @@ static int fd_write_syscall(fproc_t *p, uint64_t fd, uint64_t uva, uint64_t len)
         total += (size_t)n;
     }
     return (int)total;
+}
+
+int finte_proc_fd_valid(fproc_t *p, uint64_t fd)
+{
+    if (!p || fd > 0x7FFFFFFFull) {
+        return 0;
+    }
+    return fd_at(p, (int)fd) != NULL;
 }
 
 int finte_proc_fd_read(fproc_t *p, uint64_t fd, uint64_t uva, uint64_t len)

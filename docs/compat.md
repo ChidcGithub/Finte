@@ -188,10 +188,12 @@ and mtime update. The stack fixture is run twice and must print two distinct
 `stack=...` addresses with `pie=1`.
 `linux-sigthread.elf`, `linux-threads.elf` and `linux-conform.elf` cover
 per-Thread signal/altstack isolation, native sibling-Thread `clone(CLONE_VM)`
-lifetimes/TLS/clear-child-tid/exit-group, and the closed Linux syscall gaps
+lifetimes/TLS/clear-child-tid/exit-group, the closed Linux syscall gaps
 (`dup`/`dup2`/`fcntl`/`readv`/`pread64`/`pwrite64`/`gettimeofday`/
-`readlink=EINVAL`); the per-number native x86_64/arm64 matrix is in
-[syscall-matrix.md](syscall-matrix.md).
+`readlink=EINVAL`) and ring-3 failure/edge behavior (`[linux-conform] edge=OK`:
+`EBADF`/`EFAULT`/`EINVAL` separation, iovec/pointer faults, negative offsets,
+`F_GETFL` access-mode translation); the per-number native x86_64/arm64 matrix
+is in [syscall-matrix.md](syscall-matrix.md).
 `make linux-fixtures` regenerates the static/dynamic test programs with a
 baseline `-march=x86-64 -mno-avx` toolchain. Expected evidence:
 `hello from musl ...`, `arg0=exec-child arg1=extra`, `arg0=dyn_hello`,

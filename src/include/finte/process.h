@@ -408,6 +408,7 @@ int finte_proc_tkill(fproc_t *p, uint32_t tid, uint32_t sig);
 uint64_t finte_proc_linux_exec(fproc_t *p, uint64_t path_uva,
                                uint64_t argv_uva, uint64_t envp_uva,
                                void *frame);
+int finte_proc_fd_valid(fproc_t *p, uint64_t fd);
 int finte_proc_fd_read(fproc_t *p, uint64_t fd, uint64_t uva, uint64_t len);
 int finte_proc_fd_write(fproc_t *p, uint64_t fd, uint64_t uva, uint64_t len);
 int finte_proc_fd_pread(fproc_t *p, int fd, uint64_t offset, uint64_t uva,
@@ -458,6 +459,7 @@ int finte_proc_fd_stat(fproc_t *p, int fd, fdfs_stat_t *out);
 int finte_proc_path_stat(fproc_t *p, const char *path, fdfs_stat_t *out);
 int finte_user_copy_in(fflow_t *f, void *dst, uint64_t uva, size_t len);
 int finte_user_copy_out(fflow_t *f, uint64_t uva, const void *src, size_t len);
+int finte_user_range_ok(fflow_t *f, uint64_t uva, uint64_t len, int write);
 void finte_user_fault(uint64_t vec, uint64_t rip, uint64_t cr2);
 int finte_proc_page_fault(fproc_t *p, uint64_t va, int write);
 void finte_process_signal_check(fproc_t *p, void *frame);

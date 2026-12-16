@@ -76,6 +76,7 @@ if grep -q "file=31 size=103 read0=H map0=H argc=1 arg0=musl_hello.elf" "$LOG" &
    grep -q "pthread value=42 ret=42" "$LOG" &&
    grep -q "\[linux-sigthread\] perthread=1 OK" "$LOG" &&
    grep -q "\[linux-threads\] clone_flow=1 tid=1 tls=1 clear_tid=1 exit_group=1 OK" "$LOG" &&
+   grep -q "\[linux-conform\] edge=OK" "$LOG" &&
    grep -q "\[linux-conform\] gap-syscalls=8 OK" "$LOG" &&
    grep -q "fork child=" "$LOG" &&
    grep -q "fork/signal: OK" "$LOG" &&

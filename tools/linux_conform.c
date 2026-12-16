@@ -98,6 +98,7 @@ typedef struct {
 #define SYS_mmap 9
 #define SYS_munmap 11
 #define SYS_readv 19
+#define SYS_writev 20
 #define SYS_pwrite64 18
 #define SYS_pread64 17
 #define SYS_getpid 39
@@ -127,6 +128,7 @@ typedef struct {
 #define O_RDWR 2
 #define O_CREAT 0x40
 #define O_TRUNC 0x200
+#define F_DUPFD 0
 #define F_GETFD 1
 #define F_SETFD 2
 #define F_GETFL 3
@@ -151,7 +153,8 @@ static int run(void)
     if (r != 0 || tv.usec >= 1000000ull || tz != 0) {
         ok = 0;
     }
-    if (sc6(SYS_gettimeofday, 0x1000, 0, 0, 0, 0, 0) != -EFAULT) {
+    if (sc6(SYS_gettimeofday, 0x1000, 0, 0, 0, 0, 0) != -EFAULT ||
+        sc6(SYS_gettimeofday, 0, 0, 0, 0, 0, 0) != 0) {
         ok = 0;
     }
 
@@ -240,7 +243,24 @@ static int run(void)
         }
         if (sc6(SYS_dup, 200, 0, 0, 0, 0, 0) != -EBADF ||
             sc6(SYS_dup2, 200, 9, 0, 0, 0, 0) != -EBADF ||
-            sc6(SYS_fcntl, 200, F_GETFD, 0, 0, 0, 0) != -EBADF) {
+            sc6(SYS_dup2, fd, fd, 0, 0, 0, 0) != fd ||
+            sc6(SYS_fcntl, 200, F_GETFD, 0, 0, 0, 0) != -EBADF ||
+            sc6(SYS_fcntl, 200, 99, 0, 0, 0, 0) != -EBADF ||
+            sc6(SYS_fcntl, fd, 99, 0, 0, 0, 0) != -EINVAL ||
+            sc6(SYS_fcntl, fd, F_DUPFD, -1, 0, 0, 0) != -EINVAL ||
+            (sc6(SYS_fcntl, fd, F_GETFL, 0, 0, 0, 0) & 3) != 0) {
+            ok = 0;
+        }
+        g_stage = "io-fault";
+        iovec_t bad_iov;
+        bad_iov.base = 0x1000;
+        bad_iov.len = 4;
+        if (sc6(SYS_read, fd, 0x1000, 4, 0, 0, 0) != -EFAULT ||
+            sc6(SYS_readv, fd, 0x1000, 1, 0, 0, 0) != -EFAULT ||
+            sc6(SYS_readv, fd, (long)&bad_iov, 1, 0, 0, 0) != -EFAULT ||
+            sc6(SYS_openat, AT_FDCWD, 0x1000, O_RDONLY, 0, 0, 0) != -EFAULT ||
+            sc6(SYS_pread64, fd, 0x1000, 4, 0, 0, 0) != -EFAULT ||
+            sc6(SYS_pread64, fd, (long)g_buf_c, 4, -1, 0, 0) != -EINVAL) {
             ok = 0;
         }
         (void)sc6(SYS_close, fd, 0, 0, 0, 0, 0);
@@ -254,6 +274,21 @@ static int run(void)
                    O_RDWR | O_CREAT | O_TRUNC, 0, 0, 0);
     if (wfd < 3) {
         return 0;
+    }
+    g_stage = "pwrite-edge";
+    {
+        iovec_t bad_iov;
+        bad_iov.base = 0x1000;
+        bad_iov.len = 4;
+        if ((sc6(SYS_fcntl, wfd, F_GETFL, 0, 0, 0, 0) & 3) != O_RDWR ||
+            sc6(SYS_write, wfd, 0x1000, 4, 0, 0, 0) != -EFAULT ||
+            sc6(SYS_writev, wfd, 0x1000, 1, 0, 0, 0) != -EFAULT ||
+            sc6(SYS_writev, wfd, (long)&bad_iov, 1, 0, 0, 0) != -EFAULT ||
+            sc6(SYS_write, 200, 0x1000, 4, 0, 0, 0) != -EBADF ||
+            sc6(SYS_pwrite64, wfd, 0x1000, 4, 0, 0, 0) != -EFAULT ||
+            sc6(SYS_pwrite64, wfd, (long)"!", 1, -1, 0, 0) != -EINVAL) {
+            return 0;
+        }
     }
     g_stage = "pwrite";
     if (sc6(SYS_pwrite64, wfd, (long)"hello", 5, 0, 0, 0) != 5 ||
@@ -292,12 +327,14 @@ static int run(void)
     }
     g_stage = "getrandom";
     u64 rnd = 0;
-    if (sc6(SYS_getrandom, (long)&rnd, 8, 0, 0, 0, 0) != 8) {
+    if (sc6(SYS_getrandom, 0x1000, 4, 0, 0, 0, 0) != -EFAULT ||
+        sc6(SYS_getrandom, (long)&rnd, 8, 0, 0, 0, 0) != 8) {
         return 0;
     }
     g_stage = "clock_gettime";
     u64 ts[2] = { 0, 0 };
-    if (sc6(SYS_clock_gettime, 0, (long)ts, 0, 0, 0, 0) != 0) {
+    if (sc6(SYS_clock_gettime, 0, (long)ts, 0, 0, 0, 0) != 0 ||
+        sc6(SYS_clock_gettime, 999, (long)ts, 0, 0, 0, 0) != -EINVAL) {
         return 0;
     }
     g_stage = "clock_getres";
@@ -320,6 +357,7 @@ void _start(void)
 {
     int ok = run();
     if (ok) {
+        out("[linux-conform] edge=OK\n");
         out("[linux-conform] gap-syscalls=8 OK\n");
         sc6(SYS_exit_group, 0, 0, 0, 0, 0, 0);
     } else {
