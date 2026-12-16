@@ -5671,6 +5671,9 @@ uint64_t finte_proc_syscall(fproc_t *p, uint64_t nr, uint64_t a0,
         }
         name[a1] = 0;
         if (nr == FPROC_SYS_SERVICE_REG) {
+            if (a2 >= FINTE_MAX_CAPS) {
+                return (uint64_t)-1;
+            }
             return (uint64_t)finte_service_register_rights(
                 p, name, (uint16_t)a2, (uint32_t)a3);
         }
@@ -5888,14 +5891,20 @@ uint64_t finte_proc_syscall(fproc_t *p, uint64_t nr, uint64_t a0,
         return 0;
     }
     if (nr == FPROC_SYS_IPC_SEND) {
+        if (a0 >= FINTE_MAX_CAPS) {
+            return (uint64_t)-1;
+        }
         return proc_ipc_send_common(p, f, (uint16_t)a0, a1, a2, 0);
     }
     if (nr == FPROC_SYS_IPC_SEND_TAG) {
+        if (a0 >= FINTE_MAX_CAPS) {
+            return (uint64_t)-1;
+        }
         return proc_ipc_send_common(p, f, (uint16_t)a0, a1, a2,
                                     (uint32_t)a3);
     }
     if (nr == FPROC_SYS_IPC_SEND_CAP) {
-        if (!p || !f) {
+        if (!p || !f || a0 >= FINTE_MAX_CAPS || a1 >= FINTE_MAX_CAPS) {
             return (uint64_t)-1;
         }
         fmsg_t msg;
@@ -5908,7 +5917,7 @@ uint64_t finte_proc_syscall(fproc_t *p, uint64_t nr, uint64_t a0,
         return finte_failed(r) ? (uint64_t)-1 : a1;
     }
     if (nr == FPROC_SYS_IPC_RECV) {
-        if (!p || !f) {
+        if (!p || !f || a0 >= FINTE_MAX_CAPS) {
             return (uint64_t)-1;
         }
         fmsg_t msg;
@@ -5921,15 +5930,25 @@ uint64_t finte_proc_syscall(fproc_t *p, uint64_t nr, uint64_t a0,
             n = a2;
         }
         if (n && finte_user_copy_out(f, a1, msg.data, (size_t)n) != 0) {
+            for (uint8_t i = 0; i < msg.cap_count; i++) {
+                (void)finte_cap_drop_index(f, msg.caps[i]);
+            }
             return (uint64_t)-1;
         }
         if (msg.cap_count > 0 && a2 == 0) {
-            return msg.caps[0];
+            int first = msg.caps[0];
+            for (uint8_t i = 1; i < msg.cap_count; i++) {
+                (void)finte_cap_drop_index(f, msg.caps[i]);
+            }
+            return (uint64_t)first;
+        }
+        for (uint8_t i = 0; i < msg.cap_count; i++) {
+            (void)finte_cap_drop_index(f, msg.caps[i]);
         }
         return n;
     }
     if (nr == FPROC_SYS_IPC_RECV_TAG) {
-        if (!p || !f) {
+        if (!p || !f || a0 >= FINTE_MAX_CAPS) {
             return (uint64_t)-1;
         }
         fmsg_t msg;
@@ -5956,7 +5975,7 @@ uint64_t finte_proc_syscall(fproc_t *p, uint64_t nr, uint64_t a0,
         return n;
     }
     if (nr == FPROC_SYS_IPC_RECV_CAP) {
-        if (!p || !f) {
+        if (!p || !f || a0 >= FINTE_MAX_CAPS) {
             return (uint64_t)-1;
         }
         fmsg_t msg;
@@ -6083,7 +6102,7 @@ uint64_t finte_proc_syscall(fproc_t *p, uint64_t nr, uint64_t a0,
         return 0;
     }
     if (nr == FPROC_SYS_CHAN_INFO) {
-        if (!p || !p->space || !f) {
+        if (!p || !p->space || !f || a0 >= FINTE_MAX_CAPS) {
             return (uint64_t)-1;
         }
         fchan_info_t info;
@@ -6097,14 +6116,15 @@ uint64_t finte_proc_syscall(fproc_t *p, uint64_t nr, uint64_t a0,
         return 0;
     }
     if (nr == FPROC_SYS_CHAN_CLOSE) {
-        if (!p || !f) {
+        if (!p || !f || a0 >= FINTE_MAX_CAPS) {
             return (uint64_t)-1;
         }
         fret_t r = finte_chan_close(f, (uint16_t)a0);
         return finte_failed(r) ? (uint64_t)-1 : 0;
     }
     if (nr == FPROC_SYS_FS_NS_ROOT) {
-        if (!p || !p->space || !f || a1 == 0 || a2 == 0) {
+        if (!p || !p->space || !f || a0 >= FINTE_MAX_CAPS ||
+            a1 == 0 || a2 == 0) {
             return (uint64_t)-1;
         }
         char root[FDISK_PATH_MAX];
@@ -6118,7 +6138,8 @@ uint64_t finte_proc_syscall(fproc_t *p, uint64_t nr, uint64_t a0,
         return (uint64_t)n;
     }
     if (nr == FPROC_SYS_FS_OPEN) {
-        if (!p || !p->space || !f || a1 == 0 || a2 == 0 ||
+        if (!p || !p->space || !f || a0 >= FINTE_MAX_CAPS ||
+            a1 == 0 || a2 == 0 ||
             a2 >= FDISK_PATH_MAX) {
             return (uint64_t)-1;
         }
@@ -6133,7 +6154,8 @@ uint64_t finte_proc_syscall(fproc_t *p, uint64_t nr, uint64_t a0,
         return rc == 0 && slot >= 0 ? (uint64_t)slot : (uint64_t)-1;
     }
     if (nr == FPROC_SYS_FS_STAT) {
-        if (!p || !p->space || !f || a1 == 0 || a2 == 0 ||
+        if (!p || !p->space || !f || a0 >= FINTE_MAX_CAPS ||
+            a1 == 0 || a2 == 0 ||
             a2 >= FDISK_PATH_MAX) {
             return (uint64_t)-1;
         }
@@ -6152,7 +6174,8 @@ uint64_t finte_proc_syscall(fproc_t *p, uint64_t nr, uint64_t a0,
         return 0;
     }
     if (nr == FPROC_SYS_FS_RENAME) {
-        if (!p || !p->space || !f || a1 == 0 || a2 == 0 ||
+        if (!p || !p->space || !f || a0 >= FINTE_MAX_CAPS ||
+            a1 == 0 || a2 == 0 ||
             a2 >= FDISK_PATH_MAX || a3 == 0 || a4 == 0 ||
             a4 >= FDISK_PATH_MAX) {
             return (uint64_t)-1;
@@ -6170,7 +6193,8 @@ uint64_t finte_proc_syscall(fproc_t *p, uint64_t nr, uint64_t a0,
                    : (uint64_t)-1;
     }
     if (nr == FPROC_SYS_FS_UNLINK) {
-        if (!p || !p->space || !f || a1 == 0 || a2 == 0 ||
+        if (!p || !p->space || !f || a0 >= FINTE_MAX_CAPS ||
+            a1 == 0 || a2 == 0 ||
             a2 >= FDISK_PATH_MAX) {
             return (uint64_t)-1;
         }
@@ -6184,7 +6208,8 @@ uint64_t finte_proc_syscall(fproc_t *p, uint64_t nr, uint64_t a0,
                    : (uint64_t)-1;
     }
     if (nr == FPROC_SYS_FS_RESOLVE) {
-        if (!p || !p->space || !f || a1 == 0 || a2 == 0 ||
+        if (!p || !p->space || !f || a0 >= FINTE_MAX_CAPS ||
+            a1 == 0 || a2 == 0 ||
             a2 >= FDISK_PATH_MAX || a3 == 0 || a4 < 2 ||
             a4 > FDISK_PATH_MAX) {
             return (uint64_t)-1;
@@ -6347,7 +6372,8 @@ uint64_t finte_proc_syscall(fproc_t *p, uint64_t nr, uint64_t a0,
         return 0;
     }
     if (nr == FPROC_SYS_FS_OPEN_CRED) {
-        if (!p || !p->space || !f || a1 == 0 || a2 == 0 ||
+        if (!p || !p->space || !f || a0 >= FINTE_MAX_CAPS ||
+            a1 == 0 || a2 == 0 ||
             a2 >= FDISK_PATH_MAX) {
             return (uint64_t)-1;
         }
@@ -6397,7 +6423,7 @@ uint64_t finte_proc_syscall(fproc_t *p, uint64_t nr, uint64_t a0,
         return (uint64_t)fd;
     }
     if (nr >= FPROC_SYS_DEV_COUNT && nr <= FPROC_SYS_DEV_RESET) {
-        if (!p || !p->flow) {
+        if (!p || !p->flow || a0 >= FINTE_MAX_CAPS) {
             return (uint64_t)-1;
         }
         if (nr == FPROC_SYS_DEV_COUNT || nr == FPROC_SYS_DEV_INFO ||
@@ -6768,7 +6794,7 @@ uint64_t finte_proc_syscall(fproc_t *p, uint64_t nr, uint64_t a0,
         return p ? FPROC_SHARED_VA : 0;
     }
     if (nr == FPROC_SYS_ARENA_MAP) {
-        if (!p || !f) {
+        if (!p || !f || a0 >= FINTE_MAX_CAPS) {
             return (uint64_t)-1;
         }
         fcap_t c;

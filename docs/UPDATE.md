@@ -2,6 +2,35 @@
 
 Short notes only. GitHub releases carry the per-commit changes.
 
+## 2026-12-16 — native syscall semantic edge hardening
+
+- Fixed native syscall argument-width truncation: capability indices are
+  validated against `FINTE_MAX_CAPS` before narrowing to `uint16_t` in
+  `SERVICE_REG`, IPC send/receive (`IPC_SEND`, `IPC_SEND_TAG`, `IPC_SEND_CAP`,
+  `IPC_RECV`, `IPC_RECV_TAG`, `IPC_RECV_CAP`), `CHAN_INFO`/`CHAN_CLOSE`,
+  `FS_NS_ROOT`, `FS_OPEN`/`FS_STAT`/`FS_RENAME`/`FS_UNLINK`/`FS_RESOLVE`/
+  `FS_OPEN_CRED`, `DEV_*` and `ARENA_MAP`, so wide values such as
+  `0x10000 | slot` cannot alias a valid slot.
+- Fixed capability leaks/rollback in `IPC_RECV`: data-only receives
+  (`a2 != 0`) now drop every unexpected attached capability, legacy cap-only
+  receives keep only the first and drop extras, and user-copy failure drops
+  all received caps before returning an error.
+- Added semantic edge probes to `src/user/conform.c` executed on x86_64 and
+  arm64 inside `finte_proc_abi_test()`: `[conform] edges=OK` covers wide
+  capability-index rejection, invalid/empty `IPC_RECV` behavior with 40
+  cap-message cleanup cycles, `PIPE` null-output rollback/reuse,
+  `CHAN_ENDPOINT_CREATE` invalid rights/null output, `FS_NS_ROOT` undersized
+  buffer, `ABI_INFO` short buffer/unknown-feature/null output and oversized
+  `CAP_DROP`. ABI/arm64 platform/UEFI scripts and Makefile require the edge
+  marker alongside the matrix marker.
+- Updated `docs/syscall-matrix.md`, README, testing and status docs.
+  Verified: full regression (`make test`, `abi-test`, `arm64-test`,
+  `init-test`, `linux-test`, `aout-test`, `sdk-test`, `usersh-test`, `kernel`,
+  x86/arm64 QEMU/UEFI/platform/SMMU/driver/IOMMU targets and `docs-check`)
+  passes with `[conform] edges=OK` and `[conform] matrix=101
+  arch=x86_64|arm64 OK`; kernel 384,768 bytes (<0x60000), native initrd
+  149,716 bytes, initrd-linux 194,816 bytes (<192 KiB).
+
 ## 2026-12-16 — spinlock lock-order checker and 4-CPU SMP stress stage
 
 - Added `src/core/lockdep.c` and `finte/lockdep.h`: a lightweight spinlock

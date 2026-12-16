@@ -3,7 +3,7 @@
 > **Status:** Implemented and executed on both architectures for the native ABI; x86_64-only with explicit arm64 unsupported policy for ring-3 Linux compatibility.
 >
 > **Canonical source:** `src/include/finte/syscall_matrix.h` (native) and `src/include/finte/compat_linux.h` (Linux ring-3).
-> **Runtime probe:** `src/user/conform.c` runs inside `finte_proc_abi_test()` on x86_64 (`make abi-test`) and arm64 (`make arm64-test`, `arm64-uefi-test`, `arm64-gicv3-test`, `arm64-smmu-test`). `tools/check_docs.py` verifies this table and the kernel dispatcher stay in sync with the headers.
+> **Runtime probe:** `src/user/conform.c` runs inside `finte_proc_abi_test()` on x86_64 (`make abi-test`) and arm64 (`make arm64-test`, `arm64-uefi-test`, `arm64-gicv3-test`, `arm64-smmu-test`), requiring `[conform] edges=OK` and `[conform] matrix=101 arch=<arch> OK`. `tools/check_docs.py` verifies this table and the kernel dispatcher stay in sync with the headers.
 
 ## Native ABI v1.0 (x86_64 + arm64)
 
@@ -112,6 +112,15 @@ All 101 published `FINTE_SYS_*` syscall numbers are implemented by the shared co
 | 268 | `DEV_FAULT_INFO` | PASS | PASS | invalid-arg rejection |
 | 269 | `DEV_RELEASE` | PASS | PASS | invalid-arg rejection |
 | 270 | `DEV_RESET` | PASS | PASS | invalid-arg rejection |
+
+## Native semantic edge probes (`[conform] edges=OK`)
+
+After the per-syscall matrix, `conform.elf` runs the same deterministic semantic edge probes on x86_64 and arm64 and requires `[conform] edges=OK` before printing the matrix marker:
+
+- **Capability-index width:** `CHAN_INFO`, `CHAN_CLOSE`, `IPC_SEND`, `IPC_SEND_CAP`, `IPC_RECV`, `FS_NS_ROOT`, `CAP_DROP`, `ARENA_MAP`, `FD_FROM_CAP`, `FS_*`, `SERVICE_REG` and `DEV_*` reject any argument at or above `FINTE_MAX_CAPS` before narrowing to `uint16_t`; a wide value can never alias a valid slot (`0`, etc.).
+- **Data-only receive cleanup:** `IPC_RECV` with a nonzero data length drops all unexpected attached capabilities instead of leaving them installed in the Thread's capability table; repeated cap-message send/data-only-receive cycles (40 iterations) must not exhaust slots. Legacy cap-only receive keeps only the first cap and drops extra attachments.
+- **Fault rollback:** `PIPE` rejects a null output pointer and leaves no leaked descriptors; valid pipes still close and reopen. `CHAN_ENDPOINT_CREATE` rejects invalid rights bits and a null output pointer.
+- **Argument validation:** `FS_NS_ROOT` rejects an undersized buffer; `ABI_INFO` rejects short structure size, unknown feature bits and a null output pointer while keeping the frozen v1.0 negotiation contract.
 
 ## Linux ring-3 compatibility (x86_64 only)
 

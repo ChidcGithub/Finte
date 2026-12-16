@@ -222,6 +222,7 @@ arm64-test: arm64 $(BUILD)/disk-test.img $(BUILD)/swap.img
 	    grep -q "arm64 abi: PASS" $(BUILD)/arm64.log && \
 	    grep -q "arm64 compat: persona=supported linux-elf=unsupported a.out32=unsupported guard=OK" $(BUILD)/arm64.log && \
 	    grep -Fq "abi] space=OK user=OK conform=OK thread=OK fork=OK wait=OK cow=OK filemap=OK exec=OK signal=OK sigset=OK job=OK pgroup=OK alarm=OK cputime=OK fdtab=OK vm=OK cap=OK service=OK bad=OK dyn=OK libc=OK churn=OK blocked=OK" $(BUILD)/arm64.log && \
+	    grep -Fq "[conform] edges=OK" $(BUILD)/arm64.log && \
 	    grep -Fq "[conform] matrix=101 arch=arm64 OK" $(BUILD)/arm64.log && \
 	    grep -Fq "procs] ipc=OK isolation=OK shm=OK arena=OK time=OK preempt=OK fault=OK" $(BUILD)/arm64.log; then \
 	  echo "arm64 boot test: OK"; \

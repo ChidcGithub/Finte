@@ -71,6 +71,7 @@ run_once() {
         grep -Fq "[fdtab] disk=OK" "$LOG" &&
         grep -Fq "[fdtab] elf=OK" "$LOG" &&
         grep -Fq "[conform] matrix=" "$LOG" &&
+        grep -Fq "[conform] edges=OK" "$LOG" &&
         grep -Fq "arch=x86_64 OK" "$LOG" &&
         grep -Fq "[libc] stream round trip=OK" "$LOG"; then
         return 0

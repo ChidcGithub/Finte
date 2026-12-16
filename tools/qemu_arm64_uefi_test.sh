@@ -106,6 +106,10 @@ if ! grep -Fq '[fdtab] elf=OK' "$LOG"; then
     echo "missing: malformed ELF rejection test"
     ok=0
 fi
+if ! grep -Fq '[conform] edges=OK' "$LOG"; then
+    echo "missing: native syscall semantic edge probes"
+    ok=0
+fi
 if ! grep -Fq '[conform] matrix=101 arch=arm64 OK' "$LOG"; then
     echo "missing: native per-syscall conformance matrix"
     ok=0

@@ -28,6 +28,15 @@
   multi-SMMU/>4 GiB/wider-SID/MSI validation, physical arm64 qualification
   and partial user-ABI exposure remain documented as limits.
 
+## Implemented in this pass — native syscall semantic edge hardening
+
+| Area | Change | Key files | Verification |
+| --- | --- | --- | --- |
+| Capability-index width validation | Native syscall dispatcher now rejects capability arguments at or above `FINTE_MAX_CAPS` before narrowing to `uint16_t` for `SERVICE_REG`, `IPC_SEND`/`IPC_SEND_TAG`/`IPC_SEND_CAP`, `IPC_RECV`/`IPC_RECV_TAG`/`IPC_RECV_CAP`, `CHAN_INFO`, `CHAN_CLOSE`, `FS_NS_ROOT`, `FS_OPEN`/`FS_STAT`/`FS_RENAME`/`FS_UNLINK`/`FS_RESOLVE`/`FS_OPEN_CRED`, `DEV_*` and `ARENA_MAP`; wide values cannot wrap/alias a valid slot. | `src/core/process.c` | Host 32 tests; x86_64 `abi-test` and arm64 `arm64-test` edge probes; `[conform] edges=OK`. |
+| IPC receive capability cleanup | `IPC_RECV` drops every unexpected attached capability on data-only receives (`a2 != 0`), drops extras on legacy cap-only receives and drops all received caps when user-copy fails, preventing capability-table exhaustion/leak across repeated cap messages. | `src/core/process.c`, `src/user/conform.c` | `conform.elf` runs 40 cap-message send/data-only-receive cycles and checks no slot exhaustion on both architectures. |
+| Semantic edge probes and script gates | `src/user/conform.c` now runs semantic edge probes before the matrix pass: wide capability-index rejection (`CHAN_INFO`, `CHAN_CLOSE`, `IPC_SEND`, `IPC_SEND_CAP`, `IPC_RECV`, `FS_NS_ROOT`, `CAP_DROP`), `PIPE` null-output rollback/reuse, `ABI_INFO` short-size/unknown-feature/null-output rejection, `CHAN_ENDPOINT_CREATE` invalid rights/null output, undersized `FS_NS_ROOT` buffer and valid/invalid channel lifecycle. Prints `[conform] edges=OK`; x86_64 ABI script, arm64 Makefile/platform/UEFI scripts require it. | `src/user/conform.c`, `Makefile`, `tools/qemu_abi_test.sh`, `tools/qemu_arm64_platform_test.sh`, `tools/qemu_arm64_uefi_test.sh` | `make abi-test` and `make arm64-test` logs show `[conform] edges=OK` plus matrix marker; `make docs-check` OK. |
+| Documentation | Added the edge-probe contract/semantics to `docs/syscall-matrix.md` and updated README/UPDATE/testing/status docs. | `docs/syscall-matrix.md`, `README.md`, `docs/UPDATE.md`, `docs/architecture/implementation-status.md` | `make docs-check` OK. |
+
 ## Implemented in this pass — spinlock lock-order checker and 4-CPU SMP stress stage
 
 | Area | Change | Key files | Verification |
@@ -271,6 +280,7 @@ make test
 make abi-test
   x86 process ABI test: OK
   [abi] ... fdtab=OK ... cap=OK service=OK ... dyn=OK libc=OK ...
+  [conform] edges=OK
   [conform] matrix=101 arch=x86_64 OK
   abi] ... conform=OK ... thread=OK ...
   abi: PASS
@@ -281,6 +291,7 @@ make arm64-test
   [post] lockdep: locks=15 acquired=5251 violations=0 self-test=OK depth=0 bad=0->0
   arm64 smp flow: serial=OK parallel=OK fuel=OK status=OK max=4 cpus=f
   arm64 smp stress: flows=4 workers=8 roundtrips=96 messages=192 allocs=192 caps=192 pages=192 cpus=4 lockdep=OK status=OK
+  [conform] edges=OK
   [conform] matrix=101 arch=arm64 OK
   [thread] OK / [init] abi=OK / [init] PASS / arm64 user: init.elf PASS
   arm64 compat: persona=supported linux-elf=unsupported a.out32=unsupported guard=OK
@@ -415,8 +426,8 @@ make account-test
   account isolation test: OK
 
 make kernel
-  x86 BIOS kernel: 384,512 bytes (< 0x60000); initrd-linux: 194,816 bytes
-  (< 192 KiB)
+  x86 BIOS kernel: 384,768 bytes (< 0x60000); initrd: 149,716 bytes;
+  initrd-linux: 194,816 bytes (< 192 KiB)
 
 make docs-check
   docs consistency check: OK
