@@ -214,7 +214,7 @@ void hal_cpu_wake(uint32_t index)
     if (!cpu || !cpu->online || index == hal_cpu_self()->id) {
         return;
     }
-    if (!cpu->idle) {
+    if (!__atomic_load_n(&cpu->idle, __ATOMIC_ACQUIRE)) {
         return;
     }
     smp_send_resched(cpu->hw_id);

@@ -2,6 +2,41 @@
 
 Short notes only. GitHub releases carry the per-commit changes.
 
+## 2026-12-16 — sustained 64-round SMP stress, parking barrier and native read fault safety
+
+- Added `finte_smp_stress_run_sustained(rounds)` with
+  `FINTE_SMP_STRESS_SUSTAINED_ROUNDS=64`: repeats the complete 4-Flow/
+  8-Thread stage (blocking channels, arena/cap churn, page alloc/free, yields,
+  lockdep delta) across 64 freshly reset core rounds. Arm64 boot prints
+  `arm64 smp stress sustained: rounds=64 flows=256 workers=512 roundtrips=6144
+  messages=12288 allocs=12288 caps=12288 pages=12288 cpus=4 lockdep=OK
+  status=OK`; x86 4-CPU `hwtest` prints `[hw] smp sustained=OK ...`; scripts
+  require the markers.
+- Fixed the scheduler/AP teardown race exposed by the sustained rounds:
+  `run_thread()` keeps `cpu->current`/`current_thread` set from entry through
+  terminating/dead/reap/context-destroy/Thread-release cleanup and clears them
+  atomically afterward; `any_running_or_queued()` observes active CPU current
+  pointers; non-owner scheduler loops park (idle) before touching run queues or
+  core state once a batch ends; `finte_run()` waits for all online APs to park
+  after clearing `batch_active` before returning. This makes repeated
+  `finte_reset()`/batch reuse safe under 4-CPU SMP instead of racing finalizing
+  APs. Also fixed parallel timer preemption: `finte_sched_preempt()` now
+  preempts `cpu->current_thread` (not `f->thread`, which is only the Flow's
+  primary Thread) and `finte_sched_preempt_thread()` refuses to preempt a
+  Thread that has already committed to a cooperative block/sleep transition
+  (`t->blocking`), preventing a timer IRQ in the IRQ-enabled switch window from
+  corrupting Parallel Flow Thread state.
+- Fixed native `READ` fault semantics: `fd_read_syscall()` prevalidates the
+  writable destination range before reading so a bad-pointer read returns an
+  error without advancing a file offset or draining a pipe. Added the native
+  `edge_io_fault` probe in `conform.elf` (bad write pointer, bad read pointer
+  after closing the pipe write end, then successful read of the preserved byte).
+- Updated docs/scripts/status/open-gap wording. Verified full regression:
+  `make test` (32), native ABI x86/arm64, `linux-test`, `init-test`,
+  `aout-test`, `sdk-test`, `usersh-test`, `kernel` (386,432 bytes <0x60000,
+  initrd 150,196, initrd-linux 194,816), x86/arm64 QEMU/UEFI/platform/SMMU/
+  driver/IOMMU targets and `docs-check`.
+
 ## 2026-12-16 — Linux ring-3 fault/error conformance
 
 - Added `finte_proc_fd_valid()` and `finte_user_range_ok()` core helpers and

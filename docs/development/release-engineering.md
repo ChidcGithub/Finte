@@ -78,9 +78,10 @@ Before merging a change:
     write denial, service auth denial, injected shell pipe/fork failures,
     restricted device claims and unmapped-DMA VT-d fault/restart tests, plus
     PMM churn/fragmentation and the deterministic 4-CPU SMP stress/lockdep
-    stage in x86 `hwtest` and arm64 boot. Sustained long-duration SMP stress,
-    sanitizer builds and parser fuzzing remain target additions; do not claim
-    they exist until wired into CI.
+    stage (including sustained 64-round fresh-reset stress) in x86 `hwtest`
+    and arm64 boot. Long-duration soak/fuzz SMP stress, sanitizer builds and
+    parser fuzzing remain target additions; do not claim they exist until
+    wired into CI.
   A test that only runs on one CPU/architecture must be labelled accordingly.
 - `make docs-check` runs in CI as the documentation/status-matrix gate; it
   validates required governance documents, ADR presence, status rows, current

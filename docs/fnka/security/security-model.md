@@ -213,9 +213,10 @@ map arbitrary physical memory or program arbitrary device registers.
   permission semantics beyond the shared namespace/UID checks remain a limit.
 - The global core lock serializes verbs; a blocking or long-running verb can
   affect other CPUs. A lightweight lock-order dependency checker wraps every
-  HAL spinlock and the deterministic 4-CPU SMP stress stage exercises
-  channels, arenas, capabilities and page allocation under it; long-duration
-  stress coverage remains limited.
+  HAL spinlock, the deterministic 4-CPU SMP stress stage and the sustained
+  64-round fresh-reset stage exercise channels, arenas, capabilities, page
+  allocation and AP parking/quiescence under it; long-duration soak/fuzz
+  coverage remains limited.
 - No audit log beyond counters; fixed pools/user virtual layout; no KASLR or
   side-channel mitigations.
 - Physical x86_64 validation has passed; physical arm64 qualification remains.

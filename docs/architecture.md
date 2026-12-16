@@ -334,7 +334,14 @@ The scheduler is **timer-preemptive and SMP-aware**:
   and page allocation/free with periodic yields. x86 4-CPU `hwtest` prints
   `[hw] smp stress=OK ... lockdep=OK`; arm64 boot prints `arm64 smp stress:
   flows=4 workers=8 roundtrips=96 messages=192 allocs=192 caps=192 pages=192
-  cpus=4 lockdep=OK status=OK`. Both verify zero lockdep violations.
+  cpus=4 lockdep=OK status=OK`. A sustained stage repeats the workload across
+  64 freshly reset core rounds (`[hw] smp sustained=OK rounds=64 ...` /
+  `arm64 smp stress sustained: rounds=64 ...`), validating aggregate counts and
+  zero lockdep violations. Finalizing APs remain marked current and park before
+  the owner clears a batch; `finte_run()` waits for every online AP to park
+  before returning, making repeated reset/batch reuse safe. Timer preemption
+  targets the current Thread rather than the Flow's primary Thread and skips
+  Threads already committed to a cooperative block/sleep switch.
 - Reschedule IPIs are sent only to CPUs parked in HLT. Batch start broadcasts a
   wakeup; an idle AP sleeps until an IPI or its local timer. AP timers are
   masked while no Thread is running.

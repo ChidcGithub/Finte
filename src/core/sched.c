@@ -678,10 +678,24 @@ static int any_running_or_queued(void)
 {
     uint64_t flags = state_lock();
     int found = 0;
+    /* A CPU keeps current/current_thread set through scheduler teardown
+     * (including context destruction and Thread release). Do not let the
+     * owner end the batch and reset core state while an AP is still there. */
+    for (uint32_t i = 0; i < FINTE_MAX_CPUS; i++) {
+        fcpu_t *cpu = hal_cpu_slot(i);
+        if (!cpu || !cpu->online) {
+            continue;
+        }
+        if (__atomic_load_n(&cpu->current_thread, __ATOMIC_ACQUIRE) != NULL ||
+            __atomic_load_n(&cpu->current, __ATOMIC_ACQUIRE) != NULL) {
+            found = 1;
+            break;
+        }
+    }
     /* Scan Threads as well as Flow aggregates: a Thread popped by another
      * CPU can be RUNNING while its Flow aggregate is momentarily stale, and
      * terminating Flows still have Threads to reap before the batch ends. */
-    for (uint32_t i = 0; i < FINTE_MAX_THREADS; i++) {
+    for (uint32_t i = 0; i < FINTE_MAX_THREADS && !found; i++) {
         fthread_t *t = &finte_core.threads[i];
         if (!t->in_use) {
             continue;
@@ -765,7 +779,9 @@ void finte_sched_preempt_thread(fthread_t *t)
         return;
     }
     uint64_t flags = state_lock();
-    if (t->state != FINTE_THREAD_RUNNING) {
+    if (t->state != FINTE_THREAD_RUNNING || t->blocking) {
+        /* A cooperative block/sleep transition has already committed to
+         * switching out; do not preempt inside its IRQ-enabled window. */
         state_unlock(flags);
         return;
     }
@@ -779,8 +795,10 @@ void finte_sched_preempt_thread(fthread_t *t)
 
 void finte_sched_preempt(fflow_t *f)
 {
-    if (f) {
-        finte_sched_preempt_thread(f->thread);
+    fcpu_t *cpu = hal_cpu_self();
+    fthread_t *t = cpu ? cpu->current_thread : NULL;
+    if (t && (!f || t->flow == f)) {
+        finte_sched_preempt_thread(t);
     }
 }
 
@@ -891,8 +909,9 @@ void finte_sched_reset(void)
         cpu->runq[1] = NULL;
         cpu->runq_tail[0] = NULL;
         cpu->runq_tail[1] = NULL;
-        cpu->current = NULL;
-        cpu->current_thread = NULL;
+        __atomic_store_n(&cpu->current, (fflow_t *)0, __ATOMIC_RELEASE);
+        __atomic_store_n(&cpu->current_thread, (fthread_t *)0,
+                         __ATOMIC_RELEASE);
         cpu->need_resched = 0;
         runq_unlock(cpu, qf);
     }
@@ -944,6 +963,8 @@ static void run_thread(fcpu_t *cpu, fthread_t *t)
     if (!f) {
         return;
     }
+    __atomic_store_n(&cpu->current, f, __ATOMIC_RELEASE);
+    __atomic_store_n(&cpu->current_thread, t, __ATOMIC_RELEASE);
     uint64_t sf = state_lock();
     if (f->terminating) {
         if (t->wait_chan) {
@@ -958,9 +979,10 @@ static void run_thread(fcpu_t *cpu, fthread_t *t)
         state_unlock(sf);
         finte_proc_pipe_remove_thread(t);
         finte_flow_thread_terminated(t, f->terminate_code);
-        cpu->current = NULL;
-        cpu->current_thread = NULL;
         finish_dead(t);
+        __atomic_store_n(&cpu->current, (fflow_t *)0, __ATOMIC_RELEASE);
+        __atomic_store_n(&cpu->current_thread, (fthread_t *)0,
+                         __ATOMIC_RELEASE);
         return;
     }
     if (f->suspended) {
@@ -972,6 +994,9 @@ static void run_thread(fcpu_t *cpu, fthread_t *t)
         }
         finte_flow_refresh_state(f);
         state_unlock(sf);
+        __atomic_store_n(&cpu->current, (fflow_t *)0, __ATOMIC_RELEASE);
+        __atomic_store_n(&cpu->current_thread, (fthread_t *)0,
+                         __ATOMIC_RELEASE);
         return;
     }
     uint32_t q = t->quantum ? t->quantum : FINTE_FUEL_QUANTUM;
@@ -985,6 +1010,9 @@ static void run_thread(fcpu_t *cpu, fthread_t *t)
         finte_core.throttle = t;
         finte_flow_refresh_state(f);
         state_unlock(sf);
+        __atomic_store_n(&cpu->current, (fflow_t *)0, __ATOMIC_RELEASE);
+        __atomic_store_n(&cpu->current_thread, (fthread_t *)0,
+                         __ATOMIC_RELEASE);
         return;
     }
     if (q > fuel) {
@@ -997,8 +1025,6 @@ static void run_thread(fcpu_t *cpu, fthread_t *t)
     f->state = FINTE_FLOW_RUNNING;
     state_unlock(sf);
 
-    cpu->current = f;
-    cpu->current_thread = t;
     cpu->switches++;
     __atomic_fetch_add(&f->stats.fuel_used, q, __ATOMIC_RELAXED);
     __atomic_fetch_add(&f->stats.slices, 1, __ATOMIC_RELAXED);
@@ -1052,8 +1078,9 @@ static void run_thread(fcpu_t *cpu, fthread_t *t)
         finte_proc_pipe_remove_thread(t);
         finte_flow_thread_terminated(t, f->terminate_code);
         finish_dead(t);
-        cpu->current = NULL;
-        cpu->current_thread = NULL;
+        __atomic_store_n(&cpu->current, (fflow_t *)0, __ATOMIC_RELEASE);
+        __atomic_store_n(&cpu->current_thread, (fthread_t *)0,
+                         __ATOMIC_RELEASE);
         return;
     }
     if (t->state == FINTE_THREAD_DEAD) {
@@ -1075,25 +1102,29 @@ static void run_thread(fcpu_t *cpu, fthread_t *t)
             state_unlock(sf);
         }
     }
-    cpu->current = NULL;
-    cpu->current_thread = NULL;
+    __atomic_store_n(&cpu->current, (fflow_t *)0, __ATOMIC_RELEASE);
+    __atomic_store_n(&cpu->current_thread, (fthread_t *)0,
+                     __ATOMIC_RELEASE);
 }
 
 static void sched_loop(fcpu_t *cpu, int owner)
 {
     for (;;) {
+        /* A non-owner CPU must park before touching run queues or core state
+         * once the batch is over; the owner waits for every AP to park before
+         * returning from finte_run()/resetting core state. */
+        if (!owner && !batch_active()) {
+            __atomic_store_n(&cpu->idle, 1, __ATOMIC_RELEASE);
+            hal_cpu_idle();
+            __atomic_store_n(&cpu->idle, 0, __ATOMIC_RELEASE);
+            continue;
+        }
         fthread_t *t = runq_pop_cpu(cpu);
         if (!t && 0) {
             t = steal_one(cpu);
         }
         if (t) {
             run_thread(cpu, t);
-            continue;
-        }
-        if (!owner && !batch_active()) {
-            cpu->idle = 1;
-            hal_cpu_idle();
-            cpu->idle = 0;
             continue;
         }
         if (throttle_refill()) {
@@ -1127,9 +1158,9 @@ static void sched_loop(fcpu_t *cpu, int owner)
         if (owner) {
             break;
         }
-        cpu->idle = 1;
+        __atomic_store_n(&cpu->idle, 1, __ATOMIC_RELEASE);
         hal_cpu_idle();
-        cpu->idle = 0;
+        __atomic_store_n(&cpu->idle, 0, __ATOMIC_RELEASE);
     }
 }
 
@@ -1150,6 +1181,17 @@ void finte_run(void)
     hal_cpu_wake_all();
     sched_loop(cpu, 1);
     batch_set(0);
+    /* Wait until every online AP has parked outside the run-queue/core paths
+     * before returning: callers may immediately reset or repurpose core state. */
+    for (uint32_t i = 0; i < FINTE_MAX_CPUS; i++) {
+        fcpu_t *peer = hal_cpu_slot(i);
+        if (!peer || peer == cpu || !peer->online) {
+            continue;
+        }
+        while (!__atomic_load_n(&peer->idle, __ATOMIC_ACQUIRE)) {
+            hal_idle(1000ull);
+        }
+    }
     finte_proc_reap_orphans();
     hal_irq_enable();
 }

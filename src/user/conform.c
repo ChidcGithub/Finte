@@ -268,6 +268,33 @@ static int edge_pipe(void)
     return 1;
 }
 
+static int edge_io_fault(void)
+{
+    int fds[2] = { -1, -1 };
+    if (fuser_syscall6(21, (long)fds, 0, 0, 0, 0, 0) != 0 ||
+        fds[0] < 0 || fds[1] < 0) {
+        return edge_report("io-pipe", 0);
+    }
+    if (fuser_syscall6(14, fds[1], 0x1000, 1, 0, 0, 0) >= 0) {
+        return edge_report("write-bad-pointer", 0);
+    }
+    char data = 'Z';
+    if (fuser_syscall6(14, fds[1], (long)&data, 1, 0, 0, 0) != 1) {
+        return edge_report("write-valid", 0);
+    }
+    (void)fuser_syscall6(5, fds[1], 0, 0, 0, 0, 0);
+    if (fuser_syscall6(3, fds[0], 0x1000, 1, 0, 0, 0) >= 0) {
+        return edge_report("read-bad-pointer", 0);
+    }
+    char out = 0;
+    if (fuser_syscall6(3, fds[0], (long)&out, 1, 0, 0, 0) != 1 ||
+        out != 'Z') {
+        return edge_report("read-after-fault", 0);
+    }
+    (void)fuser_syscall6(5, fds[0], 0, 0, 0, 0, 0);
+    return 1;
+}
+
 static int edge_channel(void)
 {
     long ch = fuser_syscall6(214, 0, 0, 0, 0, 0, 0);
@@ -364,6 +391,9 @@ static int edge_misc(void)
 static int edge_cases(void)
 {
     if (!edge_pipe()) {
+        return 0;
+    }
+    if (!edge_io_fault()) {
         return 0;
     }
     if (!edge_channel()) {

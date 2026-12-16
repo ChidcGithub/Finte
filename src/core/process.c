@@ -4505,6 +4505,11 @@ static int fd_read_syscall(fproc_t *p, uint64_t fd, uint64_t uva, uint64_t len)
     if (!p || fd >= FPROC_MAX_FDS || len > 1024u * 1024u) {
         return -1;
     }
+    /* Validate the destination before consuming data so a faulting read does
+     * not advance a file offset or drain a pipe. */
+    if (len && proc_user_range(p, uva, (size_t)len, 1) != 0) {
+        return -1;
+    }
     uint8_t bounce[256];
     size_t total = 0;
     while (total < len) {

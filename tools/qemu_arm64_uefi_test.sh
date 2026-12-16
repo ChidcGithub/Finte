@@ -118,6 +118,10 @@ if ! grep -Eq 'arm64 smp stress: flows=4 workers=8 roundtrips=96 messages=192 al
     echo "missing: arm64 SMP stress/lockdep stage"
     ok=0
 fi
+if ! grep -Eq 'arm64 smp stress sustained: rounds=64 flows=256 workers=512 roundtrips=6144 messages=12288 allocs=12288 caps=12288 pages=12288 cpus=[2-9] lockdep=OK status=OK' "$LOG"; then
+    echo "missing: arm64 sustained SMP stress stage"
+    ok=0
+fi
 if ! grep -Eq '\[post\] lockdep: locks=[1-9][0-9]* acquired=[1-9][0-9]* violations=0 self-test=OK' "$LOG"; then
     echo "missing: lockdep self-check"
     ok=0

@@ -119,7 +119,7 @@ After the per-syscall matrix, `conform.elf` runs the same deterministic semantic
 
 - **Capability-index width:** `CHAN_INFO`, `CHAN_CLOSE`, `IPC_SEND`, `IPC_SEND_CAP`, `IPC_RECV`, `FS_NS_ROOT`, `CAP_DROP`, `ARENA_MAP`, `FD_FROM_CAP`, `FS_*`, `SERVICE_REG` and `DEV_*` reject any argument at or above `FINTE_MAX_CAPS` before narrowing to `uint16_t`; a wide value can never alias a valid slot (`0`, etc.).
 - **Data-only receive cleanup:** `IPC_RECV` with a nonzero data length drops all unexpected attached capabilities instead of leaving them installed in the Thread's capability table; repeated cap-message send/data-only-receive cycles (40 iterations) must not exhaust slots. Legacy cap-only receive keeps only the first cap and drops extra attachments.
-- **Fault rollback:** `PIPE` rejects a null output pointer and leaves no leaked descriptors; valid pipes still close and reopen. `CHAN_ENDPOINT_CREATE` rejects invalid rights bits and a null output pointer.
+- **Fault rollback:** `PIPE` rejects a null output pointer and leaves no leaked descriptors; valid pipes still close and reopen. `CHAN_ENDPOINT_CREATE` rejects invalid rights bits and a null output pointer. Native `READ`/`WRITE_FD` reject bad user pointers in `edge_io_fault`; a faulting read does not advance a file offset or drain a pipe, so a subsequent valid read still returns the preserved byte.
 - **Argument validation:** `FS_NS_ROOT` rejects an undersized buffer; `ABI_INFO` rejects short structure size, unknown feature bits and a null output pointer while keeping the frozen v1.0 negotiation contract.
 
 ## Linux ring-3 compatibility (x86_64 only)

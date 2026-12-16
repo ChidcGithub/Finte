@@ -596,6 +596,23 @@ void kmain_arm64(uint64_t boot_arg, uint64_t magic)
                      strc == 0 ? "OK" : "FAIL");
     hal_console_write(buf, (size_t)n);
 
+    fsmp_stress_result_t sstress;
+    int sstrc = finte_smp_stress_run_sustained(
+        FINTE_SMP_STRESS_SUSTAINED_ROUNDS, &sstress);
+    n = finte_format(buf, sizeof(buf),
+                     "arm64 smp stress sustained: rounds=%u flows=%u "
+                     "workers=%u roundtrips=%u messages=%u allocs=%u "
+                     "caps=%u pages=%u cpus=%u lockdep=%s status=%s\n",
+                     (unsigned)FINTE_SMP_STRESS_SUSTAINED_ROUNDS,
+                     (unsigned)sstress.flows, (unsigned)sstress.workers,
+                     (unsigned)sstress.roundtrips,
+                     (unsigned)sstress.messages, (unsigned)sstress.allocs,
+                     (unsigned)sstress.caps, (unsigned)sstress.pages,
+                     (unsigned)sstress.cpus,
+                     sstress.lockdep_violations == 0 ? "OK" : "FAIL",
+                     sstrc == 0 ? "OK" : "FAIL");
+    hal_console_write(buf, (size_t)n);
+
     hal_timer_start_cpu();
     hal_irq_enable();
 
@@ -617,5 +634,5 @@ void kmain_arm64(uint64_t boot_arg, uint64_t magic)
 
     hal_irq_disable();
     hal_exit((rc == 0 && urc == 0 && prc == 0 && arc == 0 &&
-              strc == 0) ? 0 : 1);
+              strc == 0 && sstrc == 0) ? 0 : 1);
 }

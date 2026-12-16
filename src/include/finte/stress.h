@@ -4,6 +4,8 @@
 
 #include "finte/base.h"
 
+#define FINTE_SMP_STRESS_SUSTAINED_ROUNDS 64u
+
 typedef struct fsmp_stress_result {
     uint32_t flows;
     uint32_t workers;
@@ -18,5 +20,8 @@ typedef struct fsmp_stress_result {
 } fsmp_stress_result_t;
 
 int finte_smp_stress_run(fsmp_stress_result_t *out);
+/* Repeat the full 4-Flow/8-Thread stage across freshly reset core state. */
+int finte_smp_stress_run_sustained(uint32_t rounds,
+                                   fsmp_stress_result_t *out);
 
 #endif /* FINTE_STRESS_H */

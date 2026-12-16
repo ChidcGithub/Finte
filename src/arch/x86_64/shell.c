@@ -1713,6 +1713,21 @@ static void cmd_hwtest(const sh_ctx_t *ctx)
               stress.lockdep_violations == 0 ? "OK" : "FAIL");
     ok = ok && strc == 0 && stress.lockdep_violations == 0;
 
+    fsmp_stress_result_t sstress;
+    int sstrc = finte_smp_stress_run_sustained(
+        FINTE_SMP_STRESS_SUSTAINED_ROUNDS, &sstress);
+    sh_printf("[hw] smp sustained=%s rounds=%u flows=%u workers=%u "
+              "roundtrips=%u messages=%u allocs=%u caps=%u pages=%u "
+              "cpus=%u lockdep=%s\n",
+              sstrc == 0 ? "OK" : "FAIL",
+              (unsigned)FINTE_SMP_STRESS_SUSTAINED_ROUNDS,
+              (unsigned)sstress.flows, (unsigned)sstress.workers,
+              (unsigned)sstress.roundtrips, (unsigned)sstress.messages,
+              (unsigned)sstress.allocs, (unsigned)sstress.caps,
+              (unsigned)sstress.pages, (unsigned)sstress.cpus,
+              sstress.lockdep_violations == 0 ? "OK" : "FAIL");
+    ok = ok && sstrc == 0 && sstress.lockdep_violations == 0;
+
     int prc = finte_proc_demo();
     sh_printf("[hw] procs=%s\n", prc == 0 ? "OK" : "FAIL");
     ok = ok && prc == 0;

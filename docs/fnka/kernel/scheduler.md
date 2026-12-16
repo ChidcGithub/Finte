@@ -243,8 +243,18 @@ Remaining target work:
   and x86 4-CPU `[hw] smp stress=OK ... lockdep=OK`: four Parallel Flows with
   two Threads each run blocking channel round-trips, arena/cap churn and page
   allocation/free while the spinlock lock-order checker (`src/core/lockdep.c`)
-  verifies zero recursive/unbalanced/cyclic acquisitions. The self-check
-  reports `[post] lockdep: locks=... acquired=... violations=0 self-test=OK`.
+  verifies zero recursive/unbalanced/cyclic acquisitions. A sustained
+  64-round stage repeats the same 4-Flow/8-Thread workload across fresh core
+  resets (`arm64 smp stress sustained: rounds=64 flows=256 workers=512
+  roundtrips=6144 messages=12288 allocs=12288 caps=12288 pages=12288 cpus=4
+  lockdep=OK status=OK`, x86 `[hw] smp sustained=OK rounds=64 ...`).
+  `finte_run()` keeps APs marked current through scheduler teardown, parks
+  non-owner CPUs before any run-queue/core access once a batch ends and waits
+  for every online AP to park before returning. Timer preemption now targets
+  `cpu->current_thread` (not the Flow's primary Thread) and skips a Thread that
+  already set `blocking` for a cooperative block/sleep transition. The
+  self-check reports
+  `[post] lockdep: locks=... acquired=... violations=0 self-test=OK`.
 - `services`: multi-CPU service run and migration exercise.
 - `make qemu-test` / `make qemu-uefi-test`: shell, `hwtest` SMP selfcheck and
   demo under SMP.

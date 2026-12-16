@@ -178,8 +178,8 @@ The current kernel has the core mechanisms in place:
   SMMUv3 discovery/probe and bounded QEMU/ACPI/DTB platform discovery.
 
 Remaining work is concentrated in physical arm64 hardware validation, live
-concurrent multi-SMMU/>4 GiB/wider-SID/MSI-ITS validation, sustained/broader
-SMP stress beyond the deterministic 4-CPU lockdep stage, transitive
+concurrent multi-SMMU/>4 GiB/wider-SID/MSI-ITS validation, long-duration
+soak/fuzz SMP stress beyond the deterministic 64-round lockdep stage, transitive
 revocation/revocation domains, broader Linux compatibility syscall coverage,
 and dedicated Thread objects where needed. See
 the [Flow](flow.md), [Thread](thread.md) and [Capability](capability.md)

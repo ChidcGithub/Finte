@@ -28,6 +28,15 @@
   multi-SMMU/>4 GiB/wider-SID/MSI validation, physical arm64 qualification
   and partial user-ABI exposure remain documented as limits.
 
+## Implemented in this pass — sustained 64-round SMP stress and native read fault safety
+
+| Area | Change | Key files | Verification |
+| --- | --- | --- | --- |
+| Sustained 64-round SMP stress | Added `finte_smp_stress_run_sustained()` and `FINTE_SMP_STRESS_SUSTAINED_ROUNDS=64`; repeats the full 4-Flow/8-Thread blocking-channel/arena/cap/page workload across 64 freshly reset rounds, validating aggregate counts (flows=256, workers=512, roundtrips=6144, messages/allocs/caps/pages=12288) and zero lockdep violations per round. Arm64 boot prints `arm64 smp stress sustained: rounds=64 ... lockdep=OK status=OK`; x86 4-CPU `hwtest` prints `[hw] smp sustained=OK rounds=64 ...`; Makefile/QEMU scripts require both single and sustained markers. | `src/include/finte/stress.h`, `src/core/stress.c`, `src/arch/arm64/kmain_arm64.c`, `src/arch/x86_64/shell.c`, `Makefile`, `tools/qemu_test.sh`, `tools/qemu_arm64_platform_test.sh`, `tools/qemu_arm64_uefi_test.sh` | `make arm64-test`: `arm64 smp stress sustained: rounds=64 flows=256 workers=512 roundtrips=6144 messages=12288 allocs=12288 caps=12288 pages=12288 cpus=4 lockdep=OK status=OK`; `make qemu-test`: `[hw] smp sustained=OK rounds=64 ... lockdep=OK`, `[hw] PASS`. |
+| Scheduler parking/quiescence and parallel preemption fix | Sustained rounds exposed two SMP races. (1) Teardown: `run_thread()` keeps `cpu->current`/`current_thread` set from entry through terminating/dead/reap/context-destroy/Thread-release cleanup and clears them atomically after `finish_dead()`; `any_running_or_queued()` checks active CPU current pointers; non-owner `sched_loop()` parks (`idle=1`, HLT/WFI) before touching run queues or core state when a batch ends; `finte_run()` waits for every online AP to park after clearing `batch_active`; x86 `hal_cpu_wake()` reads `idle` atomically. (2) Timer preemption: `finte_sched_preempt()` now targets `cpu->current_thread` instead of `f->thread` (the primary Thread), and `finte_sched_preempt_thread()` skips Threads already marked `blocking` for a cooperative block/sleep transition so a timer IRQ cannot corrupt a multi-Thread Parallel Flow. | `src/core/sched.c`, `src/arch/x86_64/smp.c` | Three consecutive 4-CPU x86 `qemu-test` runs pass 64 sustained rounds + `[hw] PASS`; `arm64-test` passes 64 sustained rounds + full ABI; stress/lockdep markers zero violations. |
+| Native read fault safety | `fd_read_syscall()` validates the destination user range before reading so a faulting `READ` cannot consume pipe bytes or advance a file offset. Extended `conform.elf` edge probes with `edge_io_fault`: bad `WRITE_FD` pointer rejected, one byte written to a pipe, write end closed, bad-pointer `READ` rejected, then valid `READ` still returns the preserved byte. | `src/core/process.c`, `src/user/conform.c` | `make abi-test` / `make arm64-test`: `[conform] edges=OK`; host `make test` 32 passed. |
+| Docs/tests | Updated README, UPDATE, testing/scheduler/status docs and open-gap wording; host test count remains 32, kernel self-check remains 9 sections/435 checks. | `docs/**`, `README.md` | `make docs-check` OK; full suite executed. |
+
 ## Implemented in this pass — Linux ring-3 fault and error conformance
 
 | Area | Change | Key files | Verification |
@@ -299,6 +308,7 @@ make arm64-test
   [post] lockdep: locks=15 acquired=5251 violations=0 self-test=OK depth=0 bad=0->0
   arm64 smp flow: serial=OK parallel=OK fuel=OK status=OK max=4 cpus=f
   arm64 smp stress: flows=4 workers=8 roundtrips=96 messages=192 allocs=192 caps=192 pages=192 cpus=4 lockdep=OK status=OK
+  arm64 smp stress sustained: rounds=64 flows=256 workers=512 roundtrips=6144 messages=12288 allocs=12288 caps=12288 pages=12288 cpus=4 lockdep=OK status=OK
   [conform] edges=OK
   [conform] matrix=101 arch=arm64 OK
   [thread] OK / [init] abi=OK / [init] PASS / arm64 user: init.elf PASS
@@ -365,7 +375,7 @@ make qemu-test
   CLI boot test: OK
   [hw] selfcheck=OK sections=9 checks=435 failures=0
   [hw] smp stress=OK flows=4 workers=8 roundtrips=96 messages=192 allocs=192 caps=192 pages=192 cpus=4 lockdep=OK
-  [post] lockdep: locks=17 acquired=19275 violations=0 self-test=OK depth=0 bad=0->0
+  [hw] smp sustained=OK rounds=64 flows=256 workers=512 roundtrips=6144 messages=12288 allocs=12288 caps=12288 pages=12288 cpus=4 lockdep=OK
   [hw] PASS
 
 make qemu-uefi-test
@@ -435,7 +445,7 @@ make account-test
   account isolation test: OK
 
 make kernel
-  x86 BIOS kernel: 385,472 bytes (< 0x60000); initrd: 149,716 bytes;
+  x86 BIOS kernel: 386,432 bytes (< 0x60000); initrd: 150,196 bytes;
   initrd-linux: 194,816 bytes (< 192 KiB)
 
 make docs-check
@@ -500,11 +510,11 @@ restart re-delegation.
 - **Resource lifecycle and SMP stress:** some fixed pools still have ad hoc
   rollback paths; console input is still a shared global line buffer with
   polling; work stealing remains disabled. A lightweight lock-order checker
-  wraps every HAL spinlock and a deterministic 4-Flow/8-Thread 4-CPU stress
-  stage covers blocking channels, arenas, capability churn and page
-  allocation/free in x86 4-CPU `hwtest` and arm64 boot; sustained
-  long-duration stress, fork/sleep/migration stress and user-space CPU stress
-  remain open.
+  wraps every HAL spinlock; a deterministic 4-Flow/8-Thread 4-CPU stage and a
+  sustained 64-round fresh-reset stage cover blocking channels, arenas,
+  capability churn, page allocation/free and AP parking/quiescence in x86
+  4-CPU `hwtest` and arm64 boot. Long-duration soak/fuzz stress,
+  fork/sleep/migration stress and user-space CPU stress remain open.
 - **User-space service architecture:** the native init/service supervisor
   (`T4.1`) and user-space filesystem service (`T4.2`) are implemented with
   capability bundles, policy input, service start/restart/stop,
@@ -577,6 +587,6 @@ restart re-delegation.
 - **Governance:** ADR-001..005, coding standards, release engineering,
   hardware-validation checklist and `make docs-check` are in place and wired
   into README/CI. Remaining governance/CI expansion: optional ASan/UBSan
-  builds, parser fuzz harnesses, broader/longer SMP stress beyond the
-  deterministic 4-CPU stage and periodic status-matrix review as features
+  builds, parser fuzz harnesses, long-duration soak/fuzz SMP stress beyond the
+  deterministic 64-round stage and periodic status-matrix review as features
   land.

@@ -252,3 +252,36 @@ int finte_smp_stress_run(fsmp_stress_result_t *out)
     finte_reset();
     return ok ? 0 : -1;
 }
+
+int finte_smp_stress_run_sustained(uint32_t rounds,
+                                   fsmp_stress_result_t *out)
+{
+    if (!out || rounds == 0) {
+        return -1;
+    }
+    fsmp_stress_result_t acc;
+    finte_memset(&acc, 0, sizeof(acc));
+    uint32_t max_cpus = 0;
+    int failed = 0;
+    for (uint32_t r = 0; r < rounds; r++) {
+        fsmp_stress_result_t one;
+        if (finte_smp_stress_run(&one) != 0) {
+            failed = 1;
+        }
+        acc.flows += one.flows;
+        acc.workers += one.workers;
+        acc.roundtrips += one.roundtrips;
+        acc.messages += one.messages;
+        acc.allocs += one.allocs;
+        acc.caps += one.caps;
+        acc.pages += one.pages;
+        acc.errors += one.errors;
+        acc.lockdep_violations += one.lockdep_violations;
+        if (one.cpus > max_cpus) {
+            max_cpus = one.cpus;
+        }
+    }
+    acc.cpus = max_cpus;
+    *out = acc;
+    return failed ? -1 : 0;
+}
