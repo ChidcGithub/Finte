@@ -5693,7 +5693,7 @@ uint64_t finte_proc_syscall(fproc_t *p, uint64_t nr, uint64_t a0,
         }
         name[a1] = 0;
         if (nr == FPROC_SYS_SERVICE_REG) {
-            if (a2 >= FINTE_MAX_CAPS) {
+            if (a2 >= FINTE_MAX_CAPS || a3 > 0xFFFFFFFFull) {
                 return (uint64_t)-1;
             }
             return (uint64_t)finte_service_register_rights(
@@ -5826,7 +5826,8 @@ uint64_t finte_proc_syscall(fproc_t *p, uint64_t nr, uint64_t a0,
         return r < 0 ? (uint64_t)-1 : 0;
     }
     if (nr == FPROC_SYS_CAP_MASK_TYPE) {
-        if (!p || !p->flow) {
+        if (!p || !p->flow || a0 > 0xFFFFFFFFull ||
+            a1 > 0xFFFFFFFFull) {
             return (uint64_t)-1;
         }
         int r = finte_cap_mask_type(p->flow, (uint32_t)a0,
@@ -6055,7 +6056,8 @@ uint64_t finte_proc_syscall(fproc_t *p, uint64_t nr, uint64_t a0,
         return n;
     }
     if (nr == FPROC_SYS_CHAN_CREATE) {
-        if (!p || !f || !proc_has_readable_namespace(f)) {
+        if (!p || !f || !proc_has_readable_namespace(f) ||
+            a0 > 0xFFFFFFFFull || a1 > 0xFFFFFFFFull) {
             return (uint64_t)-1;
         }
         /* Creating an endpoint is an IPC-namespace operation: require a
@@ -6081,7 +6083,9 @@ uint64_t finte_proc_syscall(fproc_t *p, uint64_t nr, uint64_t a0,
         return (uint64_t)slot;
     }
     if (nr == FPROC_SYS_CHAN_ENDPOINT_CREATE) {
-        if (!p || !p->space || !f || !proc_has_readable_namespace(f)) {
+        if (!p || !p->space || !f || !proc_has_readable_namespace(f) ||
+            a0 > 0xFFFFFFFFull || a1 > 0xFFFFFFFFull ||
+            a2 > 0xFFFFFFFFull) {
             return (uint64_t)-1;
         }
         uint32_t ra = a0 ? (uint32_t)a0 : FPROC_ENDPOINT_RIGHTS;
@@ -6161,7 +6165,7 @@ uint64_t finte_proc_syscall(fproc_t *p, uint64_t nr, uint64_t a0,
     }
     if (nr == FPROC_SYS_FS_OPEN) {
         if (!p || !p->space || !f || a0 >= FINTE_MAX_CAPS ||
-            a1 == 0 || a2 == 0 ||
+            a3 > 0xFFFFFFFFull || a1 == 0 || a2 == 0 ||
             a2 >= FDISK_PATH_MAX) {
             return (uint64_t)-1;
         }
@@ -6231,7 +6235,7 @@ uint64_t finte_proc_syscall(fproc_t *p, uint64_t nr, uint64_t a0,
     }
     if (nr == FPROC_SYS_FS_RESOLVE) {
         if (!p || !p->space || !f || a0 >= FINTE_MAX_CAPS ||
-            a1 == 0 || a2 == 0 ||
+            a5 > 0xFFFFFFFFull || a1 == 0 || a2 == 0 ||
             a2 >= FDISK_PATH_MAX || a3 == 0 || a4 < 2 ||
             a4 > FDISK_PATH_MAX) {
             return (uint64_t)-1;
@@ -6395,7 +6399,8 @@ uint64_t finte_proc_syscall(fproc_t *p, uint64_t nr, uint64_t a0,
     }
     if (nr == FPROC_SYS_FS_OPEN_CRED) {
         if (!p || !p->space || !f || a0 >= FINTE_MAX_CAPS ||
-            a1 == 0 || a2 == 0 ||
+            a3 > 0xFFFFFFFFull || a4 > 0xFFFFFFFFull ||
+            a5 > 0xFFFFFFFFull || a1 == 0 || a2 == 0 ||
             a2 >= FDISK_PATH_MAX) {
             return (uint64_t)-1;
         }
@@ -6464,11 +6469,15 @@ uint64_t finte_proc_syscall(fproc_t *p, uint64_t nr, uint64_t a0,
             }
             if (nr == FPROC_SYS_DEV_INFO) {
                 fdevice_info_t info;
-                if (finte_device_info_get((uint32_t)a1, &info) != 0 ||
+                if (a1 > 0xFFFFFFFFull ||
+                    finte_device_info_get((uint32_t)a1, &info) != 0 ||
                     proc_copy_out(p, a2, &info, sizeof(info)) != 0) {
                     return (uint64_t)-1;
                 }
                 return 0;
+            }
+            if (a1 > 0xFFFFFFFFull || a2 > 0xFFFFFFFFull) {
+                return (uint64_t)-1;
             }
             uint16_t slot = 0;
             int rc = finte_device_claim(p, (uint16_t)a0, (uint32_t)a1,
@@ -6484,7 +6493,8 @@ uint64_t finte_proc_syscall(fproc_t *p, uint64_t nr, uint64_t a0,
         }
         if (nr == FPROC_SYS_DEV_DMA_ALLOC) {
             fdevice_buffer_info_t out;
-            if (finte_device_dma_alloc(p, (uint16_t)a0, (uint32_t)a1,
+            if (a1 > 0xFFFFFFFFull ||
+                finte_device_dma_alloc(p, (uint16_t)a0, (uint32_t)a1,
                                        &out) != 0 ||
                 proc_copy_out(p, a2, &out, sizeof(out)) != 0) {
                 return (uint64_t)-1;
@@ -6493,7 +6503,8 @@ uint64_t finte_proc_syscall(fproc_t *p, uint64_t nr, uint64_t a0,
         }
         if (nr == FPROC_SYS_DEV_QUEUE_ALLOC) {
             fdevice_buffer_info_t out;
-            if (finte_device_queue_alloc(p, (uint16_t)a0, (uint32_t)a1,
+            if (a1 > 0xFFFFFFFFull ||
+                finte_device_queue_alloc(p, (uint16_t)a0, (uint32_t)a1,
                                          &out) != 0 ||
                 proc_copy_out(p, a2, &out, sizeof(out)) != 0) {
                 return (uint64_t)-1;

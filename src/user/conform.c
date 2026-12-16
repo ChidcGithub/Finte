@@ -385,6 +385,13 @@ static int edge_misc(void)
         fuser_syscall6(218, 0, 0, 4, 0, 0, 0) >= 0) {
         return edge_report("endpoint-invalid", 0);
     }
+    if (fuser_syscall6(214, 0x100000000ull, 0, 0, 0, 0, 0) >= 0 ||
+        fuser_syscall6(214, 0, 0x100000004ull, 0, 0, 0, 0) >= 0 ||
+        fuser_syscall6(218, 0x100000004ull, 0, 4, (long)pair,
+                       0, 0) >= 0 ||
+        fuser_syscall6(35, 0, 0x100000000ull, 0, 0, 0, 0) >= 0) {
+        return edge_report("rights-width-truncation", 0);
+    }
     return 1;
 }
 

@@ -2,6 +2,23 @@
 
 Short notes only. GitHub releases carry the per-commit changes.
 
+## 2026-12-16 — native syscall rights/flags width validation
+
+- Hardened remaining 64-bit→32-bit argument narrowing in the native syscall
+  dispatcher: `CHAN_CREATE` (rights/capacity), `CHAN_ENDPOINT_CREATE`
+  (rights/rights/capacity), `SERVICE_REG` (client rights), `CAP_MASK_TYPE`
+  (type/keep-rights), `FS_OPEN` (flags), `FS_RESOLVE` (rights),
+  `FS_OPEN_CRED` (flags/uid/gid) and `DEV_*` (device index/claim
+  rights/counts/size) now reject arguments above 32 bits before narrowing, so
+  high bits cannot truncate into a valid right mask, flag set or capacity.
+  Added `conform.elf` edge checks for high-bit rights/capacity on
+  `CHAN_CREATE`/`CHAN_ENDPOINT_CREATE` and `CAP_MASK_TYPE`, still required via
+  `[conform] edges=OK` on x86_64 and arm64.
+- Updated syscall-matrix/status/testing docs. Verified `make test` (32),
+  `make abi-test`, `make arm64-test` and full regression with
+  `[conform] edges=OK`; kernel 386,624 bytes (<0x60000), native initrd
+  150,356 bytes.
+
 ## 2026-12-16 — sustained 64-round SMP stress, parking barrier and native read fault safety
 
 - Added `finte_smp_stress_run_sustained(rounds)` with

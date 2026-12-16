@@ -28,6 +28,13 @@
   multi-SMMU/>4 GiB/wider-SID/MSI validation, physical arm64 qualification
   and partial user-ABI exposure remain documented as limits.
 
+## Implemented in this pass — native syscall rights/flags width validation
+
+| Area | Change | Key files | Verification |
+| --- | --- | --- | --- |
+| High-bit rights/flags rejection | Native dispatch now rejects arguments above 32 bits before narrowing for `CHAN_CREATE`, `CHAN_ENDPOINT_CREATE`, `SERVICE_REG`, `CAP_MASK_TYPE`, `FS_OPEN`, `FS_RESOLVE`, `FS_OPEN_CRED` and `DEV_*` (index/rights/count/size fields), preventing high bits from aliasing valid masks/flags/capacities. Extended `conform.elf` edge probes with high-bit `CHAN_CREATE` rights/capacity, `CHAN_ENDPOINT_CREATE` rights and `CAP_MASK_TYPE` mask checks under `[conform] edges=OK`. | `src/core/process.c`, `src/user/conform.c` | `make test` 32 passed; `make abi-test` / `make arm64-test` `[conform] edges=OK`; full regression passed. |
+| Documentation | Updated syscall-matrix/status/testing/UPDATE notes and current verification sizes. | `docs/**` | `make docs-check` OK. |
+
 ## Implemented in this pass — sustained 64-round SMP stress and native read fault safety
 
 | Area | Change | Key files | Verification |
@@ -445,7 +452,7 @@ make account-test
   account isolation test: OK
 
 make kernel
-  x86 BIOS kernel: 386,432 bytes (< 0x60000); initrd: 150,196 bytes;
+  x86 BIOS kernel: 386,624 bytes (< 0x60000); initrd: 150,356 bytes;
   initrd-linux: 194,816 bytes (< 192 KiB)
 
 make docs-check
