@@ -93,6 +93,7 @@ typedef struct {
 #define SYS_read 0
 #define SYS_write 1
 #define SYS_close 3
+#define SYS_ioctl 16
 #define SYS_fstat 5
 #define SYS_lseek 8
 #define SYS_mmap 9
@@ -261,6 +262,24 @@ static int run(void)
             sc6(SYS_openat, AT_FDCWD, 0x1000, O_RDONLY, 0, 0, 0) != -EFAULT ||
             sc6(SYS_pread64, fd, 0x1000, 4, 0, 0, 0) != -EFAULT ||
             sc6(SYS_pread64, fd, (long)g_buf_c, 4, -1, 0, 0) != -EINVAL) {
+            ok = 0;
+        }
+        u64 edge_ts[2] = { 0, 0 };
+        if (sc6(SYS_lseek, fd, 0, 9, 0, 0, 0) != -EINVAL ||
+            sc6(SYS_lseek, fd, -1, 0, 0, 0, 0) != -EINVAL ||
+            sc6(SYS_lseek, 0x100000000ll, 0, 0, 0, 0, 0) != -EBADF ||
+            sc6(SYS_close, 0x100000000ll, 0, 0, 0, 0, 0) != -EBADF ||
+            sc6(SYS_dup, 0x100000000ll, 0, 0, 0, 0, 0) != -EBADF ||
+            sc6(SYS_dup2, fd, 0x100000000ll, 0, 0, 0, 0) != -EBADF ||
+            sc6(SYS_dup2, 0x100000000ll, 9, 0, 0, 0, 0) != -EBADF ||
+            sc6(SYS_fstat, 0x100000000ll, (long)&st, 0, 0, 0, 0) != -EBADF ||
+            sc6(SYS_fstat, fd, 0x1000, 0, 0, 0, 0) != -EFAULT ||
+            sc6(SYS_newfstatat, AT_FDCWD, 0x1000, (long)&st, 0, 0, 0) != -EFAULT ||
+            sc6(SYS_uname, 0x1000, 0, 0, 0, 0, 0) != -EFAULT ||
+            sc6(SYS_clock_getres, 999, (long)edge_ts, 0, 0, 0, 0) != -EINVAL ||
+            sc6(SYS_clock_getres, 0, 0, 0, 0, 0, 0) != 0 ||
+            sc6(SYS_ioctl, 200, 0x5401, (long)g_buf_a, 0, 0, 0) != -EBADF ||
+            sc6(SYS_gettimeofday, (long)&tv, 0x1000, 0, 0, 0, 0) != -EFAULT) {
             ok = 0;
         }
         (void)sc6(SYS_close, fd, 0, 0, 0, 0, 0);

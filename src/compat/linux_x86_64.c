@@ -304,10 +304,15 @@ static int lx_perm_check(fproc_t *p, const fdfs_stat_t *st, uint32_t access)
     return (bits & need) == need ? 0 : -LX_EACCES;
 }
 
+static int lx_fd_valid(fproc_t *p, uint64_t fd)
+{
+    return p && fd <= 0x7FFFFFFFull && finte_proc_fd_valid(p, fd);
+}
+
 static int64_t lx_stat_fd(fflow_t *f, fproc_t *p, uint64_t fd, uint64_t uva)
 {
     fdfs_stat_t info;
-    if (!p || finte_proc_fd_stat(p, (int)fd, &info) != 0) {
+    if (!lx_fd_valid(p, fd) || finte_proc_fd_stat(p, (int)fd, &info) != 0) {
         return lx_err(LX_EBADF);
     }
     lx_stat_t st;
@@ -811,6 +816,17 @@ static int64_t lx_clock_gettime(fflow_t *f, const uint64_t args[6])
 
 static int64_t lx_clock_getres(fflow_t *f, const uint64_t args[6])
 {
+    switch (args[0]) {
+    case 0: /* CLOCK_REALTIME */
+    case 1: /* CLOCK_MONOTONIC */
+    case 2: /* CLOCK_PROCESS_CPUTIME_ID */
+    case 3: /* CLOCK_THREAD_CPUTIME_ID */
+    case 4: /* CLOCK_MONOTONIC_RAW */
+    case 7: /* CLOCK_BOOTTIME */
+        break;
+    default:
+        return lx_err(LX_EINVAL);
+    }
     lx_timespec_t ts = {0, 1};
     if (args[1] && lx_copy_out(f, args[1], &ts, sizeof(ts)) != 0) {
         return lx_err(LX_EFAULT);
@@ -818,8 +834,11 @@ static int64_t lx_clock_getres(fflow_t *f, const uint64_t args[6])
     return 0;
 }
 
-static int64_t lx_ioctl(fflow_t *f, const uint64_t args[6])
+static int64_t lx_ioctl(fflow_t *f, fproc_t *p, const uint64_t args[6])
 {
+    if (!lx_fd_valid(p, args[0])) {
+        return lx_err(LX_EBADF);
+    }
     uint64_t request = args[1];
     if (request == LX_TCGETS) {
         uint8_t termios[64];
@@ -2094,6 +2113,9 @@ uint64_t finte_linux_proc_syscall(fproc_t *p, uint64_t nr,
     case FINTE_NR_ppoll:
         return (uint64_t)lx_ppoll(f, p, args);
     case FINTE_NR_close:
+        if (!lx_fd_valid(p, args[0])) {
+            return (uint64_t)lx_err(LX_EBADF);
+        }
         return finte_proc_fd_close(p, (int)args[0]) == 0
                    ? 0
                    : (uint64_t)lx_err(LX_EBADF);
@@ -2102,9 +2124,17 @@ uint64_t finte_linux_proc_syscall(fproc_t *p, uint64_t nr,
                                    args[0], args[1]);
     case FINTE_NR_openat:
         return (uint64_t)lx_openat(f, p, args[0], args[1], args[2]);
-    case FINTE_NR_lseek:
-        return (uint64_t)finte_proc_fd_seek(p, (int)args[0],
-                                            (int64_t)args[1], (int)args[2]);
+    case FINTE_NR_lseek: {
+        if (!lx_fd_valid(p, args[0])) {
+            return (uint64_t)lx_err(LX_EBADF);
+        }
+        if (args[2] > 2) {
+            return (uint64_t)lx_err(LX_EINVAL);
+        }
+        int64_t r = finte_proc_fd_seek(p, (int)args[0], (int64_t)args[1],
+                                       (int)args[2]);
+        return r < 0 ? (uint64_t)lx_err(LX_EINVAL) : (uint64_t)r;
+    }
     case FINTE_NR_fstat:
         return (uint64_t)lx_stat_fd(f, p, args[0], args[1]);
     case FINTE_NR_stat:
@@ -2184,7 +2214,7 @@ uint64_t finte_linux_proc_syscall(fproc_t *p, uint64_t nr,
         p->robust_list = args[0];
         return 0;
     case FINTE_NR_ioctl:
-        return (uint64_t)lx_ioctl(f, args);
+        return (uint64_t)lx_ioctl(f, p, args);
     case FINTE_NR_uname:
         return (uint64_t)lx_uname(f, args);
     case FINTE_NR_getrandom:
@@ -2275,10 +2305,16 @@ uint64_t finte_linux_proc_syscall(fproc_t *p, uint64_t nr,
         finte_flow_exit(f, (int)args[0]);
         return 0;
     case FINTE_NR_dup: {
+        if (!lx_fd_valid(p, args[0])) {
+            return (uint64_t)lx_err(LX_EBADF);
+        }
         int fd = finte_proc_fd_dup(p, (int)args[0]);
         return fd < 0 ? (uint64_t)lx_err(LX_EBADF) : (uint64_t)fd;
     }
     case FINTE_NR_dup2: {
+        if (!lx_fd_valid(p, args[0]) || args[1] > 0x7FFFFFFFull) {
+            return (uint64_t)lx_err(LX_EBADF);
+        }
         int fd = finte_proc_fd_dup2(p, (int)args[0], (int)args[1]);
         return fd < 0 ? (uint64_t)lx_err(LX_EBADF) : (uint64_t)fd;
     }

@@ -2,6 +2,25 @@
 
 Short notes only. GitHub releases carry the per-commit changes.
 
+## 2026-12-16 — Linux ring-3 descriptor width, lseek/clock/ioctl edge semantics
+
+- Hardened Linux ring-3 fd handling against 64→32-bit truncation: `close`,
+  `dup`, `dup2` (old and new fd), `lseek`, `fstat`, and `ioctl` now validate
+  the fd argument via `lx_fd_valid()` before narrowing to `int`, so a wide
+  value such as `0x100000000` returns `-EBADF` instead of aliasing fd 0.
+- Fixed `lseek` error translation: invalid fd returns `-EBADF`, invalid
+  whence or negative resulting offset returns `-EINVAL`; fixed `clock_getres`
+  to validate clock IDs and return `-EINVAL` for unknown clocks; made `ioctl`
+  reject invalid fds with `-EBADF`.
+- Extended `tools/linux_conform.c` edge probes for wide-fd `close`/`dup`/
+  `dup2`/`lseek`/`fstat`, invalid `lseek` whence/negative offset, `fstat` bad
+  output pointer, `newfstatat` bad path, null `uname`, invalid `clock_getres`
+  clock / null output, invalid-fd `ioctl`, and bad `gettimeofday` tz pointer.
+  Requires `[linux-conform] edge=OK` alongside `gap-syscalls=8 OK`.
+- Updated compat/testing/status docs. Verified `make test` 32 passed;
+  `make linux-test` passes all fixtures and edge markers; full regression
+  passes; kernel 386,880 bytes (<0x60000), initrd-linux 194,816 bytes.
+
 ## 2026-12-16 — native syscall rights/flags width validation
 
 - Hardened remaining 64-bit→32-bit argument narrowing in the native syscall

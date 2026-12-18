@@ -192,8 +192,9 @@ lifetimes/TLS/clear-child-tid/exit-group, the closed Linux syscall gaps
 (`dup`/`dup2`/`fcntl`/`readv`/`pread64`/`pwrite64`/`gettimeofday`/
 `readlink=EINVAL`) and ring-3 failure/edge behavior (`[linux-conform] edge=OK`:
 `EBADF`/`EFAULT`/`EINVAL` separation, iovec/pointer faults, negative offsets,
-`F_GETFL` access-mode translation); the per-number native x86_64/arm64 matrix
-is in [syscall-matrix.md](syscall-matrix.md).
+`F_GETFL` access-mode translation, wide-fd rejection for close/dup/dup2/lseek/
+fstat/ioctl, lseek/clock/ioctl validation); the per-number native
+x86_64/arm64 matrix is in [syscall-matrix.md](syscall-matrix.md).
 `make linux-fixtures` regenerates the static/dynamic test programs with a
 baseline `-march=x86-64 -mno-avx` toolchain. Expected evidence:
 `hello from musl ...`, `arg0=exec-child arg1=extra`, `arg0=dyn_hello`,

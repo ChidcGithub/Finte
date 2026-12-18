@@ -28,6 +28,14 @@
   multi-SMMU/>4 GiB/wider-SID/MSI validation, physical arm64 qualification
   and partial user-ABI exposure remain documented as limits.
 
+## Implemented in this pass — Linux ring-3 descriptor width and syscall edges
+
+| Area | Change | Key files | Verification |
+| --- | --- | --- | --- |
+| Linux fd width/error validation | Added `lx_fd_valid()` and applied it to `close`, `dup`, `dup2`, `lseek`, `fstat` and `ioctl` so wide 64-bit fd values cannot truncate/alias valid descriptors. `lseek` now translates invalid fd to `EBADF` and invalid whence/negative offset to `EINVAL`; `clock_getres` validates clock IDs (`EINVAL`); `ioctl` rejects invalid fds (`EBADF`). | `src/compat/linux_x86_64.c` | `make test` 32 passed; `make linux-test` `[linux-conform] edge=OK` + `gap-syscalls=8 OK`, all musl/a.out fixtures pass. |
+| Linux failure probes | Extended `tools/linux_conform.c` with wide-fd `close`/`dup`/`dup2`/`lseek`/`fstat`, bad `lseek` whence/negative offset, bad `fstat` output pointer, bad `newfstatat` path, null `uname`, invalid `clock_getres` clock/null output, bad `ioctl` fd and bad `gettimeofday` tz pointer checks. | `tools/linux_conform.c`, `tools/qemu_linux_test.sh` | `[linux-conform] edge=OK` printed before `gap-syscalls=8 OK`; QEMU script requires both. |
+| Documentation | Updated syscall-matrix, compat/testing/status/UPDATE notes and verification sizes. | `docs/**` | `make docs-check` OK; full regression executed. |
+
 ## Implemented in this pass — native syscall rights/flags width validation
 
 | Area | Change | Key files | Verification |
@@ -452,7 +460,7 @@ make account-test
   account isolation test: OK
 
 make kernel
-  x86 BIOS kernel: 386,624 bytes (< 0x60000); initrd: 150,356 bytes;
+  x86 BIOS kernel: 386,880 bytes (< 0x60000); initrd: 150,356 bytes;
   initrd-linux: 194,816 bytes (< 192 KiB)
 
 make docs-check
