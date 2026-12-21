@@ -312,9 +312,12 @@ Next stages / partial items:
 1. Dedicated Thread objects if needed by a future ABI (Thread handles remain
    Flow-scoped IDs; private per-Thread capability tables, Flow/Group control
    capabilities and per-Thread restriction masks are implemented).
-2. Add user-space synchronization primitives and sustained SMP stress tests for
-   Parallel Flows; the deterministic 4-CPU SMP stress stage and lock-order
-   dependency checker already run in x86 4-CPU `hwtest` and arm64 boot.
+2. Extend native user-space synchronization beyond the implemented atomic
+   mutex/semaphore/condition-variable primitives (`sync.h`, cooperative
+   `thread_yield()` waits) toward blocking futex-like waits and robust
+   owner-death handling; the deterministic 4-CPU SMP stress stage, sustained
+   64-round stage and lock-order dependency checker run in x86 4-CPU `hwtest`
+   and arm64 boot.
 3. Allow finer fault policy selection per Flow/fault class.
 4. Broaden Linux compatibility syscall coverage beyond the current x86_64
    fixture set (remaining limits in `docs/compat.md`).
@@ -353,7 +356,9 @@ Next stages / partial items:
   existing process, pthread/Linux compatibility, a.out and shell pipelines
   remain green. `thread.elf` (`[thread] OK`, `abi] ... thread=OK ...`) runs in
   both the x86_64 1-CPU and arm64 4-CPU ABI suites and exercises native
-  Thread create/join/exit codes, per-Thread TLS base isolation, private
+  Thread create/join/exit codes, user-space mutex contention/serialization,
+  mutex trylock, semaphore wait/wake and condition-variable broadcast (three
+  and two worker Threads respectively), per-Thread TLS base isolation, private
   per-Thread capability-table drop/install isolation, blocked signal-mask
   inheritance/isolation/delivery and capability slot/rights restriction
   isolation with nested-Thread inheritance across scheduler switches,

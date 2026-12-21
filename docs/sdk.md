@@ -26,6 +26,7 @@ build/finte-sdk/
     service.h                    capabilities, channels/endpoints, services
     device.h                     device manager/resource wrappers
     thread.h                     native Thread, Flow and Flow-group wrappers
+    sync.h                       native user-space mutex/semaphore/condition
     unistd.h stdio.h stdlib.h string.h
   lib/
     libfinte-x86_64.a

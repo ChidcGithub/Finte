@@ -138,7 +138,9 @@ matrix.
   `thread.elf` and arm64 4-CPU SMP; the deterministic 4-CPU SMP stress stage,
   a sustained 64-round fresh-reset stage and the lock-order checker run in x86
   `hwtest` and arm64 boot, while long-duration soak/fuzz SMP stress,
-  work-stealing stress and user-space synchronization primitives remain open. Per-Thread TLS, signal
+  work-stealing stress and blocking/robust user-space synchronization remain
+  open; yield-based atomic mutex/semaphore/condition primitives are tested by
+  `thread.elf` on x86_64 and arm64. Per-Thread TLS, signal
   masks, private capability tables and capability restriction masks are
   covered by `thread.elf`, `ABI contract` and host `flow threads/fuel`;
   `linux-sigthread.elf` and `linux-threads.elf` cover x86_64 Linux

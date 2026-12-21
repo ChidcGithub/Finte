@@ -5,6 +5,7 @@
  * suspend/resume/terminate over a child Flow whose capability is transferred
  * over a channel. Runs on x86_64 and arm64 through the process ABI suite. */
 #include <thread.h>
+#include <sync.h>
 #include <service.h>
 #include <unistd.h>
 #include <stdio.h>
@@ -230,6 +231,47 @@ static void worker_tls(void *arg)
         tls_peek0() == g_tls_worker;
 }
 
+static finte_mutex_t g_sync_mutex;
+static volatile unsigned g_sync_counter;
+static finte_sem_t g_sync_sem;
+static volatile int g_sync_sem_ok;
+static finte_mutex_t g_sync_cond_mutex;
+static finte_cond_t g_sync_cond;
+static volatile int g_sync_cond_ready;
+static volatile int g_sync_cond_woken;
+
+static void worker_sync_mutex(void *arg)
+{
+    (void)arg;
+    for (unsigned i = 0; i < 60; i++) {
+        finte_mutex_lock(&g_sync_mutex);
+        unsigned next = g_sync_counter + 1u;
+        g_sync_counter = next;
+        finte_mutex_unlock(&g_sync_mutex);
+        if ((i & 3u) == 0) {
+            thread_yield();
+        }
+    }
+}
+
+static void worker_sync_sem(void *arg)
+{
+    (void)arg;
+    finte_sem_wait(&g_sync_sem);
+    g_sync_sem_ok = 1;
+}
+
+static void worker_sync_cond(void *arg)
+{
+    (void)arg;
+    finte_mutex_lock(&g_sync_cond_mutex);
+    while (!g_sync_cond_ready) {
+        finte_cond_wait(&g_sync_cond, &g_sync_cond_mutex);
+    }
+    g_sync_cond_woken++;
+    finte_mutex_unlock(&g_sync_cond_mutex);
+}
+
 static int child_send_self(int channel)
 {
     int self = flow_self_cap(CAP_RIGHT_READ | CAP_RIGHT_CONTROL |
@@ -342,6 +384,93 @@ int main(void)
           "main unblocks SIGUSR1");
     check(fuser_syscall(FINTE_SYS_SIGPROCMASK, THREAD_SIG_BLOCK, 0, 0) == 0,
           "main mask cleared");
+
+    /* User-space synchronization primitives: atomic mutex, semaphore and
+     * condition variable over cooperative Thread yields. */
+    finte_mutex_init(&g_sync_mutex);
+    check(finte_mutex_trylock(&g_sync_mutex) == 0, "mutex trylock");
+    finte_mutex_unlock(&g_sync_mutex);
+    g_sync_counter = 0;
+    void *sync_stacks[3] = {
+        alloc_stack(), alloc_stack(), alloc_stack()
+    };
+    check(sync_stacks[0] && sync_stacks[1] && sync_stacks[2],
+          "map synchronization stacks");
+    if (sync_stacks[0] && sync_stacks[1] && sync_stacks[2]) {
+        int tids[3] = { -1, -1, -1 };
+        for (int i = 0; i < 3; i++) {
+            tids[i] = thread_create(worker_sync_mutex, NULL,
+                                    sync_stacks[i]);
+            check(tids[i] > 0, "create mutex worker");
+        }
+        for (int i = 0; i < 3; i++) {
+            if (tids[i] > 0) {
+                int code = -1;
+                check(thread_join(tids[i], &code) == 0 && code == 0,
+                      "join mutex worker");
+            }
+        }
+        check(g_sync_counter == 3u * 60u, "mutex serializes increments");
+        for (int i = 0; i < 3; i++) {
+            free_stack(sync_stacks[i]);
+        }
+    }
+
+    finte_sem_init(&g_sync_sem, 1);
+    finte_sem_wait(&g_sync_sem);
+    g_sync_sem_ok = 0;
+    void *stack_sem = alloc_stack();
+    check(stack_sem != NULL, "map semaphore stack");
+    if (stack_sem) {
+        int tid = thread_create(worker_sync_sem, NULL, stack_sem);
+        check(tid > 0, "create semaphore worker");
+        for (int i = 0; i < 4; i++) {
+            thread_yield();
+        }
+        check(g_sync_sem_ok == 0, "semaphore worker waits");
+        finte_sem_post(&g_sync_sem);
+        if (tid > 0) {
+            int code = -1;
+            check(thread_join(tid, &code) == 0 && code == 0,
+                  "join semaphore worker");
+        }
+        check(g_sync_sem_ok == 1, "semaphore wake");
+        free_stack(stack_sem);
+    }
+
+    finte_mutex_init(&g_sync_cond_mutex);
+    finte_cond_init(&g_sync_cond);
+    g_sync_cond_ready = 0;
+    g_sync_cond_woken = 0;
+    void *stack_c1 = alloc_stack();
+    void *stack_c2 = alloc_stack();
+    check(stack_c1 && stack_c2, "map condition stacks");
+    if (stack_c1 && stack_c2) {
+        int c1 = thread_create(worker_sync_cond, NULL, stack_c1);
+        int c2 = thread_create(worker_sync_cond, NULL, stack_c2);
+        check(c1 > 0 && c2 > 0, "create condition workers");
+        for (int i = 0; i < 4; i++) {
+            thread_yield();
+        }
+        check(g_sync_cond_woken == 0, "condition workers wait");
+        finte_mutex_lock(&g_sync_cond_mutex);
+        g_sync_cond_ready = 1;
+        finte_cond_broadcast(&g_sync_cond);
+        finte_mutex_unlock(&g_sync_cond_mutex);
+        if (c1 > 0) {
+            int code = -1;
+            check(thread_join(c1, &code) == 0 && code == 0,
+                  "join condition worker 1");
+        }
+        if (c2 > 0) {
+            int code = -1;
+            check(thread_join(c2, &code) == 0 && code == 0,
+                  "join condition worker 2");
+        }
+        check(g_sync_cond_woken == 2, "condition broadcast wakes all");
+        free_stack(stack_c1);
+        free_stack(stack_c2);
+    }
 
     int self = flow_self_cap(CAP_RIGHT_READ | CAP_RIGHT_CONTROL |
                              CAP_RIGHT_SIGNAL | CAP_RIGHT_GRANT);

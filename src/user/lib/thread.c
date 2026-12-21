@@ -74,6 +74,11 @@ void thread_exit(int code)
     }
 }
 
+void thread_yield(void)
+{
+    (void)fuser_syscall(FINTE_SYS_YIELD, 0, 0, 0);
+}
+
 int thread_set_tls(unsigned long long base)
 {
     long r = fuser_syscall(FINTE_SYS_THREAD_SET_TLS, (long)base, 0, 0);

@@ -28,6 +28,14 @@
   multi-SMMU/>4 GiB/wider-SID/MSI validation, physical arm64 qualification
   and partial user-ABI exposure remain documented as limits.
 
+## Implemented in this pass — native user-space synchronization primitives
+
+| Area | Change | Key files | Verification |
+| --- | --- | --- | --- |
+| Userlib sync primitives | Added `sync.h`/`sync.c` implementing atomic mutex (`trylock`/`lock`/`unlock`), counting semaphore (`wait`/`post`) and sequence-based condition variable (`wait`/`signal`/`broadcast`) using `__atomic` acquire/release operations and cooperative `thread_yield()` (`FINTE_SYS_YIELD`) waits. Added `thread_yield()` to `thread.h`/`thread.c`; SDK packaging picks up the header/library automatically. | `src/user/lib/include/sync.h`, `src/user/lib/sync.c`, `src/user/lib/include/thread.h`, `src/user/lib/thread.c` | Built into both `libfinte.a` archives; `thread.elf` passes on x86_64/arm64. |
+| Cross-architecture Thread fixture | Extended `src/user/thread.c` with three mutex-contention workers (serialized increment count), mutex trylock, counting semaphore wait/wake, and two-waiter condition-variable broadcast tests. | `src/user/thread.c` | `make abi-test` / `make arm64-test`: `[thread] OK`, `thread=OK`; full regression passed. |
+| Documentation | Documented sync primitives, `thread_yield`, SDK header list and updated Thread/testing/status/UPDATE/README limits. | `docs/**`, `README.md` | `make docs-check` OK; full regression executed. |
+
 ## Implemented in this pass — Linux ring-3 descriptor width and syscall edges
 
 | Area | Change | Key files | Verification |
@@ -460,7 +468,7 @@ make account-test
   account isolation test: OK
 
 make kernel
-  x86 BIOS kernel: 386,880 bytes (< 0x60000); initrd: 150,356 bytes;
+  x86 BIOS kernel: 386,880 bytes (< 0x60000); initrd: 153,076 bytes;
   initrd-linux: 194,816 bytes (< 192 KiB)
 
 make docs-check
@@ -528,8 +536,10 @@ restart re-delegation.
   wraps every HAL spinlock; a deterministic 4-Flow/8-Thread 4-CPU stage and a
   sustained 64-round fresh-reset stage cover blocking channels, arenas,
   capability churn, page allocation/free and AP parking/quiescence in x86
-  4-CPU `hwtest` and arm64 boot. Long-duration soak/fuzz stress,
-  fork/sleep/migration stress and user-space CPU stress remain open.
+  4-CPU `hwtest` and arm64 boot. Yield-based native mutex/semaphore/condition
+  primitives are available in `sync.h` and tested across Threads; long-duration
+  soak/fuzz stress, fork/sleep/migration stress and user-space CPU stress
+  remain open.
 - **User-space service architecture:** the native init/service supervisor
   (`T4.1`) and user-space filesystem service (`T4.2`) are implemented with
   capability bundles, policy input, service start/restart/stop,

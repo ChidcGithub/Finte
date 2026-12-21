@@ -2,6 +2,23 @@
 
 Short notes only. GitHub releases carry the per-commit changes.
 
+## 2026-12-21 — native user-space synchronization primitives
+
+- Added `src/user/lib/include/sync.h` and `src/user/lib/sync.c` to the shared
+  freestanding library (x86_64 and arm64, automatically packaged in the SDK):
+  atomic acquire/release `finte_mutex_t` (`init`/`trylock`/`lock`/`unlock`),
+  counting `finte_sem_t` (`init`/`wait`/`post`) and sequence-based
+  `finte_cond_t` (`init`/`wait`/`signal`/`broadcast`). Wait loops call the new
+  `thread_yield()` wrapper (`FINTE_SYS_YIELD`) so sibling Threads make progress
+  on single-CPU and multi-CPU Flows without kernel futex changes.
+- Extended `thread.elf` on both architectures to verify mutex trylock and
+  serialized concurrent increments across three worker Threads, counting
+  semaphore wait/wake, and condition-variable broadcast waking two waiters.
+- Updated userlib/SDK/Thread/testing/status/README docs. Verified `make test`
+  32 passed; `make abi-test` and `make arm64-test` pass with `[thread] OK`;
+  full regression passes; kernel 386,880 bytes (<0x60000), native initrd
+  153,076 bytes, initrd-linux 194,816 bytes (<192 KiB).
+
 ## 2026-12-16 — Linux ring-3 descriptor width, lseek/clock/ioctl edge semantics
 
 - Hardened Linux ring-3 fd handling against 64→32-bit truncation: `close`,

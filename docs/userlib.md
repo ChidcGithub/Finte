@@ -25,7 +25,8 @@ The public headers live in `src/user/lib/include/`:
 | `finte_abi.h` | Native ABI v1.0 constants, frozen `FINTE_SYS_*` numbers, `FINTE_ABI_FEATURE_*`, `finte_abi_info_t`, `finte_abi_query`, `finte_abi_query_ex`, `finte_abi_require` |
 | `service.h` | `service_register`, `service_register_rights`, `service_lookup`, `service_unregister`, `service_audit`, `channel_create`, `channel_create_pair`, `channel_close`, `chan_info`, tagged/untagged `ipc_*`/`cap_*`, combined message+cap receive (`ipc_recv_tag_cap`), `cap_drop`, `cap_mask_type`, FS helpers (`fs_ns_root`, `fs_open_cap`, `fs_open_cap_as`, `fs_stat_cap`, `fs_rename_cap`, `fs_unlink_cap`, `fs_resolve_cap`, `fd_from_cap`), namespace composition (`ns_compose`), FS-service bind (`fs_bind`), FS/device/Flow/Flow-group cap types and rights constants |
 | `device.h` | device manager/resource wrappers (`device_count`, `device_info`, `device_claim`, `device_mmio_map`, `device_dma_alloc`, `device_queue_alloc`, `device_irq_bind`, `device_irq_ack`, `device_fault_info`, `device_release`, `device_reset`) |
-| `thread.h` | native Thread/Flow/Flow-group wrappers (`thread_create`, `thread_join`, `thread_exit`, `thread_set_tls`, `thread_get_tls`, `flow_self_cap`, `flow_info_cap`, `flow_suspend_cap`, `flow_resume_cap`, `flow_terminate_cap`, `flow_group_create/add/remove/count/suspend/resume/terminate`) |
+| `thread.h` | native Thread/Flow/Flow-group wrappers (`thread_create`, `thread_join`, `thread_exit`, `thread_yield`, `thread_set_tls`, `thread_get_tls`, `flow_self_cap`, `flow_info_cap`, `flow_suspend_cap`, `flow_resume_cap`, `flow_terminate_cap`, `flow_group_create/add/remove/count/suspend/resume/terminate`) |
+| `sync.h` | user-space synchronization primitives for sibling Threads sharing a Flow: atomic acquire/release `finte_mutex_t` (`finte_mutex_init`/`trylock`/`lock`/`unlock`), counting `finte_sem_t` (`init`/`wait`/`post`), and `finte_cond_t` (`init`/`wait`/`signal`/`broadcast`); waits call `thread_yield()` and are process-local |
 
 `src/user/lib/crt0.c` provides `_start`, reads the native argv stack,
 calls `int main(int argc, char **argv)`, flushes output, and exits with
@@ -75,7 +76,11 @@ without pulling any library members.
   `lseek` 6, `mmap` 7, `munmap` 8, `fork` 9, `kill` 11, `exec_args` 20,
   `pipe` 21, `sync` 22, `dup` 32, `dup2` 33, `cap_drop` 34,
   `cap_mask_type` 35, `getpid` 39, `waitpid` 40, `_exit` 60 and the
-  Flow/Thread/Flow-group/TLS verbs `223-229`/`231-239`/`256` in `thread.h`.
+  Flow/Thread/Flow-group/TLS verbs `223-229`/`231-239`/`256` in `thread.h`;
+  `thread_yield()` uses syscall 202. User-space `sync.h` mutexes, semaphores and
+  condition variables use atomic acquire/release operations and cooperative
+  `thread_yield()` wait loops; they are non-recursive, process-local and are
+  not robust if a Thread terminates while holding a lock (future work).
 - Path helpers (`open`, file-backed stat, and program loading through
   `exec_args`) require a resource-bound namespace capability with
   `FINTE_R_READ` / `FINTE_R_WRITE` in the process Flow. A namespace capability
