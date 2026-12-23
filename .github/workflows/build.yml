@@ -96,6 +96,10 @@ jobs:
           ./build/finte selfcheck
       - name: Check documentation governance and consistency
         run: make docs-check
+      - name: Run x86 BIOS CLI boot test
+        run: make qemu-test
+      - name: Run x86 UEFI CLI boot test
+        run: make qemu-uefi-test
       - name: Run Linux static musl test
         run: make linux-test
       - name: Run multi-user account test

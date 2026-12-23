@@ -84,8 +84,9 @@ Local image validation also covers:
 - arm64 ISO boot under AAVMF;
 - arm64 IMG boot under AAVMF.
 
-These image boot checks are currently manual/local, not part of the default CI
-matrix.
+`make qemu-test` (x86 BIOS CLI/image boot) and `make qemu-uefi-test` (x86 UEFI
+CLI/image boot) run in CI; the release ISO/IMG boot variants above remain
+manual/local checks.
 
 ## 4. Cross-architecture matrix
 

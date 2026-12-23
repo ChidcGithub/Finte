@@ -2,6 +2,15 @@
 
 Short notes only. GitHub releases carry the per-commit changes.
 
+## 2026-12-23 — CI workflow alignment
+
+- Fixed `build-win.bat` to compile the current host source set (`ramfs.c`,
+  `lockdep.c` and `stress.c` were missing, which broke the Windows CI link).
+- Added `make qemu-test` and `make qemu-uefi-test` steps to
+  `.github/workflows/build.yml`, matching the documented integration test
+  layer; updated testing docs to distinguish CI CLI/image boot checks from
+  manual ISO/IMG media checks.
+
 ## 2026-12-21 — native user-space synchronization primitives
 
 - Added `src/user/lib/include/sync.h` and `src/user/lib/sync.c` to the shared

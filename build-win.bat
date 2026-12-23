@@ -37,8 +37,9 @@ if not exist "%CLANGCL%" set "CLANGCL=clang-cl"
     src\compat\compat_runtime.c src\compat\linux_persona.c src\compat\linux_x86_64.c ^
     src\platform\platform.c src\platform\fdt.c src\platform\acpi.c ^
     src\core\demo.c src\compat\linux_guest.c src\core\selftest.c src\core\initrd.c ^
-    src\core\disk.c src\core\lfc1.c src\core\ext4.c src\core\ntfs.c src\core\fat.c ^
-    src\core\file.c src\core\lock.c src\core\net.c src\core\account.c ^
+    src\core\disk.c src\core\lfc1.c src\core\ext4.c src\core\ntfs.c src\core\ramfs.c ^
+    src\core\fat.c src\core\file.c src\core\lock.c src\core\lockdep.c ^
+    src\core\stress.c src\core\net.c src\core\account.c ^
     src\core\cas.c src\core\ansi.c src\core\watchdog.c src\core\bootinfo.c src\core\pmm.c ^
     src\core\process.c src\core\service.c ^
     src\host\hal_host.c src\host\blk_host.c src\host\process_host.c ^
