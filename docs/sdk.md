@@ -27,6 +27,9 @@ build/finte-sdk/
     device.h                     device manager/resource wrappers
     thread.h                     native Thread, Flow and Flow-group wrappers
     sync.h                       native user-space mutex/semaphore/condition
+    finter/finterc.py            Finter AOT compiler (x86_64 + aarch64 ELF64)
+    finter/finter.md             Finter language and compiler reference
+    finter/examples/*.finter     Finter source examples
     unistd.h stdio.h stdlib.h string.h
   lib/
     libfinte-x86_64.a

@@ -28,6 +28,14 @@
   multi-SMMU/>4 GiB/wider-SID/MSI validation, physical arm64 qualification
   and partial user-ABI exposure remain documented as limits.
 
+## Implemented in this pass — Finter programming language and AOT compiler
+
+| Area | Change | Key files | Verification |
+| --- | --- | --- | --- |
+| Finter language and compiler | Added the Finter language (`fn`, `bind`, `when`/`else`, `while`, `repeat`, `say`/`emit`, `return`, expressions, strings, 62-bit integers, booleans, recursion) and `tools/finterc.py`, a pure-Python AOT compiler emitting native ELF64 machine code for x86_64 and arm64 using Finte syscalls (`WRITE_FD` 14/`EXIT` 60). Generated ELFs are static stripped `ET_EXEC` binaries with a generated print runtime and stack calling convention; no interpreter/VM. Added `docs/finter.md` and `examples/finter/{demo,hello,fizzbuzz}.finter`. | `tools/finterc.py`, `docs/finter.md`, `examples/finter/*` | `make finter` produces `build/finter.elf` (5.8 KB x86_64) and `build/arm64/finter.elf`; both recognized as ELF64 static stripped executables. |
+| Finte OS integration | Standard x86_64/arm64 initrds include compiled `finter.elf`; `finte_proc_abi_test()` runs it as a stage and reports `finter=OK`; the x86 shell exposes `finter`; `make finter-test` runs ABI/arm64/CLI QEMU tests. Packaged compiler/governance/examples in the SDK manifest under `finter/`. | `Makefile`, `src/core/process.c`, `src/arch/x86_64/shell.c`, `tools/qemu_*.sh`, `tools/mksdk.py` | `make abi-test` / `make arm64-test` log `[finter] compiled and running`, `[finter] OK`, `finter=OK`, `abi: PASS`; `make qemu-test` runs shell `finter` and checks marker. |
+| Documentation | Added language/compiler reference, Finter status/update notes, SDK/userlib references and docs-gate requirement. | `docs/finter.md`, `README.md`, `docs/**` | `make docs-check` OK; full regression passed. |
+
 ## Implemented in this pass — native user-space synchronization primitives
 
 | Area | Change | Key files | Verification |
@@ -322,7 +330,8 @@ make abi-test
   [abi] ... fdtab=OK ... cap=OK service=OK ... dyn=OK libc=OK ...
   [conform] edges=OK
   [conform] matrix=101 arch=x86_64 OK
-  abi] ... conform=OK ... thread=OK ...
+  [finter] compiled and running / [finter] OK
+  abi] ... conform=OK finter=OK thread=OK ...
   abi: PASS
 
 make arm64-test
@@ -334,6 +343,7 @@ make arm64-test
   arm64 smp stress sustained: rounds=64 flows=256 workers=512 roundtrips=6144 messages=12288 allocs=12288 caps=12288 pages=12288 cpus=4 lockdep=OK status=OK
   [conform] edges=OK
   [conform] matrix=101 arch=arm64 OK
+  [finter] compiled and running / [finter] OK
   [thread] OK / [init] abi=OK / [init] PASS / arm64 user: init.elf PASS
   arm64 compat: persona=supported linux-elf=unsupported a.out32=unsupported guard=OK
   arm64 abi: PASS
@@ -399,6 +409,7 @@ make qemu-test
   [hw] selfcheck=OK sections=9 checks=435 failures=0
   [hw] smp stress=OK flows=4 workers=8 roundtrips=96 messages=192 allocs=192 caps=192 pages=192 cpus=4 lockdep=OK
   [hw] smp sustained=OK rounds=64 flows=256 workers=512 roundtrips=6144 messages=12288 allocs=12288 caps=12288 pages=12288 cpus=4 lockdep=OK
+  shell `finter`: [finter] compiled and running / [finter] OK
   [hw] PASS
 
 make qemu-uefi-test
@@ -468,8 +479,12 @@ make account-test
   account isolation test: OK
 
 make kernel
-  x86 BIOS kernel: 386,880 bytes (< 0x60000); initrd: 153,076 bytes;
+  x86 BIOS kernel: 387,200 bytes (< 0x60000); initrd: 158,960 bytes;
   initrd-linux: 194,816 bytes (< 192 KiB)
+
+make finter
+  finterc: examples/finter/demo.finter -> build/finter.elf (x86_64)
+  finterc: examples/finter/demo.finter -> build/arm64/finter.elf (arm64)
 
 make docs-check
   docs consistency check: OK

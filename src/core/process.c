@@ -8256,43 +8256,45 @@ int finte_proc_abi_test(void)
         finte_as_unref(as);
     }
     int abi = finte_usermode_run("abi.elf");
-    hal_console_write("[abi] stage fd/mmap done\n", 26);
+    hal_console_write("[abi] stage fd/mmap done\n", 25);
     int conform_rc = finte_usermode_run("conform.elf");
-    hal_console_write("[abi] stage conform done\n", 27);
+    hal_console_write("[abi] stage conform done\n", 25);
+    int finter_rc = finte_usermode_run("finter.elf");
+    hal_console_write("[abi] stage finter done\n", 24);
     int thread_rc = finte_usermode_run("thread.elf");
-    hal_console_write("[abi] stage thread done\n", 25);
+    hal_console_write("[abi] stage thread done\n", 24);
     int fork_rc = finte_usermode_run("fork.elf");
-    hal_console_write("[abi] stage fork done\n", 23);
+    hal_console_write("[abi] stage fork done\n", 22);
     int wait_rc = finte_usermode_run("wait.elf");
-    hal_console_write("[abi] stage wait done\n", 23);
+    hal_console_write("[abi] stage wait done\n", 22);
     int cow_rc = finte_usermode_run("cow.elf");
-    hal_console_write("[abi] stage cow done\n", 22);
+    hal_console_write("[abi] stage cow done\n", 21);
     int filemap_rc = finte_usermode_run("filemap.elf");
-    hal_console_write("[abi] stage filemap done\n", 26);
+    hal_console_write("[abi] stage filemap done\n", 25);
     int exec_rc = finte_usermode_run("exec.elf");
-    hal_console_write("[abi] stage exec done\n", 23);
+    hal_console_write("[abi] stage exec done\n", 22);
     int sig_rc = proc_signal_test();
-    hal_console_write("[abi] stage signal done\n", 25);
+    hal_console_write("[abi] stage signal done\n", 24);
     int sigset_rc = finte_usermode_run("sigset.elf");
-    hal_console_write("[abi] stage sigset done\n", 25);
+    hal_console_write("[abi] stage sigset done\n", 24);
     int job_rc = finte_usermode_run("job.elf");
-    hal_console_write("[abi] stage job done\n", 22);
+    hal_console_write("[abi] stage job done\n", 21);
     int pgroup_rc = finte_usermode_run("pgroup.elf");
-    hal_console_write("[abi] stage pgroup done\n", 25);
+    hal_console_write("[abi] stage pgroup done\n", 24);
     int alarm_rc = finte_usermode_run("alarm.elf");
-    hal_console_write("[abi] stage alarm done\n", 24);
+    hal_console_write("[abi] stage alarm done\n", 23);
     int cputime_rc = finte_usermode_run("cputimer.elf");
-    hal_console_write("[abi] stage cputime done\n", 26);
+    hal_console_write("[abi] stage cputime done\n", 25);
     int fdtab_rc = finte_usermode_run_role("fdtab.elf", 0, 0,
                                            FPROC_ROLE_ADMIN, 0, NULL);
-    hal_console_write("[abi] stage fdtab done\n", 24);
+    hal_console_write("[abi] stage fdtab done\n", 23);
     int vm_rc = finte_usermode_run_role("vm.elf", 0, 0,
                                         FPROC_ROLE_ADMIN, 0, NULL);
-    hal_console_write("[abi] stage vm done\n", 21);
+    hal_console_write("[abi] stage vm done\n", 20);
     int cap_rc = proc_cap_test();
-    hal_console_write("[abi] stage cap done\n", 22);
+    hal_console_write("[abi] stage cap done\n", 21);
     int svc_rc = proc_service_test();
-    hal_console_write("[abi] stage service done\n", 26);
+    hal_console_write("[abi] stage service done\n", 25);
     int bad_rc = finte_usermode_run("bad.elf");
     int dyn_rc = finte_usermode_run("dyn.elf");
     int libc_rc = finte_usermode_run_role("libc.elf", 0, 0,
@@ -8325,13 +8327,14 @@ int finte_proc_abi_test(void)
 
     char buf[512];
     int n = finte_format(buf, sizeof(buf),
-                         "[abi] space=%s user=%s conform=%s thread=%s fork=%s "
-                         "wait=%s cow=%s filemap=%s exec=%s signal=%s "
+                         "[abi] space=%s user=%s conform=%s finter=%s thread=%s "
+                         "fork=%s wait=%s cow=%s filemap=%s exec=%s signal=%s "
                          "sigset=%s job=%s pgroup=%s alarm=%s cputime=%s "
                          "fdtab=%s vm=%s cap=%s service=%s bad=%s dyn=%s "
                          "libc=%s churn=%s blocked=%s\n",
                          ok_str(space_ok), ok_str(abi == 0),
-                         ok_str(conform_rc == 0), ok_str(thread_rc == 0),
+                         ok_str(conform_rc == 0), ok_str(finter_rc == 0),
+                         ok_str(thread_rc == 0),
                          ok_str(fork_rc == 0), ok_str(wait_rc == 0),
                          ok_str(cow_rc == 0), ok_str(filemap_rc == 0),
                          ok_str(exec_rc == 0), ok_str(sig_rc == 0),
@@ -8346,7 +8349,8 @@ int finte_proc_abi_test(void)
         hal_console_write(buf, (size_t)n);
     }
     hal_watchdog_resume();
-    return (space_ok && abi == 0 && conform_rc == 0 && thread_rc == 0 &&
+    return (space_ok && abi == 0 && conform_rc == 0 && finter_rc == 0 &&
+            thread_rc == 0 &&
             fork_rc == 0 && wait_rc == 0 && cow_rc == 0 &&
             filemap_rc == 0 && exec_rc == 0 && sig_rc == 0 &&
             sigset_rc == 0 && job_rc == 0 && pgroup_rc == 0 &&

@@ -30,6 +30,7 @@ required = [
     "docs/abi.md",
     "docs/compat.md",
     "docs/sdk.md",
+    "docs/finter.md",
     "docs/services.md",
     "docs/bootloader.md",
     "docs/building.md",
@@ -74,6 +75,7 @@ for ref in [
     "docs/hardware-validation.md",
     "docs/architecture/implementation-status.md",
     "docs/fnka/README.md",
+    "docs/finter.md",
 ]:
     if ref not in readme:
         fail(f"README.md does not reference {ref}")

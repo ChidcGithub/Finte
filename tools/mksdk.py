@@ -25,6 +25,8 @@ def main() -> int:
     (out / "linker").mkdir()
     (out / "examples").mkdir()
     (out / "docs").mkdir()
+    (out / "finter").mkdir()
+    (out / "finter" / "examples").mkdir()
 
     version = "unknown"
     vf = Path(args.version_file)
@@ -55,6 +57,11 @@ def main() -> int:
     shutil.copy2(ROOT / "docs/sdk.md", out / "docs/sdk.md")
     shutil.copy2(ROOT / "docs/abi.md", out / "docs/abi.md")
     shutil.copy2(ROOT / "docs/userlib.md", out / "docs/userlib.md")
+    shutil.copy2(ROOT / "docs/finter.md", out / "docs/finter.md")
+    shutil.copy2(ROOT / "docs/finter.md", out / "finter/finter.md")
+    shutil.copy2(ROOT / "tools/finterc.py", out / "finter/finterc.py")
+    for ex in sorted((ROOT / "examples/finter").glob("*.finter")):
+        shutil.copy2(ex, out / "finter/examples" / ex.name)
     shutil.copy2(ROOT / "sdk/README.md", out / "README.md")
 
     manifest = {
@@ -73,6 +80,12 @@ def main() -> int:
             "aarch64": "linker/user_arm64.ld",
         },
         "examples": sorted(p.name for p in (out / "examples").glob("*.c")),
+        "finter": {
+            "compiler": "finter/finterc.py",
+            "documentation": "finter/finter.md",
+            "examples": sorted(p.name for p in
+                               (out / "finter/examples").glob("*.finter")),
+        },
     }
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     (out / "ABI_VERSION").write_text("1.0\n")

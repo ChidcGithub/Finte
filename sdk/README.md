@@ -2,7 +2,8 @@
 
 This directory contains the SDK example source; `make sdk` assembles the
 complete SDK tree under `build/finte-sdk/` with public headers, x86_64/AArch64
-`libfinte` archives, linker scripts, examples and ABI docs.
+`libfinte` archives, linker scripts, examples, ABI docs and the Finter
+ahead-of-time compiler (`finter/finterc.py`), language reference and examples.
 
 Quick start:
 

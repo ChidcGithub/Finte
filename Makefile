@@ -103,6 +103,7 @@ ARM64_OBJ := $(patsubst %.c,$(BUILD)/arm64/obj/%.o,$(ARM64_SRC)) \
              $(BUILD)/arm64/obj/src/arch/arm64/initrd_blob.o
 
 .PHONY: all host kernel kernel-elf image uefi bootloader initrd test selfcheck \
+        finter finter-test \
         bench demo compat docs-check qemu qemu-uefi qemu-uefi-test qemu-kernel qemu-test \
         disk-image disk-test qemu-disk-test qemu-uefi-disk-test \
         qemu-uefi-disk-iommu-test journal-test \
@@ -160,10 +161,26 @@ $(BUILD)/arm64/libsvc.so: src/user/libsvc.c src/user/libsvc_arm64.ld
 	$(ARM64_LD) -shared -nostdlib -T src/user/libsvc_arm64.ld \
 	  -o $@ $(BUILD)/arm64/libsvc.o
 
+$(BUILD)/finter.elf: examples/finter/demo.finter tools/finterc.py
+	@mkdir -p $(BUILD)
+	$(PYTHON) tools/finterc.py --arch x86_64 -o $@ $<
+
+$(BUILD)/arm64/finter.elf: examples/finter/demo.finter tools/finterc.py
+	@mkdir -p $(BUILD)/arm64
+	$(PYTHON) tools/finterc.py --arch arm64 -o $@ $<
+
+finter: $(BUILD)/finter.elf $(BUILD)/arm64/finter.elf
+	@echo "Finter compiler outputs: $(BUILD)/finter.elf $(BUILD)/arm64/finter.elf"
+
+finter-test: abi-test arm64-test qemu-test
+	@echo "Finter compiler and compiled programs verified on x86_64 and arm64"
+
 $(BUILD)/arm64/initrd.bin: $(wildcard src/ramdisk/*) $(ARM64_USER_ELF) \
+                           $(BUILD)/arm64/finter.elf \
                            $(BUILD)/arm64/libsvc.so tools/mkinitrd.py
 	$(PYTHON) tools/mkinitrd.py --dir src/ramdisk --out $@ \
 	  $(foreach p,$(USER_PROGS),--extra $(p).elf=$(BUILD)/arm64/$(p).elf) \
+	  --extra finter.elf=$(BUILD)/arm64/finter.elf \
 	  --extra libsvc.so=$(BUILD)/arm64/libsvc.so
 
 $(BUILD)/arm64/initrd_blob.c: $(BUILD)/arm64/initrd.bin tools/mkbinarray.py
@@ -179,10 +196,12 @@ $(BUILD)/finte-arm64.elf: $(ARM64_OBJ) src/arch/arm64/kernel.ld
 # Dedicated arm64 SMMUv3 driver-host kernel: embed the driver policy marker so
 # init runs the ring-3 edu driver host under QEMU virt,highmem=off,iommu=smmuv3.
 $(BUILD)/arm64/initrd-driver.bin: $(wildcard src/ramdisk/*) $(ARM64_USER_ELF) \
+                                  $(BUILD)/arm64/finter.elf \
                                   $(BUILD)/arm64/libsvc.so \
                                   $(BUILD)/use-driver-policy.marker tools/mkinitrd.py
 	$(PYTHON) tools/mkinitrd.py --dir src/ramdisk --out $@ \
 	  $(foreach p,$(USER_PROGS),--extra $(p).elf=$(BUILD)/arm64/$(p).elf) \
+	  --extra finter.elf=$(BUILD)/arm64/finter.elf \
 	  --extra libsvc.so=$(BUILD)/arm64/libsvc.so \
 	  --extra use-driver-policy=$(BUILD)/use-driver-policy.marker
 
@@ -222,7 +241,7 @@ arm64-test: arm64 $(BUILD)/disk-test.img $(BUILD)/swap.img
 	    grep -q "arm64 procs: PASS" $(BUILD)/arm64.log && \
 	    grep -q "arm64 abi: PASS" $(BUILD)/arm64.log && \
 	    grep -q "arm64 compat: persona=supported linux-elf=unsupported a.out32=unsupported guard=OK" $(BUILD)/arm64.log && \
-	    grep -Fq "abi] space=OK user=OK conform=OK thread=OK fork=OK wait=OK cow=OK filemap=OK exec=OK signal=OK sigset=OK job=OK pgroup=OK alarm=OK cputime=OK fdtab=OK vm=OK cap=OK service=OK bad=OK dyn=OK libc=OK churn=OK blocked=OK" $(BUILD)/arm64.log && \
+	    grep -Fq "abi] space=OK user=OK conform=OK finter=OK thread=OK fork=OK wait=OK cow=OK filemap=OK exec=OK signal=OK sigset=OK job=OK pgroup=OK alarm=OK cputime=OK fdtab=OK vm=OK cap=OK service=OK bad=OK dyn=OK libc=OK churn=OK blocked=OK" $(BUILD)/arm64.log && \
 	    grep -Fq "[conform] edges=OK" $(BUILD)/arm64.log && \
 	    grep -Fq "[conform] matrix=101 arch=arm64 OK" $(BUILD)/arm64.log && \
 	    grep -Fq "procs] ipc=OK isolation=OK shm=OK arena=OK time=OK preempt=OK fault=OK" $(BUILD)/arm64.log; then \
@@ -457,10 +476,11 @@ $(BUILD)/uefi/BOOTX64.EFI: $(BUILD)/uefi/loader.obj \
 	  /nodefaultlib /out:$@ $^
 
 $(BUILD)/initrd.bin: $(wildcard src/ramdisk/*) $(USER_ELF) \
-                     $(BUILD)/libsvc.so tools/mkinitrd.py
+                     $(BUILD)/finter.elf $(BUILD)/libsvc.so tools/mkinitrd.py
 	@mkdir -p $(BUILD)
 	$(PYTHON) tools/mkinitrd.py --dir src/ramdisk --out $@ \
 	  $(foreach p,$(USER_PROGS),--extra $(p).elf=$(BUILD)/$(p).elf) \
+	  --extra finter.elf=$(BUILD)/finter.elf \
 	  --extra libsvc.so=$(BUILD)/libsvc.so
 
 $(BUILD)/libsvc.so: src/user/libsvc.c src/user/libsvc_x86.ld

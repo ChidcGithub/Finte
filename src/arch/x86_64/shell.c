@@ -1469,6 +1469,17 @@ static void cmd_wc(const sh_ctx_t *ctx)
     }
 }
 
+static void cmd_finter(const sh_ctx_t *ctx)
+{
+    (void)ctx;
+    sh_sync();
+    int rc = finte_usermode_run_as("finter.elf", finte_account_uid(),
+                                   finte_account_gid());
+    if (rc != 0) {
+        sh_printf("finter: %s\n", finte_disk_error(rc));
+    }
+}
+
 static void cmd_ucat(const sh_ctx_t *ctx)
 {
     const char *name = sh_arg(ctx, 1);
@@ -1991,6 +2002,7 @@ static const sh_command_t sh_command_table[] = {
     { "df", "filesystem usage", cmd_df },
     { "disks", "list block devices", cmd_disks },
     { "echo", "print text", cmd_echo },
+    { "finter", "run the compiled Finter language demo", cmd_finter },
     { "fsinfo", "filesystem details", cmd_fsinfo },
     { "halt", "halt the CPU", cmd_halt },
     { "head", "first lines of a file", cmd_head },

@@ -2,6 +2,37 @@
 
 Short notes only. GitHub releases carry the per-commit changes.
 
+## 2026-12-27 — Finter language and compiler
+
+- Added the **Finter** programming language: a small, unique, block-ended
+  (`fn`/`bind`/`when`/`else`/`while`/`repeat`/`say`/`emit`/`end`) language
+  documented in `docs/finter.md`. It supports 62-bit signed integers, strings,
+  booleans, arithmetic/comparison/logical expressions, recursion, conditionals,
+  loops, repeat, functions and native console output.
+- Added `tools/finterc.py`, an ahead-of-time Finter compiler producing native
+  stripped ELF64 `ET_EXEC` machine-code executables for x86_64 and arm64. It
+  emits assembly with direct Finte syscalls (`WRITE_FD` 14, `EXIT` 60), a
+  self-contained integer/string print runtime, stack calling convention, and
+  compiles with the Finte toolchain (`cc`/`ld` or `clang`/aarch64-linux-gnu-ld`);
+  no interpreter/VM is used at runtime.
+- Added examples `examples/finter/demo.finter`, `hello.finter`,
+  `fizzbuzz.finter`; the demo exercises recursion/fibonacci, loops, repeat,
+  arithmetic, comparisons, short-circuit logic and strings and returns 0 iff all
+  checks pass.
+- Integrated compiled `finter.elf` into standard x86_64/arm64 initrds and the
+  native process ABI suite on both architectures (`[finter] compiled and
+  running`, `[finter] OK`, `finter=OK` summary field, stage marker); added x86
+  shell command `finter`, `make finter`/`make finter-test`, and packaged the
+  compiler/docs/examples in the SDK (`finter/finterc.py`, `finter/finter.md`,
+  `finter/examples/*.finter`).
+- Fixed ABI stage console writes to use exact string lengths (removing stray
+  NUL/extra bytes from stage log lines).
+- Verified `make finter` compiles both targets; `make abi-test`, `arm64-test`,
+  `qemu-test` execute the compiled Finter ELF and print `[finter] OK` / include
+  `finter=OK`; SDK packaging includes Finter (`make sdk` manifest verified);
+  full regression passes; kernel 387,200 bytes (<0x60000), native initrd
+  158,960 bytes, initrd-linux 194,816 bytes (<192 KiB).
+
 ## 2026-12-23 — CI workflow alignment
 
 - Fixed `build-win.bat` to compile the current host source set (`ramfs.c`,

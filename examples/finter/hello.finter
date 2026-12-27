@@ -1,0 +1,5 @@
+# Small Finter hello program.
+fn main()
+    say "Hello from Finter"
+    return 0
+end

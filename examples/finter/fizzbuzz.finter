@@ -1,0 +1,21 @@
+# Finter FizzBuzz: compact when/else/while/mod syntax.
+fn main()
+    bind i = 1
+    while i <= 15
+        when i % 15 == 0
+            say "FizzBuzz"
+        else
+            when i % 3 == 0
+                say "Fizz"
+            else
+                when i % 5 == 0
+                    say "Buzz"
+                else
+                    say i
+                end
+            end
+        end
+        i = i + 1
+    end
+    return 0
+end
