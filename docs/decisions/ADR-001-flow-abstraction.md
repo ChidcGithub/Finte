@@ -1,6 +1,6 @@
 # ADR-001: Flow and Thread abstraction
 
-- **Status:** Accepted architecture direction; core model implemented (v0.0.2), native user ABI partial
+- **Status:** Accepted architecture direction; core model implemented (v0.0.3), native user ABI partial
 - **Date:** 2026-12-15
 - **Related:** [Flow contract](../fnka/concepts/flow.md), [Thread contract](../fnka/concepts/thread.md), [Architecture assessment](../architecture/assessment-and-plan.md)
 

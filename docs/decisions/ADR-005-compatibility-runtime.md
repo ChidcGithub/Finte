@@ -1,6 +1,6 @@
 # ADR-005: Compatibility runtime boundary and architecture policy
 
-- **Status:** Accepted architecture direction; implementation partial (v0.0.2, T5.2)
+- **Status:** Accepted architecture direction; implementation partial (v0.0.3, T5.2)
 - **Date:** 2026-12-16
 - **Related:** [Linux compatibility](../compat.md), [Capability contract](../fnka/concepts/capability.md), [Kernel boundary](../fnka/kernel/kernel-boundary.md), [Security model](../fnka/security/security-model.md), [Architecture assessment](../architecture/assessment-and-plan.md)
 

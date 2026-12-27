@@ -3,7 +3,7 @@
 The native SDK packages the **Finte Native ABI v1.0** headers, freestanding
 library (`libfinte.a` for both architectures), linker scripts, example source
 and ABI documentation. The native ABI version (`1.0`) is independent of the
-kernel release version (currently `0.0.2`); the kernel release is reported
+kernel release version (currently `0.0.3`); the kernel release is reported
 separately in `finte_abi_info_t.kernel_version`.
 
 ## Building the SDK

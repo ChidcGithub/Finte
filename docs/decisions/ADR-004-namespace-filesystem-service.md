@@ -1,6 +1,6 @@
 # ADR-004: Namespace-bound filesystem authority and user-space filesystem service
 
-- **Status:** Accepted architecture direction; implementation in progress (v0.0.2, T4.1/T4.2)
+- **Status:** Accepted architecture direction; implementation in progress (v0.0.3, T4.1/T4.2)
 - **Date:** 2026-12-16
 - **Implementation note:** composite mount namespace views (`NS_COMPOSE`,
   `FS_RESOLVE`, per-mount rights), policy `view`/`mount` syntax in

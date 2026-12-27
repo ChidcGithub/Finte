@@ -2,6 +2,21 @@
 
 Short notes only. GitHub releases carry the per-commit changes.
 
+## 2026-12-27 — 0.0.3
+- Version bumped to 0.0.3.
+- Finter programming language, ahead-of-time compiler for x86_64/arm64, native
+  initrd/ABI/shell integration, SDK packaging and examples.
+- Native user-space mutex/semaphore/condition primitives (`sync.h`) and
+  `thread_yield()`.
+- Native/Linux syscall argument-width, fault, rollback and edge hardening plus
+  cross-architecture conformance/edge probes.
+- Sustained 64-round 4-CPU SMP stress/lockdep stage and scheduler
+  AP-parking/timer-preemption fixes.
+- CI workflow alignment: Windows host source list and QEMU CLI integration
+  tests.
+- Version references across README/docs/tests and release-tag helper updated
+  for 0.0.3.
+
 ## 2026-12-27 — Finter language and compiler
 
 - Added the **Finter** programming language: a small, unique, block-ended

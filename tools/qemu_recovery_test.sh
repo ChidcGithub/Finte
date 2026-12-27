@@ -30,7 +30,7 @@ if ! grep -q "UEFI: recovery kernel" "$LOG"; then
     tail -30 "$LOG"
     exit 1
 fi
-if ! grep -q "Finte (base) 0.0.2" "$LOG"; then
+if ! grep -q "Finte (base) 0.0.3" "$LOG"; then
     echo "recovery test: recovery kernel did not reach the shell"
     tail -30 "$LOG"
     exit 1

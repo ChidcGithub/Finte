@@ -1,6 +1,6 @@
 # ADR-003: Hybrid driver model
 
-- **Status:** Accepted architecture direction; implementation partial (v0.0.2)
+- **Status:** Accepted architecture direction; implementation partial (v0.0.3)
 - **Date:** 2026-12-15
 - **Implementation note (T4.3/T5.3):** the kernel device registry/manager now
   provides explicit `MMIO`/`IRQ`/`DMA`/`QUEUE`/`RESET` device capability grants

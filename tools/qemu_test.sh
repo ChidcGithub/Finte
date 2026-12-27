@@ -26,10 +26,10 @@ if grep -q "pipeline=OK" build/cli.log &&
    grep -Eq "\[hw\] smp stress=OK flows=4 workers=8 roundtrips=96 messages=192 allocs=192 caps=192 pages=192 cpus=[2-9] lockdep=OK" build/cli.log &&
    grep -Eq "\[hw\] smp sustained=OK rounds=64 flows=256 workers=512 roundtrips=6144 messages=12288 allocs=12288 caps=12288 pages=12288 cpus=[2-9] lockdep=OK" build/cli.log &&
    grep -Eq "\[post\] lockdep: locks=[1-9][0-9]* acquired=[1-9][0-9]* violations=0 self-test=OK" build/cli.log &&
-   grep -q "Finte 0.0.2" build/cli.log &&
-   grep -q "Finte (base) 0.0.2" build/cli.log; then
+   grep -q "Finte 0.0.3" build/cli.log &&
+   grep -q "Finte (base) 0.0.3" build/cli.log; then
     echo "CLI boot test: OK"
-    grep -E "Finte \(base\) 0.0.2|Finte 0.0.2|hello.txt|pipeline=OK|persona=OK|\[hw\]|bye" build/cli.log
+    grep -E "Finte \(base\) 0.0.3|Finte 0.0.3|hello.txt|pipeline=OK|persona=OK|\[hw\]|bye" build/cli.log
     exit 0
 fi
 

@@ -1,6 +1,6 @@
 # Native ABI v1.0
 
-> **Status:** Frozen native ABI baseline v1.0 (kernel release `0.0.2`).
+> **Status:** Frozen native ABI baseline v1.0 (kernel release `0.0.3`).
 > Syscall numbers, capability rights/object masks, frozen structure layouts
 > and the architecture register convention are published in `finte_abi.h` and
 > the packaged SDK (`make sdk`). The Linux persona remains a separate,
@@ -19,7 +19,7 @@ For the target mechanism contracts, see the [FNKA contract set](fnka/README.md).
 
 The **native ABI version (`FINTE_ABI_MAJOR.MINOR`, currently `1.0`) is
 independent of the kernel release version** (`FINTE_VERSION_*`, currently
-`0.0.2`). `src/include/finte/abi.h` (`<finte_abi.h>` in the SDK) publishes the
+`0.0.3`). `src/include/finte/abi.h` (`<finte_abi.h>` in the SDK) publishes the
 frozen constants and the negotiation structure:
 
 ```c
