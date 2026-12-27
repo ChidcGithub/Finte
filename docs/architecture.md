@@ -615,8 +615,8 @@ Finte does not use GRUB. One hybrid raw image contains two independent boot path
   `Shift+Up/Down`, `Home`/`End` and the PS/2 wheel move the view; any other key
   returns to live. While scrolled, the bottom row is a status bar and the VGA
   cursor is hidden.
-- Once POST passes, the shell prints `Finte (base) 0.0.3` immediately before the
-  motd line `Welcome to Finte.` The version (`0.0.3`) and nickname (`base`) come
+- Once POST passes, the shell prints `Finte (base) 0.3.1` immediately before the
+  motd line `Welcome to Finte.` The version (`0.3.1`) and nickname (`base`) come
   from `base.h`.
 - The optional Multiboot ELF (`make kernel-elf`) is a development fallback only.
 
@@ -911,11 +911,11 @@ and wired event/GERROR interrupts with shared-line dispatch for the QEMU PCIe
 `edu` driver path under DTB and AAVMF ACPI (live tests cover one mapped
 16-bit SMMU below 4 GiB and two probed dynamic SMMUv3 instances; >4 GiB device
 DMA, concurrent multi-SMMU translation, MSI/ITS and other devices remain open).
-These are the boundaries of v0.0.3, not accidents.
+These are the boundaries of v0.3.1, not accidents.
 
 ## 15. Comparison with Linux
 
-| concern | Linux | Finte v0.0.3 |
+| concern | Linux | Finte v0.3.1 |
 | --- | --- | --- |
 | authority | uid/gid + mode/ACL + namespaces | capability per object + rights |
 | process model | fork/exec, process tree | immutable flow image, explicit graph |

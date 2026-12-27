@@ -113,6 +113,73 @@ int fb_ready(void)
     return fb_valid;
 }
 
+static uint32_t fb_line_buf[4096] __attribute__((aligned(8)));
+static uint16_t fb_xmap[4096];
+
+int fb_gfx_info(uint32_t *width, uint32_t *height)
+{
+    if (!fb_valid || !fb_mem) {
+        return 0;
+    }
+    if (width) {
+        *width = fb_width;
+    }
+    if (height) {
+        *height = fb_height;
+    }
+    return 1;
+}
+
+int fb_gfx_blit(const uint8_t *rgba8, int src_w, int src_h)
+{
+    if (!fb_valid || !fb_mem || !rgba8 || src_w <= 0 || src_h <= 0) {
+        return -1;
+    }
+    uint32_t sw = (uint32_t)src_w;
+    uint32_t sh = (uint32_t)src_h;
+    uint32_t dw;
+    uint32_t dh;
+    if ((uint64_t)fb_width * sh <= (uint64_t)fb_height * sw) {
+        dw = fb_width;
+        dh = (uint32_t)(((uint64_t)fb_width * sh) / sw);
+    } else {
+        dh = fb_height;
+        dw = (uint32_t)(((uint64_t)fb_height * sw) / sh);
+    }
+    if (dw == 0) dw = 1;
+    if (dh == 0) dh = 1;
+    if (dw > fb_width || dw > 4096) dw = fb_width < 4096 ? fb_width : 4096;
+    if (dh > fb_height) dh = fb_height;
+    uint32_t ox = (fb_width - dw) / 2u;
+    uint32_t oy = (fb_height - dh) / 2u;
+    for (uint32_t dx = 0; dx < dw; dx++) {
+        fb_xmap[dx] = (uint16_t)(((uint64_t)dx * sw) / dw);
+    }
+    for (uint32_t dy = 0; dy < dh; dy++) {
+        uint32_t sy = (uint32_t)(((uint64_t)dy * sh) / dh);
+        const uint8_t *src = rgba8 + (size_t)sy * sw * 4u;
+        for (uint32_t dx = 0; dx < dw; dx++) {
+            const uint8_t *p = src + (size_t)fb_xmap[dx] * 4u;
+            fb_line_buf[dx] = ((uint32_t)p[0] << 16) |
+                              ((uint32_t)p[1] << 8) | (uint32_t)p[2];
+        }
+        volatile uint8_t *dst = fb_mem + (size_t)(oy + dy) * fb_pitch +
+                                (size_t)ox * 4u;
+        volatile uint64_t *d64 = (volatile uint64_t *)(void *)dst;
+        const uint64_t *s64 = (const uint64_t *)(const void *)fb_line_buf;
+        uint32_t qwords = dw / 2u;
+        for (uint32_t q = 0; q < qwords; q++) {
+            d64[q] = s64[q];
+        }
+        if (dw & 1u) {
+            volatile uint32_t *tail = (volatile uint32_t *)(void *)dst +
+                                      (dw - 1u);
+            *tail = fb_line_buf[dw - 1u];
+        }
+    }
+    return 0;
+}
+
 int fb_text_cols(void)
 {
     return (int)fb_cols;

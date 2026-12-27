@@ -1,6 +1,6 @@
 # ADR-002: Capability-first security model
 
-- **Status:** Accepted architecture direction; implementation partial (v0.0.3)
+- **Status:** Accepted architecture direction; implementation partial (v0.3.1)
 - **Date:** 2026-12-15
 - **Related:** [Capability contract](../fnka/concepts/capability.md), [Security model](../fnka/security/security-model.md), [Assessment](../architecture/assessment-and-plan.md)
 

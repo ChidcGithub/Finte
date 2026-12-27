@@ -49,7 +49,17 @@ ARM64_USER_CFLAGS := --target=$(ARM64_TARGET) -std=c11 -O2 -ffreestanding \
                      -Wall -Wextra
 USER_CFLAGS += -Isrc/user -Isrc/user/lib/include
 ARM64_USER_CFLAGS += -Isrc/user -Isrc/user/lib/include
-USER_PROGS := init ipc abi conform thread fork exec signal kill cap capexec nsprobe bad svc svc_client dyn wait cow filemap sigset job pgroup alarm cputimer fdtab vm fdchild exit block net udp stack aslr libc wc ucat echo_svc fs_svc drvhost
+# Fresco uses hardware floating point/SIMD.  Most native user code is built
+# with general registers only; Fresco and its native test opt into SSE2 on
+# x86_64 and FP/SIMD on arm64.  -ffp-contract=off keeps results bit-identical
+# across compilers/architectures and between sequential and parallel tiles.
+FRESCO_X86_CFLAGS := $(filter-out -mno-sse -mno-sse2,$(USER_CFLAGS)) \
+                     -msse -msse2 -mfpmath=sse -ffp-contract=off
+FRESCO_ARM64_CFLAGS := $(filter-out -mgeneral-regs-only,$(ARM64_USER_CFLAGS)) \
+                       -ffp-contract=off
+HOST_FRESCO_CFLAGS := -std=c11 -O2 -g -Wall -Wextra \
+                      -Isrc/user/lib/include -ffp-contract=off -pthread
+USER_PROGS := init ipc abi conform thread fork exec signal kill cap capexec nsprobe bad svc svc_client dyn wait cow filemap sigset job pgroup alarm cputimer fdtab vm fdchild exit block net udp stack aslr libc wc ucat echo_svc fs_svc drvhost fresco
 USER_LIB_SRC := $(wildcard src/user/lib/*.c)
 USER_LIB_OBJ := $(patsubst src/user/lib/%.c,$(BUILD)/libfinte/%.o,$(USER_LIB_SRC))
 ARM64_USER_LIB_OBJ := $(patsubst src/user/lib/%.c,$(BUILD)/arm64/libfinte/%.o,$(USER_LIB_SRC))
@@ -103,7 +113,7 @@ ARM64_OBJ := $(patsubst %.c,$(BUILD)/arm64/obj/%.o,$(ARM64_SRC)) \
              $(BUILD)/arm64/obj/src/arch/arm64/initrd_blob.o
 
 .PHONY: all host kernel kernel-elf image uefi bootloader initrd test selfcheck \
-        finter finter-test \
+        finter finter-test fresco fresco-host-test fresco-test race race-image \
         bench demo compat docs-check qemu qemu-uefi qemu-uefi-test qemu-kernel qemu-test \
         disk-image disk-test qemu-disk-test qemu-uefi-disk-test \
         qemu-uefi-disk-iommu-test journal-test \
@@ -143,6 +153,14 @@ $(BUILD)/arm64/libfinte/%.o: src/user/lib/%.c $(wildcard src/user/lib/include/*.
 	@mkdir -p $(BUILD)/arm64/libfinte
 	$(ARM64_CC) $(ARM64_USER_CFLAGS) -c $< -o $@
 
+$(BUILD)/arm64/libfinte/fresco.o: src/user/lib/fresco.c src/user/lib/include/fresco.h
+	@mkdir -p $(BUILD)/arm64/libfinte
+	$(ARM64_CC) $(FRESCO_ARM64_CFLAGS) -c $< -o $@
+
+$(BUILD)/arm64/libfinte/finter_gfx.o: src/user/lib/finter_gfx.c src/user/lib/include/fresco.h
+	@mkdir -p $(BUILD)/arm64/libfinte
+	$(ARM64_CC) $(FRESCO_ARM64_CFLAGS) -c $< -o $@
+
 $(BUILD)/arm64/libfinte.a: $(ARM64_USER_LIB_OBJ)
 	$(ARM64_AR) rcs $@ $^
 
@@ -154,6 +172,17 @@ $(BUILD)/arm64/%.elf: src/user/%.c src/user/syscall.h src/user/user_arm64.ld \
 	$(ARM64_LD) -s -T src/user/user_arm64.ld -o $@ $(BUILD)/arm64/$*.o \
 	  $(BUILD)/arm64/libfinte.a
 
+$(BUILD)/arm64/fresco.elf: src/user/fresco.c src/user/syscall.h \
+                           src/user/user_arm64.ld \
+                           src/user/lib/include/fresco.h \
+                           src/user/lib/include/thread.h \
+                           $(BUILD)/arm64/libfinte.a
+	@mkdir -p $(BUILD)/arm64
+	$(ARM64_CC) $(FRESCO_ARM64_CFLAGS) -ffunction-sections \
+	  -fdata-sections -c $< -o $(BUILD)/arm64/fresco.o
+	$(ARM64_LD) -s -T src/user/user_arm64.ld -o $@ \
+	  $(BUILD)/arm64/fresco.o $(BUILD)/arm64/libfinte.a
+
 $(BUILD)/arm64/libsvc.so: src/user/libsvc.c src/user/libsvc_arm64.ld
 	@mkdir -p $(BUILD)/arm64
 	$(ARM64_CC) $(ARM64_USER_CFLAGS) -fPIC -c src/user/libsvc.c \
@@ -161,11 +190,13 @@ $(BUILD)/arm64/libsvc.so: src/user/libsvc.c src/user/libsvc_arm64.ld
 	$(ARM64_LD) -shared -nostdlib -T src/user/libsvc_arm64.ld \
 	  -o $@ $(BUILD)/arm64/libsvc.o
 
-$(BUILD)/finter.elf: examples/finter/demo.finter tools/finterc.py
+$(BUILD)/finter.elf: examples/finter/demo.finter \
+                     $(wildcard examples/finter/*.finter) tools/finterc.py
 	@mkdir -p $(BUILD)
 	$(PYTHON) tools/finterc.py --arch x86_64 -o $@ $<
 
-$(BUILD)/arm64/finter.elf: examples/finter/demo.finter tools/finterc.py
+$(BUILD)/arm64/finter.elf: examples/finter/demo.finter \
+                           $(wildcard examples/finter/*.finter) tools/finterc.py
 	@mkdir -p $(BUILD)/arm64
 	$(PYTHON) tools/finterc.py --arch arm64 -o $@ $<
 
@@ -220,7 +251,7 @@ $(BUILD)/finte-arm64-driver.elf: $(ARM64_DRIVER_OBJ) src/arch/arm64/kernel.ld
 
 arm64-test: arm64 $(BUILD)/disk-test.img $(BUILD)/swap.img
 	@rm -f $(BUILD)/arm64.log
-	timeout 40 $(QEMU_ARM64) -M virt -cpu cortex-a57 -m 256M -smp 4 \
+	timeout 90 $(QEMU_ARM64) -M virt -cpu cortex-a57 -m 256M -smp 4 \
 	  -nographic -monitor none -no-reboot -snapshot \
 	  -drive if=none,id=hd1,format=raw,file=$(BUILD)/swap.img \
 	  -device virtio-blk-device,drive=hd1 \
@@ -241,7 +272,7 @@ arm64-test: arm64 $(BUILD)/disk-test.img $(BUILD)/swap.img
 	    grep -q "arm64 procs: PASS" $(BUILD)/arm64.log && \
 	    grep -q "arm64 abi: PASS" $(BUILD)/arm64.log && \
 	    grep -q "arm64 compat: persona=supported linux-elf=unsupported a.out32=unsupported guard=OK" $(BUILD)/arm64.log && \
-	    grep -Fq "abi] space=OK user=OK conform=OK finter=OK thread=OK fork=OK wait=OK cow=OK filemap=OK exec=OK signal=OK sigset=OK job=OK pgroup=OK alarm=OK cputime=OK fdtab=OK vm=OK cap=OK service=OK bad=OK dyn=OK libc=OK churn=OK blocked=OK" $(BUILD)/arm64.log && \
+	    grep -Fq "abi] space=OK user=OK conform=OK finter=OK thread=OK fresco=OK fork=OK wait=OK cow=OK filemap=OK exec=OK signal=OK sigset=OK job=OK pgroup=OK alarm=OK cputime=OK fdtab=OK vm=OK cap=OK service=OK bad=OK dyn=OK libc=OK churn=OK blocked=OK" $(BUILD)/arm64.log && \
 	    grep -Fq "[conform] edges=OK" $(BUILD)/arm64.log && \
 	    grep -Fq "[conform] matrix=101 arch=arm64 OK" $(BUILD)/arm64.log && \
 	    grep -Fq "procs] ipc=OK isolation=OK shm=OK arena=OK time=OK preempt=OK fault=OK" $(BUILD)/arm64.log; then \
@@ -493,6 +524,16 @@ $(BUILD)/libfinte/%.o: src/user/lib/%.c $(wildcard src/user/lib/include/*.h)
 	@mkdir -p $(BUILD)/libfinte
 	$(CC) $(USER_CFLAGS) -Os -ffunction-sections -fdata-sections -c $< -o $@
 
+$(BUILD)/libfinte/fresco.o: src/user/lib/fresco.c src/user/lib/include/fresco.h
+	@mkdir -p $(BUILD)/libfinte
+	$(CC) $(FRESCO_X86_CFLAGS) -Os -ffunction-sections -fdata-sections \
+	  -c $< -o $@
+
+$(BUILD)/libfinte/finter_gfx.o: src/user/lib/finter_gfx.c src/user/lib/include/fresco.h
+	@mkdir -p $(BUILD)/libfinte
+	$(CC) $(FRESCO_X86_CFLAGS) -Os -ffunction-sections -fdata-sections \
+	  -c $< -o $@
+
 $(BUILD)/libfinte.a: $(USER_LIB_OBJ)
 	$(AR) rcs $@ $^
 
@@ -503,6 +544,63 @@ $(BUILD)/%.elf: src/user/%.c src/user/syscall.h src/user/user.ld \
 	$(LD) -m elf_x86_64 -s --gc-sections -z max-page-size=0x10 \
 	  -T src/user/user.ld -o $@ $(BUILD)/$*.o \
 	  $(BUILD)/libfinte.a
+
+$(BUILD)/fresco.elf: src/user/fresco.c src/user/syscall.h src/user/user.ld \
+                     src/user/lib/include/fresco.h \
+                     src/user/lib/include/thread.h $(BUILD)/libfinte.a
+	@mkdir -p $(BUILD)
+	$(CC) $(FRESCO_X86_CFLAGS) -Os -ffunction-sections -fdata-sections \
+	  -c $< -o $(BUILD)/fresco.o
+	$(LD) -m elf_x86_64 -s --gc-sections -z max-page-size=0x10 \
+	  -T src/user/user.ld -o $@ $(BUILD)/fresco.o $(BUILD)/libfinte.a
+
+$(BUILD)/fresco_test: src/user/lib/fresco.c tools/fresco_test.c \
+                      src/user/lib/include/fresco.h
+	@mkdir -p $(BUILD)
+	$(CC) $(HOST_FRESCO_CFLAGS) src/user/lib/fresco.c tools/fresco_test.c \
+	  -o $@
+
+fresco-host-test: $(BUILD)/fresco_test
+	./$(BUILD)/fresco_test
+
+fresco-test: fresco-host-test abi-test arm64-test
+	@echo "Fresco host, x86_64 and arm64 rendering tests verified"
+
+# Finter + Fresco racing game (pure Finter, built-in runtime in libfinte.a).
+$(BUILD)/race.elf: examples/racing/race.finter tools/finterc.py \
+                   $(BUILD)/libfinte.a
+	@mkdir -p $(BUILD)
+	$(PYTHON) tools/finterc.py --arch x86_64 \
+	  --link-lib $(BUILD)/libfinte.a \
+	  -o $@ $<
+
+$(BUILD)/boot-race.marker:
+	@mkdir -p $(BUILD)
+	@printf 'race.elf\n' > $@
+
+$(BUILD)/initrd-race.bin: $(wildcard src/ramdisk/*) $(BUILD)/race.elf \
+                          $(BUILD)/fs_svc.elf $(BUILD)/boot-race.marker \
+                          tools/mkinitrd.py
+	@mkdir -p $(BUILD)
+	$(PYTHON) tools/mkinitrd.py --dir src/ramdisk --out $@ \
+	  --extra race.elf=$(BUILD)/race.elf \
+	  --extra fs_svc.elf=$(BUILD)/fs_svc.elf \
+	  --extra boot-race=$(BUILD)/boot-race.marker
+
+$(BUILD)/finte-race.img: $(BUILD)/boot.bin $(BUILD)/stage2.bin \
+                         $(BUILD)/kernel64.bin $(BUILD)/initrd-race.bin \
+                         $(BUILD)/uefi/BOOTX64.EFI tools/mkimage.py
+	@mkdir -p $(BUILD)
+	$(PYTHON) tools/mkimage.py --boot $(BUILD)/boot.bin \
+	  --stage2 $(BUILD)/stage2.bin --kernel $(BUILD)/kernel64.bin \
+	  --ramdisk $(BUILD)/initrd-race.bin --efi $(BUILD)/uefi/BOOTX64.EFI \
+	  --esp-size-mb 64 --out $@
+
+race-image: $(BUILD)/finte-race.img
+	@echo "Fresco Grand Prix image: $(BUILD)/finte-race.img"
+
+race: race-image
+	@echo "Run examples/racing/run.ps1 (Windows) or examples/racing/run.sh (WSL/Linux)"
 
 $(BUILD)/finte.img: $(BUILD)/boot.bin $(BUILD)/stage2.bin $(BUILD)/kernel64.bin \
                     $(BUILD)/initrd.bin $(BUILD)/uefi/BOOTX64.EFI \

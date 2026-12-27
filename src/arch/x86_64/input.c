@@ -392,7 +392,7 @@ static int serial_trykey(void)
     return -1;
 }
 
-static int ps2_trykey(void)
+static int ps2_poll_event(int *down)
 {
     uint8_t status = inb(0x64);
     if ((status & 1) == 0) {
@@ -411,17 +411,20 @@ static int ps2_trykey(void)
     }
     if (e0_prefix) {
         e0_prefix = 0;
-        if (sc & 0x80) {
+        int is_break = (sc & 0x80) != 0;
+        int code = sc & 0x7F;
+        int mapped = key_lookup(ps2_e0_keys,
+                                FINTE_ARRAY_SIZE(ps2_e0_keys), code);
+        if (mapped < 0) {
             return -1;
         }
-        int mapped = key_lookup(ps2_e0_keys,
-                                FINTE_ARRAY_SIZE(ps2_e0_keys), sc);
         if (mapped == KEY_UP && shift_down) {
-            return KEY_SHIFT_UP;
+            mapped = KEY_SHIFT_UP;
         }
         if (mapped == KEY_DOWN && shift_down) {
-            return KEY_SHIFT_DOWN;
+            mapped = KEY_SHIFT_DOWN;
         }
+        *down = is_break ? 0 : 1;
         return mapped;
     }
     if (sc == 0x2A || sc == 0x36) {
@@ -436,19 +439,33 @@ static int ps2_trykey(void)
         caps_lock = !caps_lock;
         return -1;
     }
-    if (sc & 0x80) {
-        return -1;
-    }
-    if (sc == 0x0E) {
+    int is_break = (sc & 0x80) != 0;
+    int code = sc & 0x7F;
+    if (code == 0x0E) {
+        *down = is_break ? 0 : 1;
         return '\b';
     }
-    char ch = shift_down ? keymap_shift[sc] : keymap[sc];
+    char ch;
+    if (is_break) {
+        /* Canonical lowercase identity for release matching. */
+        ch = keymap[code];
+        if (!ch) {
+            return -1;
+        }
+        *down = 0;
+        return (unsigned char)ch;
+    }
+    ch = shift_down ? keymap_shift[code] : keymap[code];
     if (ch >= 'a' && ch <= 'z' && caps_lock) {
         ch = (char)(ch - 'a' + 'A');
     } else if (ch >= 'A' && ch <= 'Z' && caps_lock) {
         ch = (char)(ch - 'A' + 'a');
     }
-    return ch ? (unsigned char)ch : -1;
+    if (!ch) {
+        return -1;
+    }
+    *down = 1;
+    return (unsigned char)ch;
 }
 
 int input_trywheel(void)
@@ -472,18 +489,53 @@ int input_trywheel(void)
     return wheel;
 }
 
-int input_trykey(void)
+int input_poll_event(int *down)
 {
+    if (!down) {
+        return -1;
+    }
     int c = serial_trykey();
     if (c >= 0) {
+        *down = 2; /* press-only source */
         return c;
     }
     c = xhci_trykey();
     if (c >= 0) {
+        *down = 2;
         return c;
     }
     if (g_con_in && g_input_usb) {
-        return uefi_trykey();
+        c = uefi_trykey();
+        if (c >= 0) {
+            *down = 2;
+            return c;
+        }
     }
-    return ps2_trykey();
+    for (int i = 0; i < 16; i++) {
+        int d = 1;
+        c = ps2_poll_event(&d);
+        if (c >= 0) {
+            *down = d;
+            return c;
+        }
+        if ((inb(0x64) & 1) == 0) {
+            break;
+        }
+    }
+    return -1;
+}
+
+int input_trykey(void)
+{
+    for (int i = 0; i < 8; i++) {
+        int down = 0;
+        int c = input_poll_event(&down);
+        if (c < 0) {
+            return -1;
+        }
+        if (down != 0) {
+            return c;
+        }
+    }
+    return -1;
 }

@@ -96,6 +96,10 @@ jobs:
           ./build/finte selfcheck
       - name: Check documentation governance and consistency
         run: make docs-check
+      - name: Run Fresco host 2D/3D snapshot and pthread test
+        run: make fresco-host-test
+      - name: Build Finter + Fresco racing game image
+        run: make race-image
       - name: Run x86 BIOS CLI boot test
         run: make qemu-test
       - name: Run x86 UEFI CLI boot test

@@ -16,5 +16,8 @@ int fb_text_rows(void);
 void fb_render_cell(uint32_t x, uint32_t y, unsigned char ch,
                     uint8_t fg, uint8_t bg);
 void fb_rows_touch(void);
+/* Full-colour graphics blit on the GOP framebuffer (fit/letterbox). */
+int fb_gfx_info(uint32_t *width, uint32_t *height);
+int fb_gfx_blit(const uint8_t *rgba8, int src_w, int src_h);
 
 #endif

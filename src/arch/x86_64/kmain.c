@@ -170,6 +170,16 @@ void kmain(uint64_t boot_arg, uint64_t magic)
     kprintf("smp: %d application processor(s) online, %u cpu(s) total\n",
             aps, (unsigned)smp_cpu_count());
 
+    if (finte_initrd_find("boot-race") >= 0) {
+        kputs("[boot] starting Finter/Fresco racing game\n");
+        int race_rc = finte_usermode_run("race.elf");
+        if (race_rc == 0) {
+            kputs("[boot] race finished\n");
+            hal_exit(0);
+        }
+        kprintf("[boot] race FAILED (%s)\n", finte_strstatus(race_rc));
+    }
+
     if (finte_initrd_find("boot-init") >= 0) {
         kputs("[boot] starting user-space init (no kernel shell)\n");
         char *init_argv[] = { (char *)"init", NULL };

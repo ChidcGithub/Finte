@@ -3,7 +3,7 @@
 The native SDK packages the **Finte Native ABI v1.0** headers, freestanding
 library (`libfinte.a` for both architectures), linker scripts, example source
 and ABI documentation. The native ABI version (`1.0`) is independent of the
-kernel release version (currently `0.0.3`); the kernel release is reported
+kernel release version (currently `0.3.1`); the kernel release is reported
 separately in `finte_abi_info_t.kernel_version`.
 
 ## Building the SDK
@@ -27,21 +27,29 @@ build/finte-sdk/
     device.h                     device manager/resource wrappers
     thread.h                     native Thread, Flow and Flow-group wrappers
     sync.h                       native user-space mutex/semaphore/condition
-    finter/finterc.py            Finter AOT compiler (x86_64 + aarch64 ELF64)
-    finter/finter.md             Finter language and compiler reference
-    finter/examples/*.finter     Finter source examples
+    fresco.h                     Fresco 2D/3D rendering engine API
     unistd.h stdio.h stdlib.h string.h
   lib/
-    libfinte-x86_64.a
-    libfinte-aarch64.a
+    libfinte-x86_64.a            includes the Fresco implementation
+    libfinte-aarch64.a           includes the Fresco implementation
   linker/
     user.ld                      x86_64 ELF layout (0x100000000 base)
     user_arm64.ld                AArch64 ELF layout
   examples/
     abi_probe.c                  example app used by `make sdk-test`
   docs/
-    sdk.md abi.md userlib.md
+    sdk.md abi.md userlib.md fresco.md
+  finter/
+    finterc.py                   Finter AOT compiler (x86_64 + aarch64 ELF64)
+    finter.md                    Finter language and compiler reference
+    examples/*.finter            Finter source examples
 ```
+
+Fresco callers compiled from the SDK must opt into hardware floating point:
+remove `-mno-sse -mno-sse2` and add `-msse2 -mfpmath=sse -ffp-contract=off`
+on x86_64, and do not pass `-mgeneral-regs-only` on arm64. The packaged
+`fresco.h` and archives are otherwise self-contained; see
+[fresco.md](fresco.md).
 
 Applications compile against **only** `include/` and link against the packaged
 archive and linker script. The test harness does this explicitly:
@@ -219,8 +227,9 @@ validate obvious null pointers and cast sizes on the caller side.
    synchronization remains outside the native libc.
 7. **Resource limits.** The native libc is freestanding and bounded (not
    thread-safe): fixed private capability table (32 slots per Thread), 256
-   descriptors per process, 64-page mmap cap, 8 `FILE` streams, no
-   floating-point `printf`.
+   descriptors per process, 64 mmap mappings with a 128-page (512 KiB) cap
+   each and 2048 mapped pages total, 8 `FILE` streams, no floating-point
+   `printf`.
    See [userlib.md](userlib.md) for the stable libc subset and limits.
 
 ## Versioning, migration and compatibility rules

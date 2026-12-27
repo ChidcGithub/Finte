@@ -67,7 +67,7 @@ wait "$qpid" 2>/dev/null || true
 rm -f "$FIFO" "$VARS"
 
 ok=1
-for pat in 'Finte 0.0.3.*x86_64' 'hd0  64.0 MiB' \
+for pat in 'Finte 0.3.1.*x86_64' 'hd0  64.0 MiB' \
            'mounted hd0p1 on /mnt type=lfc1' 'hello from lfc1' \
            'usb write OK'; do
     if ! grep -q "$pat" "$LOG"; then
@@ -86,7 +86,7 @@ if [ "$ok" -eq 1 ]; then
     else
         echo "xHCI HID/storage test: OK"
     fi
-    grep -E "Finte 0.0.3|hd0|mounted|hello from|usb write|fstype=|xhci: VT-d" "$LOG" | tail -10
+    grep -E "Finte 0.3.1|hd0|mounted|hello from|usb write|fstype=|xhci: VT-d" "$LOG" | tail -10
     exit 0
 fi
 echo "xHCI HID/storage test: FAILED"

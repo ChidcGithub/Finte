@@ -302,6 +302,66 @@ int hal_console_trykey(void)
     return input_trykey();
 }
 
+int hal_console_blit(const uint16_t *cells, int cols, int rows)
+{
+    if (!cells || cols <= 0 || rows <= 0) {
+        return -1;
+    }
+    uint64_t flags = hal_irq_save();
+    hal_spin_lock(&g_console_lock);
+    for (int y = 0; y < rows; y++) {
+        for (int x = 0; x < cols; x++) {
+            uint16_t cell = cells[y * cols + x];
+            unsigned char ch = (unsigned char)(cell & 0xFFu);
+            uint8_t fg = (uint8_t)((cell >> 8) & 0x0Fu);
+            uint8_t bg = (uint8_t)((cell >> 12) & 0x0Fu);
+            if (g_uefi) {
+                fb_render_cell((uint32_t)x, (uint32_t)y, ch, fg, bg);
+            } else {
+                vga_render_cell(x, y, ch, fg, bg);
+            }
+        }
+    }
+    hal_spin_unlock(&g_console_lock);
+    hal_irq_restore(flags);
+    return 0;
+}
+
+void hal_console_cursor_hide(void)
+{
+    if (!g_uefi) {
+        vga_cursor_hide();
+    }
+}
+
+void hal_console_cursor_show(void)
+{
+    if (!g_uefi) {
+        vga_cursor_live();
+    }
+}
+
+int hal_console_poll_event(int *down)
+{
+    return input_poll_event(down);
+}
+
+int hal_console_gfx_info(uint32_t *width, uint32_t *height)
+{
+    if (!g_uefi) {
+        return 0;
+    }
+    return fb_gfx_info(width, height);
+}
+
+int hal_console_gfx_blit(const uint8_t *rgba8, int src_w, int src_h)
+{
+    if (!g_uefi) {
+        return -1;
+    }
+    return fb_gfx_blit(rgba8, src_w, src_h);
+}
+
 int hal_console_cols(void)
 {
     return sb_cols();
@@ -413,6 +473,29 @@ void hal_cpu_enable_sse(void)
         g_xsave_kind = 0;
     }
     __asm__ volatile("fninit");
+    /* Boot with all SIMD floating-point exceptions masked and round-to-
+     * nearest (the architectural reset value).  Firmware or a previous
+     * payload may leave a different MXCSR; never inherit unmasked #XM. */
+    uint32_t mxcsr = 0x1F80u;
+    __asm__ volatile("ldmxcsr %0" : : "m"(mxcsr) : "memory");
+}
+
+/* Initialize a fresh context to architectural x87/SSE defaults instead of an
+ * all-zero FXSAVE/XSAVE image.  Zeroing the legacy area leaves FCW=0 and
+ * MXCSR=0 (every floating-point exception unmasked), so the first SSE
+ * division in a new user process raises #XM (vector 19) on CPUs using the
+ * FXSAVE path or when XRSTOR reloads the legacy fields. */
+static void init_fp_context(fhal_ctx_t *ctx)
+{
+    finte_memset(ctx->xsaves, 0, sizeof(ctx->xsaves));
+    ctx->xsaves[0] = 0x7Fu;  /* FCW low  */
+    ctx->xsaves[1] = 0x03u;  /* FCW high: 0x037F default */
+    ctx->xsaves[24] = 0x80u; /* MXCSR low  */
+    ctx->xsaves[25] = 0x1Fu; /* MXCSR high: 0x1F80 (all exceptions masked) */
+    if (g_xsave_kind) {
+        /* XSTATE_BV: x87 + SSE present; AVX is initialized to zero state. */
+        ctx->xsaves[512] = 0x03u;
+    }
 }
 
 void hal_init(void)
@@ -770,7 +853,7 @@ fhal_ctx_t *hal_ctx_create(void (*entry)(void *), void *arg, size_t stack_bytes)
     if (!ctx) {
         return NULL;
     }
-    finte_memset(ctx->xsaves, 0, sizeof(ctx->xsaves));
+    init_fp_context(ctx);
     void *stack = NULL;
     if (!pmm_active() && stack_bytes == FLOW_STACK_BYTES && g_free_stacks) {
         uint64_t flags = hal_irq_save();

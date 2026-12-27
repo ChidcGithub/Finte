@@ -12,7 +12,7 @@ LOG=build/abi-x86.log
 QEMULOG=build/abi-x86-qemu.log
 PROBELOG=build/abi-x86-probe.log
 FIFO=${TMPDIR:-/tmp}/finte-abi-$$.in
-ABI_LINE="abi] space=OK user=OK conform=OK finter=OK thread=OK fork=OK wait=OK cow=OK filemap=OK exec=OK signal=OK sigset=OK job=OK pgroup=OK alarm=OK cputime=OK fdtab=OK vm=OK cap=OK service=OK bad=OK dyn=OK libc=OK churn=OK blocked=OK"
+ABI_LINE="abi] space=OK user=OK conform=OK finter=OK thread=OK fresco=OK fork=OK wait=OK cow=OK filemap=OK exec=OK signal=OK sigset=OK job=OK pgroup=OK alarm=OK cputime=OK fdtab=OK vm=OK cap=OK service=OK bad=OK dyn=OK libc=OK churn=OK blocked=OK"
 
 run_once() {
     rm -f "$LOG" "$QEMULOG" "$PROBELOG" "$PROBELOG.qemu" "$FIFO"
@@ -73,6 +73,7 @@ run_once() {
         grep -Fq "[conform] matrix=" "$LOG" &&
         grep -Fq "[conform] edges=OK" "$LOG" &&
         grep -Fq "arch=x86_64 OK" "$LOG" &&
+        grep -Fq "[fresco] OK" "$LOG" &&
         grep -Fq "[libc] stream round trip=OK" "$LOG"; then
         return 0
     fi

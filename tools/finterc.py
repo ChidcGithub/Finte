@@ -21,13 +21,49 @@ from typing import Optional
 
 ROOT = Path(__file__).resolve().parent.parent
 KEYWORDS = {
-    "fn", "end", "bind", "say", "emit", "when", "else", "while", "repeat",
-    "return", "and", "or", "not", "true", "false",
+    "fn", "native", "import", "end", "bind", "say", "emit", "when", "elif",
+    "else", "while", "repeat", "for", "in", "to", "by", "break", "continue",
+    "swap", "exit", "assert", "return", "and", "or", "not", "true", "false",
 }
-TWO_CHAR = {"==", "!=", "<=", ">="}
-SINGLE = set("+-*/%<>=(),")
+TWO_CHAR = {"==", "!=", "<=", ">=", "+=", "-=", "*=", "/=", "%=", "++",
+            "--"}
+SINGLE = set("+-*/%<>=(),[]?:")
 INT_MIN = -(1 << 62)
 INT_MAX = (1 << 62) - 1
+
+# Built-in runtime functions implemented by the Finter graphics/track runtime
+# in libfinte.a (src/user/lib/finter_gfx.c).  They need no `native fn`
+# declarations or per-program bridge objects.
+BUILTIN_RAW = {
+    "gfx_init": ("finter_gfx_init", 0),
+    "gfx_end": ("finter_gfx_end", 0),
+    "gfx_sleep": ("finter_gfx_sleep", 1),
+    "gfx_input": ("finter_gfx_input", 0),
+    "gfx_set_player": ("finter_gfx_set_player", 5),
+    "gfx_set_ai": ("finter_gfx_set_ai", 3),
+    "gfx_set_race": ("finter_gfx_set_race", 5),
+    "gfx_set_flags": ("finter_gfx_set_flags", 2),
+    "gfx_ai_x": ("finter_gfx_ai_x", 1),
+    "gfx_ai_z": ("finter_gfx_ai_z", 1),
+    "gfx_frame": ("finter_gfx_frame", 0),
+    "track_count": ("finter_track_count", 0),
+    "track_set": ("finter_track_set", 1),
+    "track_start_prog": ("finter_track_start_prog", 0),
+    "track_start_x": ("finter_track_start_x", 0),
+    "track_start_z": ("finter_track_start_z", 0),
+    "track_start_fx": ("finter_track_start_fx", 0),
+    "track_start_fz": ("finter_track_start_fz", 0),
+    "track_half_width": ("finter_track_half_width", 0),
+    "track_base_speed": ("finter_track_base_speed", 0),
+    "track_query": ("finter_track_query", 2),
+    "track_lane": ("finter_track_lane", 1),
+    "track_limit": ("finter_track_limit", 1),
+    "track_x": ("finter_track_x", 2),
+    "track_z": ("finter_track_z", 2),
+}
+BUILTIN_INLINE = {"len": 1, "array": 2, "abs": 1, "min": 2, "max": 2,
+                  "clamp": 3}
+ALL_BUILTINS = set(BUILTIN_RAW) | set(BUILTIN_INLINE)
 
 
 class FinterError(Exception):
@@ -171,6 +207,25 @@ class BinaryExpr(Expr):
 
 
 @dataclass
+class ArrayLit(Expr):
+    elems: list[Expr] = field(default_factory=list)
+    tmp_slot: int = -1
+
+
+@dataclass
+class IndexExpr(Expr):
+    base: Expr = None  # type: ignore[assignment]
+    index: Expr = None  # type: ignore[assignment]
+
+
+@dataclass
+class TernaryExpr(Expr):
+    cond: Expr = None  # type: ignore[assignment]
+    then_expr: Expr = None  # type: ignore[assignment]
+    else_expr: Expr = None  # type: ignore[assignment]
+
+
+@dataclass
 class Stmt:
     line: int = 0
 
@@ -193,6 +248,62 @@ class ExprStmt(Stmt):
 
 
 @dataclass
+class IndexAssignStmt(Stmt):
+    name: str = ""
+    index: Expr = None  # type: ignore[assignment]
+    expr: Expr = None  # type: ignore[assignment]
+    op: str = "="
+
+
+@dataclass
+class SwapStmt(Stmt):
+    a: str = ""
+    b: str = ""
+
+
+@dataclass
+class BreakStmt(Stmt):
+    pass
+
+
+@dataclass
+class ContinueStmt(Stmt):
+    pass
+
+
+@dataclass
+class ExitStmt(Stmt):
+    expr: Expr = None  # type: ignore[assignment]
+
+
+@dataclass
+class AssertStmt(Stmt):
+    cond: Expr = None  # type: ignore[assignment]
+
+
+@dataclass
+class ForStmt(Stmt):
+    var: str = ""
+    start: Expr = None  # type: ignore[assignment]
+    end_expr: Expr = None  # type: ignore[assignment]
+    step: Optional[Expr] = None
+    body: list[Stmt] = field(default_factory=list)
+    slot: int = -1
+    end_slot: int = -1
+    step_slot: int = -1
+
+
+@dataclass
+class ForInStmt(Stmt):
+    var: str = ""
+    iter_expr: Expr = None  # type: ignore[assignment]
+    body: list[Stmt] = field(default_factory=list)
+    slot: int = -1
+    arr_slot: int = -1
+    idx_slot: int = -1
+
+
+@dataclass
 class SayStmt(Stmt):
     expr: Expr = None  # type: ignore[assignment]
     newline: bool = True
@@ -208,6 +319,7 @@ class WhenStmt(Stmt):
     cond: Expr = None  # type: ignore[assignment]
     then_body: list[Stmt] = field(default_factory=list)
     else_body: Optional[list[Stmt]] = None
+    elifs: list[tuple[Expr, list[Stmt]]] = field(default_factory=list)
 
 
 @dataclass
@@ -232,8 +344,17 @@ class Func:
 
 
 @dataclass
+class NativeFunc:
+    name: str
+    params: list[str]
+    line: int
+
+
+@dataclass
 class Program:
     funcs: list[Func]
+    natives: list[NativeFunc] = field(default_factory=list)
+    imports: list[tuple[str, int]] = field(default_factory=list)
 
 
 class Parser:
@@ -290,13 +411,51 @@ class Parser:
 
     def parse(self) -> Program:
         funcs: list[Func] = []
+        natives: list[NativeFunc] = []
+        imports: list[tuple[str, int]] = []
         self.skip_nl()
         while self.cur().kind != "EOF":
-            if not self.is_kw("fn"):
-                self.fail("top-level statement must be a fn declaration")
-            funcs.append(self.parse_func())
+            if self.is_kw("import"):
+                imports.append(self.parse_import())
+            elif self.is_kw("native"):
+                natives.append(self.parse_native())
+            elif self.is_kw("fn"):
+                funcs.append(self.parse_func())
+            else:
+                self.fail("top-level statement must be import, fn or native fn")
             self.skip_nl()
-        return Program(funcs)
+        return Program(funcs, natives, imports)
+
+    def parse_import(self) -> tuple[str, int]:
+        start = self.advance()  # import
+        tok = self.cur()
+        if tok.kind != "STR":
+            self.fail("import expects a quoted .finter path")
+        self.advance()
+        self.expect_nl()
+        return str(tok.val), start.line
+
+    def parse_native(self) -> NativeFunc:
+        start = self.advance()  # native
+        if not self.is_kw("fn"):
+            self.fail("expected fn after native")
+        self.advance()
+        name_tok = self.expect_ident()
+        self.expect_op("(")
+        params: list[str] = []
+        if not self.is_op(")"):
+            while True:
+                p = self.expect_ident()
+                if p.val in params:
+                    self.fail(f"duplicate parameter {p.val}", p)
+                params.append(str(p.val))
+                if self.is_op(","):
+                    self.advance()
+                    continue
+                break
+        self.expect_op(")")
+        self.expect_nl()
+        return NativeFunc(str(name_tok.val), params, start.line)
 
     def parse_func(self) -> Func:
         start = self.advance()  # fn
@@ -328,7 +487,7 @@ class Parser:
             self.skip_nl()
             if self.cur().kind == "EOF":
                 self.fail("unterminated block")
-            if self.is_kw("end") or self.is_kw("else"):
+            if self.is_kw("end") or self.is_kw("else") or self.is_kw("elif"):
                 return body
             body.append(self.parse_stmt())
 
@@ -350,17 +509,53 @@ class Parser:
         if self.is_kw("return"):
             self.advance()
             if self.cur().kind in ("NL", "EOF") or self.is_kw("end") or \
-                    self.is_kw("else"):
+                    self.is_kw("else") or self.is_kw("elif"):
                 expr = None
             else:
                 expr = self.parse_expr()
             self.expect_nl()
             return ReturnStmt(t.line, expr)
+        if self.is_kw("break"):
+            self.advance()
+            self.expect_nl()
+            return BreakStmt(t.line)
+        if self.is_kw("continue"):
+            self.advance()
+            self.expect_nl()
+            return ContinueStmt(t.line)
+        if self.is_kw("swap"):
+            self.advance()
+            a = self.expect_ident()
+            self.expect_op(",")
+            b = self.expect_ident()
+            self.expect_nl()
+            return SwapStmt(t.line, str(a.val), str(b.val))
+        if self.is_kw("exit"):
+            self.advance()
+            if self.cur().kind in ("NL", "EOF") or self.is_kw("end") or \
+                    self.is_kw("else") or self.is_kw("elif"):
+                expr = IntLit(t.line, 0)
+            else:
+                expr = self.parse_expr()
+            self.expect_nl()
+            return ExitStmt(t.line, expr)
+        if self.is_kw("assert"):
+            self.advance()
+            cond = self.parse_expr()
+            self.expect_nl()
+            return AssertStmt(t.line, cond)
         if self.is_kw("when"):
             self.advance()
             cond = self.parse_expr()
             self.expect_nl()
             then_body = self.parse_block()
+            elifs: list[tuple[Expr, list[Stmt]]] = []
+            while self.is_kw("elif"):
+                self.advance()
+                ec = self.parse_expr()
+                self.expect_nl()
+                eb = self.parse_block()
+                elifs.append((ec, eb))
             else_body = None
             if self.is_kw("else"):
                 self.advance()
@@ -370,7 +565,7 @@ class Parser:
                 self.fail("expected end to close when")
             self.advance()
             self.expect_nl()
-            return WhenStmt(t.line, cond, then_body, else_body)
+            return WhenStmt(t.line, cond, then_body, else_body, elifs)
         if self.is_kw("while"):
             self.advance()
             cond = self.parse_expr()
@@ -391,17 +586,119 @@ class Parser:
             self.advance()
             self.expect_nl()
             return RepeatStmt(t.line, count, body)
-        # Assignment if IDENT '=' ... (not '==').
-        if t.kind == "IDENT" and t.val not in KEYWORDS and \
-                self.peek().kind == "OP" and self.peek().val == "=":
-            name = self.advance()
-            self.advance()  # =
-            expr = self.parse_expr()
+        if self.is_kw("for"):
+            self.advance()
+            var = self.expect_ident()
+            if self.is_kw("in"):
+                self.advance()
+                it = self.parse_expr()
+                self.expect_nl()
+                body = self.parse_block()
+                if not self.is_kw("end"):
+                    self.fail("expected end to close for")
+                self.advance()
+                self.expect_nl()
+                return ForInStmt(t.line, str(var.val), it, body)
+            self.expect_op("=")
+            start = self.parse_expr()
+            if not self.is_kw("to"):
+                self.fail("expected 'to' in numeric for loop")
+            self.advance()
+            end_expr = self.parse_expr()
+            step = None
+            if self.is_kw("by"):
+                self.advance()
+                step = self.parse_expr()
             self.expect_nl()
-            return AssignStmt(t.line, str(name.val), expr)
+            body = self.parse_block()
+            if not self.is_kw("end"):
+                self.fail("expected end to close for")
+            self.advance()
+            self.expect_nl()
+            return ForStmt(t.line, str(var.val), start, end_expr, step, body)
+        assign_ops = {"=": "=", "+=": "+", "-=": "-", "*=": "*", "/=": "/",
+                      "%=": "%"}
+        if t.kind == "IDENT" and t.val not in KEYWORDS and \
+                self.peek().kind == "OP" and self.peek().val in assign_ops:
+            name = self.advance()
+            op = str(self.advance().val)
+            rhs = self.parse_expr()
+            self.expect_nl()
+            if op == "=":
+                return AssignStmt(t.line, str(name.val), rhs)
+            return AssignStmt(
+                t.line, str(name.val),
+                BinaryExpr(t.line, assign_ops[op], Var(t.line, str(name.val)),
+                           rhs))
+        if t.kind == "OP" and t.val in ("++", "--") and \
+                self.peek().kind == "IDENT" and self.peek().val not in KEYWORDS:
+            op = str(self.advance().val)
+            name = self.advance()
+            if self.is_op("["):
+                self.advance()
+                idx = self.parse_expr()
+                self.expect_op("]")
+                self.expect_nl()
+                return IndexAssignStmt(t.line, str(name.val), idx,
+                                       IntLit(t.line, 1), op[0])
+            self.expect_nl()
+            return AssignStmt(
+                t.line, str(name.val),
+                BinaryExpr(t.line, op[0], Var(t.line, str(name.val)),
+                           IntLit(t.line, 1)))
+        if t.kind == "IDENT" and t.val not in KEYWORDS and \
+                self.peek().kind == "OP" and self.peek().val in ("++", "--") and \
+                self.peek(2).kind in ("NL", "EOF"):
+            name = self.advance()
+            op = str(self.advance().val)
+            self.expect_nl()
+            return AssignStmt(
+                t.line, str(name.val),
+                BinaryExpr(t.line, op[0], Var(t.line, str(name.val)),
+                           IntLit(t.line, 1)))
+        if t.kind == "IDENT" and t.val not in KEYWORDS and \
+                self.peek().kind == "OP" and self.peek().val == "[":
+            idx_op = self._index_assign_ahead()
+            if idx_op is not None:
+                name = self.advance()
+                self.expect_op("[")
+                idx = self.parse_expr()
+                self.expect_op("]")
+                if idx_op in ("++", "--"):
+                    self.advance()
+                    self.expect_nl()
+                    return IndexAssignStmt(
+                        t.line, str(name.val), idx, IntLit(t.line, 1),
+                        idx_op[0])
+                self.advance()  # = or compound op
+                rhs = self.parse_expr()
+                self.expect_nl()
+                op = "=" if idx_op == "=" else idx_op[0]
+                return IndexAssignStmt(t.line, str(name.val), idx, rhs, op)
         expr = self.parse_expr()
         self.expect_nl()
         return ExprStmt(t.line, expr)
+
+    def _index_assign_ahead(self) -> Optional[str]:
+        depth = 0
+        idx = self.pos + 1
+        while idx < len(self.toks):
+            t = self.toks[idx]
+            if t.kind == "OP" and t.val == "[":
+                depth += 1
+            elif t.kind == "OP" and t.val == "]":
+                depth -= 1
+                if depth == 0:
+                    nxt = self.toks[idx + 1] if idx + 1 < len(self.toks) \
+                        else self.toks[-1]
+                    if nxt.kind == "OP" and nxt.val in (
+                            "=", "+=", "-=", "*=", "/=", "%=", "++", "--"):
+                        return str(nxt.val)
+                    return None
+            elif t.kind in ("NL", "EOF"):
+                return None
+            idx += 1
+        return None
 
     def parse_expr(self, min_prec: int = 0) -> Expr:
         lhs = self.parse_unary()
@@ -427,6 +724,12 @@ class Parser:
             self.advance()
             rhs = self.parse_expr(prec + 1)
             lhs = BinaryExpr(t.line, op, lhs, rhs)
+        if min_prec == 0 and self.is_op("?"):
+            q = self.advance()
+            then_e = self.parse_expr(0)
+            self.expect_op(":")
+            else_e = self.parse_expr(0)
+            return TernaryExpr(q.line, lhs, then_e, else_e)
         return lhs
 
     def parse_unary(self) -> Expr:
@@ -442,36 +745,56 @@ class Parser:
         t = self.cur()
         if t.kind == "INT":
             self.advance()
-            return IntLit(t.line, int(t.val))
-        if t.kind == "STR":
+            expr: Expr = IntLit(t.line, int(t.val))
+        elif t.kind == "STR":
             self.advance()
-            return StrLit(t.line, str(t.val))
-        if self.is_op("("):
+            expr = StrLit(t.line, str(t.val))
+        elif self.is_op("("):
             self.advance()
             expr = self.parse_expr()
             self.expect_op(")")
-            return expr
-        if t.kind == "IDENT":
+        elif self.is_op("["):
+            self.advance()
+            elems: list[Expr] = []
+            if not self.is_op("]"):
+                while True:
+                    elems.append(self.parse_expr())
+                    if self.is_op(","):
+                        self.advance()
+                        continue
+                    break
+            self.expect_op("]")
+            expr = ArrayLit(t.line, elems)
+        elif t.kind == "IDENT":
             if t.val in ("true", "false"):
                 self.advance()
-                return IntLit(t.line, 1 if t.val == "true" else 0)
-            if t.val in KEYWORDS:
+                expr = IntLit(t.line, 1 if t.val == "true" else 0)
+            elif t.val in KEYWORDS:
                 self.fail(f"unexpected keyword {t.val}")
-            self.advance()
-            if self.is_op("("):
+            else:
                 self.advance()
-                args: list[Expr] = []
-                if not self.is_op(")"):
-                    while True:
-                        args.append(self.parse_expr())
-                        if self.is_op(","):
-                            self.advance()
-                            continue
-                        break
-                self.expect_op(")")
-                return CallExpr(t.line, str(t.val), args)
-            return Var(t.line, str(t.val))
-        self.fail("expected expression")
+                if self.is_op("("):
+                    self.advance()
+                    args: list[Expr] = []
+                    if not self.is_op(")"):
+                        while True:
+                            args.append(self.parse_expr())
+                            if self.is_op(","):
+                                self.advance()
+                                continue
+                            break
+                    self.expect_op(")")
+                    expr = CallExpr(t.line, str(t.val), args)
+                else:
+                    expr = Var(t.line, str(t.val))
+        else:
+            self.fail("expected expression")
+        while self.is_op("["):
+            self.advance()
+            idx = self.parse_expr()
+            self.expect_op("]")
+            expr = IndexExpr(t.line, expr, idx)
+        return expr
 
 
 class Codegen:
@@ -485,11 +808,25 @@ class Codegen:
         self.label_seq = 0
         self.str_seq = 0
         self.strings: list[tuple[str, bytes]] = []
+        self.uses_array_runtime = False
+        self.loop_stack: list[tuple[str, str]] = []
         self.funcs: dict[str, Func] = {}
         for fn in prog.funcs:
+            if fn.name in ALL_BUILTINS:
+                raise FinterError(
+                    f"line {fn.line}: {fn.name} is a built-in runtime name")
             if fn.name in self.funcs:
                 raise FinterError(f"line {fn.line}: duplicate function {fn.name}")
             self.funcs[fn.name] = fn
+        self.natives: dict[str, NativeFunc] = {}
+        for nf in prog.natives:
+            if nf.name in ALL_BUILTINS:
+                raise FinterError(
+                    f"line {nf.line}: {nf.name} is a built-in runtime name")
+            if nf.name in self.natives or nf.name in self.funcs:
+                raise FinterError(
+                    f"line {nf.line}: duplicate function {nf.name}")
+            self.natives[nf.name] = nf
         if "main" not in self.funcs:
             raise FinterError("program must define fn main()")
         if self.funcs["main"].params:
@@ -679,7 +1016,35 @@ class Codegen:
         if isinstance(e, BinaryExpr):
             self.gen_binary(e, slots, fn_params)
             return
+        if isinstance(e, ArrayLit):
+            self.gen_array_lit(e, slots, fn_params)
+            return
+        if isinstance(e, IndexExpr):
+            self.gen_index_read(e, slots, fn_params)
+            return
+        if isinstance(e, TernaryExpr):
+            else_lbl = self.label("tern_else")
+            end_lbl = self.label("tern_end")
+            self.gen_expr(e.cond, slots, fn_params)
+            self.emit_jump_if_false(else_lbl)
+            self.gen_expr(e.then_expr, slots, fn_params)
+            self.emit_jump(end_lbl)
+            self.emit_label_line(else_lbl)
+            self.gen_expr(e.else_expr, slots, fn_params)
+            self.emit_label_line(end_lbl)
+            return
         if isinstance(e, CallExpr):
+            if e.name in ALL_BUILTINS:
+                self.gen_builtin_call(e, slots, fn_params)
+                return
+            if e.name in self.natives:
+                nf = self.natives[e.name]
+                if len(e.args) != len(nf.params):
+                    raise FinterError(
+                        f"line {e.line}: {e.name} expects {len(nf.params)} "
+                        f"arguments, got {len(e.args)}")
+                self.gen_raw_call(e.name, e, e.args, slots, fn_params)
+                return
             if e.name not in self.funcs:
                 raise FinterError(f"line {e.line}: unknown function {e.name}")
             fn = self.funcs[e.name]
@@ -700,6 +1065,209 @@ class Codegen:
                     self.emit(f"    add sp, sp, #{16 * len(e.args)}")
             return
         raise FinterError(f"line {e.line}: unsupported expression")
+
+    def gen_raw_call(self, symbol: str, e: Expr, args: list[Expr],
+                     slots: dict[str, int], fn_params: list[str]) -> None:
+        max_args = 6 if self.arch == "x86_64" else 8
+        if len(args) > max_args:
+            raise FinterError(
+                f"line {e.line}: native call {e.name} has too many "
+                f"arguments (max {max_args})")
+        for arg in args:
+            self.gen_expr(arg, slots, fn_params)
+            self.emit_push("rax" if self.arch == "x86_64" else "x0")
+        if self.arch == "x86_64":
+            regs = ["rdi", "rsi", "rdx", "rcx", "r8", "r9"]
+            for i in range(len(args) - 1, -1, -1):
+                self.emit_pop(regs[i])
+                self.emit(f"    sar {regs[i]}, 1")
+            # Keep the System V 16-byte call alignment even when the
+            # Finter function itself was entered through stack args.
+            self.emit("    mov rbx, rsp")
+            self.emit("    and rsp, -16")
+            self.emit(f"    call {symbol}")
+            self.emit("    mov rsp, rbx")
+            self.emit_box()
+        else:
+            for i in range(len(args) - 1, -1, -1):
+                self.emit_pop(f"x{i}")
+                self.emit(f"    asr x{i}, x{i}, #1")
+            self.emit(f"    bl {symbol}")
+            self.emit_box()
+
+    def gen_builtin_call(self, e: CallExpr, slots: dict[str, int],
+                         fn_params: list[str]) -> None:
+        args = e.args
+        name = e.name
+        if name in BUILTIN_INLINE:
+            want = BUILTIN_INLINE[name]
+            if len(args) != want:
+                raise FinterError(
+                    f"line {e.line}: {name} expects {want} arguments, "
+                    f"got {len(args)}")
+        if name == "len":
+            self.gen_expr(args[0], slots, fn_params)
+            self.uses_array_runtime = True
+            self.emit("    call __finter_len" if self.arch == "x86_64"
+                      else "    bl __finter_len")
+            return
+        if name == "array":
+            self.gen_expr(args[0], slots, fn_params)
+            if self.arch == "x86_64":
+                self.emit("    sar rax, 1")
+                self.emit_push("rax")
+                self.gen_expr(args[1], slots, fn_params)
+                self.emit("    mov rsi, rax")
+                self.emit_pop("rdi")
+                self.emit("    call __finter_array_new_raw")
+            else:
+                self.emit("    asr x0, x0, #1")
+                self.emit_push("x0")
+                self.gen_expr(args[1], slots, fn_params)
+                self.emit("    mov x1, x0")
+                self.emit_pop("x0")
+                self.emit("    bl __finter_array_new_raw")
+            self.uses_array_runtime = True
+            return
+        if name == "abs":
+            self.gen_expr(args[0], slots, fn_params)
+            if self.arch == "x86_64":
+                self.emit("    sar rax, 1")
+                self.emit("    mov rcx, rax")
+                self.emit("    neg rcx")
+                self.emit("    cmp rax, 0")
+                self.emit("    cmovl rax, rcx")
+                self.emit("    shl rax, 1")
+                self.emit("    or rax, 1")
+            else:
+                self.emit("    asr x0, x0, #1")
+                self.emit("    mov x1, x0")
+                self.emit("    neg x1, x1")
+                self.emit("    cmp x0, #0")
+                self.emit("    csel x0, x1, x0, lt")
+                self.emit("    lsl x0, x0, #1")
+                self.emit("    orr x0, x0, #1")
+            return
+        if name in ("min", "max"):
+            self.gen_expr(args[0], slots, fn_params)
+            self.emit_push("rax" if self.arch == "x86_64" else "x0")
+            self.gen_expr(args[1], slots, fn_params)
+            if self.arch == "x86_64":
+                self.emit_pop("rcx")
+                self.emit("    cmp rcx, rax")
+                self.emit("    cmovl rax, rcx" if name == "min"
+                          else "    cmovg rax, rcx")
+            else:
+                self.emit_pop("x1")
+                self.emit("    cmp x1, x0")
+                self.emit("    csel x0, x1, x0, lt" if name == "min"
+                          else "    csel x0, x1, x0, gt")
+            return
+        if name == "clamp":
+            self.gen_expr(args[0], slots, fn_params)
+            self.emit_push("rax" if self.arch == "x86_64" else "x0")
+            self.gen_expr(args[1], slots, fn_params)
+            self.emit_push("rax" if self.arch == "x86_64" else "x0")
+            self.gen_expr(args[2], slots, fn_params)
+            if self.arch == "x86_64":
+                self.emit_pop("rcx")
+                self.emit_pop("rdx")
+                self.emit("    cmp rdx, rcx")
+                self.emit("    cmovl rdx, rcx")
+                self.emit("    cmp rdx, rax")
+                self.emit("    cmovg rdx, rax")
+                self.emit("    mov rax, rdx")
+            else:
+                self.emit_pop("x1")
+                self.emit_pop("x2")
+                self.emit("    cmp x2, x1")
+                self.emit("    csel x2, x1, x2, lt")
+                self.emit("    cmp x2, x0")
+                self.emit("    csel x0, x0, x2, gt")
+            return
+        symbol, arity = BUILTIN_RAW[name]
+        if len(args) != arity:
+            raise FinterError(
+                f"line {e.line}: {name} expects {arity} arguments, "
+                f"got {len(args)}")
+        self.gen_raw_call(symbol, e, args, slots, fn_params)
+
+    def gen_array_lit(self, e: ArrayLit, slots: dict[str, int],
+                      fn_params: list[str]) -> None:
+        self.uses_array_runtime = True
+        n = len(e.elems)
+        if self.arch == "x86_64":
+            self.emit(f"    mov rdi, {n}")
+            self.emit("    mov esi, 1")
+            self.emit("    call __finter_array_new_raw")
+        else:
+            if n > 65535:
+                raise FinterError(f"line {e.line}: array literal too large")
+            self.emit(f"    mov x0, #{n}")
+            self.emit("    mov x1, #1")
+            self.emit("    bl __finter_array_new_raw")
+        self.emit_local_store(e.tmp_slot, "rax" if self.arch == "x86_64"
+                              else "x0")
+        for i, elem in enumerate(e.elems):
+            self.gen_expr(elem, slots, fn_params)
+            if self.arch == "x86_64":
+                self.emit_local_load(e.tmp_slot, "rcx")
+                self.emit("    and rcx, -4")
+                self.emit(f"    mov [rcx + {8 + 8 * i}], rax")
+            else:
+                if 8 * i > 32760:
+                    raise FinterError(
+                        f"line {e.line}: array literal too large for arm64")
+                self.emit_local_load(e.tmp_slot, "x1")
+                self.emit("    bic x1, x1, #3")
+                self.emit("    add x1, x1, #8")
+                self.emit(f"    str x0, [x1, #{8 * i}]")
+        self.emit_local_load(e.tmp_slot, "rax" if self.arch == "x86_64"
+                             else "x0")
+
+    def gen_index_read(self, e: IndexExpr, slots: dict[str, int],
+                       fn_params: list[str]) -> None:
+        self.uses_array_runtime = True
+        self.gen_expr(e.base, slots, fn_params)
+        self.emit_push("rax" if self.arch == "x86_64" else "x0")
+        self.gen_expr(e.index, slots, fn_params)
+        oob = self.label("idx_oob")
+        done = self.label("idx_done")
+        if self.arch == "x86_64":
+            self.emit("    sar rax, 1")
+            self.emit("    mov r8, rax")
+            self.emit_pop("rcx")
+            self.emit("    mov rdx, rcx")
+            self.emit("    and edx, 3")
+            self.emit("    cmp edx, 2")
+            self.emit(f"    jne {oob}")
+            self.emit("    and rcx, -4")
+            self.emit("    cmp r8, [rcx]")
+            self.emit(f"    jae {oob}")
+            self.emit("    lea rdx, [rcx + 8]")
+            self.emit("    mov rax, [rdx + r8*8]")
+            self.emit(f"    jmp {done}")
+            self.emit_label_line(oob)
+            self.emit("    mov rax, 1")
+            self.emit_label_line(done)
+        else:
+            self.emit("    asr x0, x0, #1")
+            self.emit("    mov x2, x0")
+            self.emit_pop("x1")
+            self.emit("    mov x3, x1")
+            self.emit("    and x3, x3, #3")
+            self.emit("    cmp x3, #2")
+            self.emit(f"    b.ne {oob}")
+            self.emit("    bic x1, x1, #3")
+            self.emit("    ldr x3, [x1]")
+            self.emit("    cmp x2, x3")
+            self.emit(f"    b.hs {oob}")
+            self.emit("    add x1, x1, #8")
+            self.emit("    ldr x0, [x1, x2, lsl #3]")
+            self.emit(f"    b {done}")
+            self.emit_label_line(oob)
+            self.emit("    mov x0, #1")
+            self.emit_label_line(done)
 
     def gen_binary(self, e: BinaryExpr, slots: dict[str, int],
                    fn_params: list[str]) -> None:
@@ -737,36 +1305,43 @@ class Codegen:
         self.emit_push("rax" if self.arch == "x86_64" else "x0")
         self.gen_expr(e.right, slots, fn_params)
         self.emit_pop("rcx" if self.arch == "x86_64" else "x1")
+        try:
+            self.emit_tagged_binop(e.op)
+        except FinterError:
+            raise FinterError(f"line {e.line}: unknown operator {e.op}")
+
+    def emit_tagged_binop(self, op: str) -> None:
+        """Combine tagged left (rcx/x1) and right (rax/x0), boxed result."""
         if self.arch == "x86_64":
-            if e.op in ("==", "!="):
+            if op in ("==", "!="):
                 self.emit("    xor edx, edx")
                 self.emit("    cmp rcx, rax")
-                self.emit("    sete dl" if e.op == "==" else "    setne dl")
+                self.emit("    sete dl" if op == "==" else "    setne dl")
                 self.emit("    mov rax, rdx")
                 self.emit_box()
                 return
             self.emit("    sar rcx, 1")
             self.emit("    sar rax, 1")
-            if e.op == "+":
+            if op == "+":
                 self.emit("    add rax, rcx")
-            elif e.op == "-":
+            elif op == "-":
                 self.emit("    sub rcx, rax")
                 self.emit("    mov rax, rcx")
-            elif e.op == "*":
+            elif op == "*":
                 self.emit("    imul rax, rcx")
-            elif e.op == "/":
+            elif op == "/":
                 self.emit("    mov r8, rax")
                 self.emit("    mov rax, rcx")
                 self.emit("    cqo")
                 self.emit("    idiv r8")
-            elif e.op == "%":
+            elif op == "%":
                 self.emit("    mov r8, rax")
                 self.emit("    mov rax, rcx")
                 self.emit("    cqo")
                 self.emit("    idiv r8")
                 self.emit("    mov rax, rdx")
-            elif e.op in ("<", "<=", ">", ">="):
-                cc = {"<": "setl", "<=": "setle", ">": "setg", ">=": "setge"}[e.op]
+            elif op in ("<", "<=", ">", ">="):
+                cc = {"<": "setl", "<=": "setle", ">": "setg", ">=": "setge"}[op]
                 self.emit("    xor edx, edx")
                 self.emit("    cmp rcx, rax")
                 self.emit(f"    {cc} dl")
@@ -774,40 +1349,39 @@ class Codegen:
                 self.emit_box()
                 return
             else:
-                raise FinterError(f"line {e.line}: unknown operator {e.op}")
+                raise FinterError(f"unknown operator {op}")
             self.emit_box()
             return
-        # arm64
-        if e.op in ("==", "!="):
+        if op in ("==", "!="):
             self.emit("    cmp x1, x0")
-            self.emit("    cset x0, " + ("eq" if e.op == "==" else "ne"))
+            self.emit("    cset x0, " + ("eq" if op == "==" else "ne"))
             self.emit_box()
             return
         self.emit("    asr x1, x1, #1")
         self.emit("    asr x0, x0, #1")
-        if e.op == "+":
+        if op == "+":
             self.emit("    add x0, x1, x0")
-        elif e.op == "-":
+        elif op == "-":
             self.emit("    sub x0, x1, x0")
-        elif e.op == "*":
+        elif op == "*":
             self.emit("    mul x0, x1, x0")
-        elif e.op == "/":
+        elif op == "/":
             self.emit("    sdiv x0, x1, x0")
-        elif e.op == "%":
+        elif op == "%":
             self.emit("    sdiv x2, x1, x0")
             self.emit("    msub x0, x2, x0, x1")
-        elif e.op in ("<", "<=", ">", ">="):
+        elif op in ("<", "<=", ">", ">="):
             self.emit("    cmp x1, x0")
-            cond = {"<": "lt", "<=": "le", ">": "gt", ">=": "ge"}[e.op]
+            cond = {"<": "lt", "<=": "le", ">": "gt", ">=": "ge"}[op]
             self.emit(f"    cset x0, {cond}")
             self.emit_box()
             return
         else:
-            raise FinterError(f"line {e.line}: unknown operator {e.op}")
+            raise FinterError(f"unknown operator {op}")
         self.emit_box()
 
     # ---- statements -----------------------------------------------------
-    def collect_slots(self, fn: Func) -> tuple[dict[str, int], list[RepeatStmt]]:
+    def collect_slots(self, fn: Func) -> tuple[dict[str, int], list[RepeatStmt], int]:
         slots: dict[str, int] = {}
         repeats: list[RepeatStmt] = []
         for p in fn.params:
@@ -826,8 +1400,19 @@ class Codegen:
                     if s.name not in slots:
                         raise FinterError(
                             f"line {s.line}: assignment to unknown variable {s.name}")
+                elif isinstance(s, IndexAssignStmt):
+                    if s.name not in slots:
+                        raise FinterError(
+                            f"line {s.line}: assignment to unknown variable {s.name}")
+                elif isinstance(s, SwapStmt):
+                    for nm in (s.a, s.b):
+                        if nm not in slots:
+                            raise FinterError(
+                                f"line {s.line}: unknown variable {nm}")
                 elif isinstance(s, WhenStmt):
                     walk(s.then_body)
+                    for _, eb in s.elifs:
+                        walk(eb)
                     if s.else_body is not None:
                         walk(s.else_body)
                 elif isinstance(s, WhileStmt):
@@ -836,8 +1421,84 @@ class Codegen:
                     s.slot = len(slots)
                     repeats.append(s)
                     walk(s.body)
+                elif isinstance(s, (ForStmt, ForInStmt)):
+                    if s.var not in slots:
+                        slots[s.var] = len(slots)
+                    s.slot = slots[s.var]
+                    walk(s.body)
         walk(fn.body)
-        return slots, repeats
+
+        next_slot = len(slots)
+
+        def walk_expr(e: Optional[Expr]) -> None:
+            nonlocal next_slot
+            if e is None:
+                return
+            if isinstance(e, ArrayLit):
+                for elem in e.elems:
+                    walk_expr(elem)
+                e.tmp_slot = next_slot
+                next_slot += 1
+            elif isinstance(e, UnaryExpr):
+                walk_expr(e.operand)
+            elif isinstance(e, BinaryExpr):
+                walk_expr(e.left)
+                walk_expr(e.right)
+            elif isinstance(e, CallExpr):
+                for arg in e.args:
+                    walk_expr(arg)
+            elif isinstance(e, IndexExpr):
+                walk_expr(e.base)
+                walk_expr(e.index)
+            elif isinstance(e, TernaryExpr):
+                walk_expr(e.cond)
+                walk_expr(e.then_expr)
+                walk_expr(e.else_expr)
+
+        def walk_expr_stmts(stmts: list[Stmt]) -> None:
+            nonlocal next_slot
+            for s in stmts:
+                if isinstance(s, (BindStmt, AssignStmt, ExprStmt, SayStmt)):
+                    walk_expr(s.expr)
+                elif isinstance(s, IndexAssignStmt):
+                    walk_expr(s.index)
+                    walk_expr(s.expr)
+                elif isinstance(s, ReturnStmt):
+                    walk_expr(s.expr)
+                elif isinstance(s, (ExitStmt, AssertStmt)):
+                    walk_expr(s.expr if isinstance(s, ExitStmt) else s.cond)
+                elif isinstance(s, WhenStmt):
+                    walk_expr(s.cond)
+                    walk_expr_stmts(s.then_body)
+                    for ec, eb in s.elifs:
+                        walk_expr(ec)
+                        walk_expr_stmts(eb)
+                    if s.else_body is not None:
+                        walk_expr_stmts(s.else_body)
+                elif isinstance(s, WhileStmt):
+                    walk_expr(s.cond)
+                    walk_expr_stmts(s.body)
+                elif isinstance(s, RepeatStmt):
+                    walk_expr(s.count)
+                    walk_expr_stmts(s.body)
+                elif isinstance(s, ForStmt):
+                    walk_expr(s.start)
+                    walk_expr(s.end_expr)
+                    walk_expr(s.step)
+                    s.end_slot = next_slot
+                    next_slot += 1
+                    s.step_slot = next_slot
+                    next_slot += 1
+                    walk_expr_stmts(s.body)
+                elif isinstance(s, ForInStmt):
+                    walk_expr(s.iter_expr)
+                    s.arr_slot = next_slot
+                    next_slot += 1
+                    s.idx_slot = next_slot
+                    next_slot += 1
+                    walk_expr_stmts(s.body)
+        walk_expr_stmts(fn.body)
+        return slots, repeats, next_slot
 
     def gen_cond(self, e: Expr, slots: dict[str, int], fn_params: list[str]) -> None:
         self.gen_expr(e, slots, fn_params)
@@ -859,6 +1520,170 @@ class Codegen:
             self.gen_expr(s.expr, slots, fn_params)
             self.emit_local_store(slots[s.name],
                                   "rax" if self.arch == "x86_64" else "x0")
+        elif isinstance(s, IndexAssignStmt):
+            if s.name not in slots:
+                raise FinterError(f"line {s.line}: unknown variable {s.name}")
+            self.uses_array_runtime = True
+            done = self.label("idx_set_done")
+            if s.op == "=":
+                if self.arch == "x86_64":
+                    self.emit_local_load(slots[s.name], "rax")
+                    self.emit_push("rax")
+                    self.gen_expr(s.index, slots, fn_params)
+                    self.emit("    sar rax, 1")
+                    self.emit_push("rax")
+                    self.gen_expr(s.expr, slots, fn_params)
+                    self.emit_pop("r8")
+                    self.emit_pop("rcx")
+                    self.emit("    mov rdx, rcx")
+                    self.emit("    and edx, 3")
+                    self.emit("    cmp edx, 2")
+                    self.emit(f"    jne {done}")
+                    self.emit("    and rcx, -4")
+                    self.emit("    cmp r8, [rcx]")
+                    self.emit(f"    jae {done}")
+                    self.emit("    lea rdx, [rcx + 8]")
+                    self.emit("    mov [rdx + r8*8], rax")
+                    self.emit_label_line(done)
+                else:
+                    self.emit_local_load(slots[s.name], "x0")
+                    self.emit_push("x0")
+                    self.gen_expr(s.index, slots, fn_params)
+                    self.emit("    asr x0, x0, #1")
+                    self.emit_push("x0")
+                    self.gen_expr(s.expr, slots, fn_params)
+                    self.emit_pop("x2")
+                    self.emit_pop("x1")
+                    self.emit("    mov x3, x1")
+                    self.emit("    and x3, x3, #3")
+                    self.emit("    cmp x3, #2")
+                    self.emit(f"    b.ne {done}")
+                    self.emit("    bic x1, x1, #3")
+                    self.emit("    ldr x4, [x1]")
+                    self.emit("    cmp x2, x4")
+                    self.emit(f"    b.hs {done}")
+                    self.emit("    add x1, x1, #8")
+                    self.emit("    str x0, [x1, x2, lsl #3]")
+                    self.emit_label_line(done)
+            elif self.arch == "x86_64":
+                self.emit_local_load(slots[s.name], "rax")
+                self.emit_push("rax")
+                self.gen_expr(s.index, slots, fn_params)
+                self.emit("    sar rax, 1")
+                self.emit_push("rax")
+                self.gen_expr(s.expr, slots, fn_params)
+                self.emit_push("rax")
+                self.emit_pop("r9")
+                self.emit_pop("r8")
+                self.emit_pop("rcx")
+                self.emit("    mov rdx, rcx")
+                self.emit("    and edx, 3")
+                self.emit("    cmp edx, 2")
+                self.emit(f"    jne {done}")
+                self.emit("    and rcx, -4")
+                self.emit("    cmp r8, [rcx]")
+                self.emit(f"    jae {done}")
+                self.emit("    lea r10, [rcx + 8]")
+                self.emit("    mov rdx, [r10 + r8*8]")
+                self.emit_push("rcx")
+                self.emit_push("r8")
+                self.emit("    mov rcx, rdx")
+                self.emit("    mov rax, r9")
+                self.emit_tagged_binop(s.op)
+                self.emit_pop("r8")
+                self.emit_pop("rcx")
+                self.emit("    lea r10, [rcx + 8]")
+                self.emit("    mov [r10 + r8*8], rax")
+                self.emit_label_line(done)
+            else:
+                self.emit_local_load(slots[s.name], "x0")
+                self.emit_push("x0")
+                self.gen_expr(s.index, slots, fn_params)
+                self.emit("    asr x0, x0, #1")
+                self.emit_push("x0")
+                self.gen_expr(s.expr, slots, fn_params)
+                self.emit_push("x0")
+                self.emit_pop("x9")
+                self.emit_pop("x2")
+                self.emit_pop("x1")
+                self.emit("    mov x3, x1")
+                self.emit("    and x3, x3, #3")
+                self.emit("    cmp x3, #2")
+                self.emit(f"    b.ne {done}")
+                self.emit("    bic x1, x1, #3")
+                self.emit("    ldr x3, [x1]")
+                self.emit("    cmp x2, x3")
+                self.emit(f"    b.hs {done}")
+                self.emit("    add x4, x1, #8")
+                self.emit("    ldr x0, [x4, x2, lsl #3]")
+                self.emit_push("x1")
+                self.emit_push("x2")
+                self.emit("    mov x1, x0")
+                self.emit("    mov x0, x9")
+                self.emit_tagged_binop(s.op)
+                self.emit_pop("x2")
+                self.emit_pop("x1")
+                self.emit("    add x1, x1, #8")
+                self.emit("    str x0, [x1, x2, lsl #3]")
+                self.emit_label_line(done)
+        elif isinstance(s, SwapStmt):
+            if s.a not in slots or s.b not in slots:
+                raise FinterError(f"line {s.line}: unknown variable in swap")
+            if self.arch == "x86_64":
+                self.emit_local_load(slots[s.a], "rax")
+                self.emit_local_load(slots[s.b], "rcx")
+                self.emit_local_store(slots[s.a], "rcx")
+                self.emit_local_store(slots[s.b], "rax")
+            else:
+                self.emit_local_load(slots[s.a], "x0")
+                self.emit_local_load(slots[s.b], "x1")
+                self.emit_local_store(slots[s.a], "x1")
+                self.emit_local_store(slots[s.b], "x0")
+        elif isinstance(s, BreakStmt):
+            if not self.loop_stack:
+                raise FinterError(f"line {s.line}: break outside loop")
+            self.emit_jump(self.loop_stack[-1][0])
+        elif isinstance(s, ContinueStmt):
+            if not self.loop_stack:
+                raise FinterError(f"line {s.line}: continue outside loop")
+            self.emit_jump(self.loop_stack[-1][1])
+        elif isinstance(s, ExitStmt):
+            self.gen_expr(s.expr, slots, fn_params)
+            halt = self.label("exit_halt")
+            if self.arch == "x86_64":
+                self.emit("    sar rax, 1")
+                self.emit("    mov rdi, rax")
+                self.emit("    mov eax, 60")
+                self.emit("    int 0x80")
+                self.emit_label_line(halt)
+                self.emit(f"    jmp {halt}")
+            else:
+                self.emit("    asr x0, x0, #1")
+                self.emit("    mov x8, #60")
+                self.emit("    svc #0")
+                self.emit_label_line(halt)
+                self.emit(f"    b {halt}")
+        elif isinstance(s, AssertStmt):
+            fail = self.label("assert_fail")
+            done = self.label("assert_done")
+            self.gen_expr(s.cond, slots, fn_params)
+            self.emit_jump_if_false(fail)
+            self.emit_jump(done)
+            self.emit_label_line(fail)
+            halt = self.label("assert_halt")
+            if self.arch == "x86_64":
+                self.emit("    mov edi, 70")
+                self.emit("    mov eax, 60")
+                self.emit("    int 0x80")
+                self.emit_label_line(halt)
+                self.emit(f"    jmp {halt}")
+            else:
+                self.emit("    mov x0, #70")
+                self.emit("    mov x8, #60")
+                self.emit("    svc #0")
+                self.emit_label_line(halt)
+                self.emit(f"    b {halt}")
+            self.emit_label_line(done)
         elif isinstance(s, ExprStmt):
             self.gen_expr(s.expr, slots, fn_params)
         elif isinstance(s, SayStmt):
@@ -876,14 +1701,27 @@ class Codegen:
                 self.gen_expr(s.expr, slots, fn_params)
             self.emit_jump(ret_label)
         elif isinstance(s, WhenStmt):
-            else_lbl = self.label("when_else")
             end_lbl = self.label("when_end")
+            targets = [self.label("when_next") for _ in s.elifs]
+            else_lbl = self.label("when_else") \
+                if s.else_body is not None else None
+            if else_lbl is not None:
+                targets.append(else_lbl)
+            if not targets:
+                targets = [end_lbl]
             self.gen_cond(s.cond, slots, fn_params)
-            self.emit_jump_if_false(else_lbl if s.else_body is not None
-                                    else end_lbl)
+            self.emit_jump_if_false(targets[0])
             self.gen_block(s.then_body, slots, fn_params, ret_label)
-            if s.else_body is not None:
+            self.emit_jump(end_lbl)
+            for i, (ec, eb) in enumerate(s.elifs):
+                self.emit_label_line(targets[i])
+                false_target = targets[i + 1] if i + 1 < len(targets) \
+                    else end_lbl
+                self.gen_cond(ec, slots, fn_params)
+                self.emit_jump_if_false(false_target)
+                self.gen_block(eb, slots, fn_params, ret_label)
                 self.emit_jump(end_lbl)
+            if else_lbl is not None:
                 self.emit_label_line(else_lbl)
                 self.gen_block(s.else_body, slots, fn_params, ret_label)
             self.emit_label_line(end_lbl)
@@ -893,11 +1731,14 @@ class Codegen:
             self.emit_label_line(top_lbl)
             self.gen_cond(s.cond, slots, fn_params)
             self.emit_jump_if_false(end_lbl)
+            self.loop_stack.append((end_lbl, top_lbl))
             self.gen_block(s.body, slots, fn_params, ret_label)
+            self.loop_stack.pop()
             self.emit_jump(top_lbl)
             self.emit_label_line(end_lbl)
         elif isinstance(s, RepeatStmt):
             top_lbl = self.label("repeat_top")
+            cont_lbl = self.label("repeat_cont")
             end_lbl = self.label("repeat_end")
             self.gen_expr(s.count, slots, fn_params)
             if self.arch == "x86_64":
@@ -915,7 +1756,10 @@ class Codegen:
                 self.emit_local_load(s.slot, "x0")
                 self.emit("    cmp x0, #0")
                 self.emit(f"    b.le {end_lbl}")
+            self.loop_stack.append((end_lbl, cont_lbl))
             self.gen_block(s.body, slots, fn_params, ret_label)
+            self.loop_stack.pop()
+            self.emit_label_line(cont_lbl)
             if self.arch == "x86_64":
                 self.emit_local_load(s.slot, "rax")
                 self.emit("    sub rax, 1")
@@ -926,12 +1770,151 @@ class Codegen:
                 self.emit_local_store(s.slot, "x0")
             self.emit_jump(top_lbl)
             self.emit_label_line(end_lbl)
+        elif isinstance(s, ForStmt):
+            top_lbl = self.label("for_top")
+            cont_lbl = self.label("for_cont")
+            end_lbl = self.label("for_end")
+            body_lbl = self.label("for_body")
+            neg_lbl = self.label("for_neg")
+            self.gen_expr(s.start, slots, fn_params)
+            self.emit_local_store(s.slot, "rax" if self.arch == "x86_64"
+                                  else "x0")
+            self.gen_expr(s.end_expr, slots, fn_params)
+            self.emit_local_store(s.end_slot, "rax" if self.arch == "x86_64"
+                                  else "x0")
+            if s.step is not None:
+                self.gen_expr(s.step, slots, fn_params)
+            else:
+                self.emit_load_int(1)
+            self.emit_local_store(s.step_slot, "rax" if self.arch == "x86_64"
+                                  else "x0")
+            if self.arch == "x86_64":
+                self.emit_local_load(s.step_slot, "rax")
+                self.emit("    cmp rax, 1")
+                self.emit(f"    je {end_lbl}")
+                self.emit_label_line(top_lbl)
+                self.emit_local_load(s.slot, "rax")
+                self.emit_local_load(s.end_slot, "rcx")
+                self.emit_local_load(s.step_slot, "rdx")
+                self.emit("    cmp rdx, 1")
+                self.emit(f"    jl {neg_lbl}")
+                self.emit("    cmp rax, rcx")
+                self.emit(f"    jg {end_lbl}")
+                self.emit(f"    jmp {body_lbl}")
+                self.emit_label_line(neg_lbl)
+                self.emit("    cmp rax, rcx")
+                self.emit(f"    jl {end_lbl}")
+                self.emit_label_line(body_lbl)
+                self.loop_stack.append((end_lbl, cont_lbl))
+                self.gen_block(s.body, slots, fn_params, ret_label)
+                self.loop_stack.pop()
+                self.emit_label_line(cont_lbl)
+                self.emit_local_load(s.slot, "rcx")
+                self.emit("    sar rcx, 1")
+                self.emit_local_load(s.step_slot, "rax")
+                self.emit("    sar rax, 1")
+                self.emit("    add rcx, rax")
+                self.emit("    mov rax, rcx")
+                self.emit_box()
+                self.emit_local_store(s.slot, "rax")
+                self.emit_jump(top_lbl)
+                self.emit_label_line(end_lbl)
+            else:
+                self.emit_local_load(s.step_slot, "x0")
+                self.emit("    cmp x0, #1")
+                self.emit(f"    b.eq {end_lbl}")
+                self.emit_label_line(top_lbl)
+                self.emit_local_load(s.slot, "x1")
+                self.emit_local_load(s.end_slot, "x0")
+                self.emit_local_load(s.step_slot, "x2")
+                self.emit("    cmp x2, #1")
+                self.emit(f"    b.lt {neg_lbl}")
+                self.emit("    cmp x1, x0")
+                self.emit(f"    b.gt {end_lbl}")
+                self.emit(f"    b {body_lbl}")
+                self.emit_label_line(neg_lbl)
+                self.emit("    cmp x1, x0")
+                self.emit(f"    b.lt {end_lbl}")
+                self.emit_label_line(body_lbl)
+                self.loop_stack.append((end_lbl, cont_lbl))
+                self.gen_block(s.body, slots, fn_params, ret_label)
+                self.loop_stack.pop()
+                self.emit_label_line(cont_lbl)
+                self.emit_local_load(s.slot, "x1")
+                self.emit("    asr x1, x1, #1")
+                self.emit_local_load(s.step_slot, "x2")
+                self.emit("    asr x2, x2, #1")
+                self.emit("    add x1, x1, x2")
+                self.emit("    lsl x1, x1, #1")
+                self.emit("    orr x1, x1, #1")
+                self.emit_local_store(s.slot, "x1")
+                self.emit_jump(top_lbl)
+                self.emit_label_line(end_lbl)
+        elif isinstance(s, ForInStmt):
+            self.uses_array_runtime = True
+            top_lbl = self.label("forin_top")
+            cont_lbl = self.label("forin_cont")
+            end_lbl = self.label("forin_end")
+            self.gen_expr(s.iter_expr, slots, fn_params)
+            self.emit_local_store(s.arr_slot, "rax" if self.arch == "x86_64"
+                                  else "x0")
+            if self.arch == "x86_64":
+                self.emit("    xor eax, eax")
+                self.emit_local_store(s.idx_slot, "rax")
+                self.emit_label_line(top_lbl)
+                self.emit_local_load(s.idx_slot, "r8")
+                self.emit_local_load(s.arr_slot, "rcx")
+                self.emit("    mov rdx, rcx")
+                self.emit("    and edx, 3")
+                self.emit("    cmp edx, 2")
+                self.emit(f"    jne {end_lbl}")
+                self.emit("    and rcx, -4")
+                self.emit("    mov rdx, [rcx]")
+                self.emit("    cmp r8, rdx")
+                self.emit(f"    jae {end_lbl}")
+                self.emit("    lea r10, [rcx + 8]")
+                self.emit("    mov rax, [r10 + r8*8]")
+                self.emit_local_store(s.slot, "rax")
+                self.loop_stack.append((end_lbl, cont_lbl))
+                self.gen_block(s.body, slots, fn_params, ret_label)
+                self.loop_stack.pop()
+                self.emit_label_line(cont_lbl)
+                self.emit_local_load(s.idx_slot, "rax")
+                self.emit("    inc rax")
+                self.emit_local_store(s.idx_slot, "rax")
+                self.emit_jump(top_lbl)
+                self.emit_label_line(end_lbl)
+            else:
+                self.emit("    mov x0, #0")
+                self.emit_local_store(s.idx_slot, "x0")
+                self.emit_label_line(top_lbl)
+                self.emit_local_load(s.idx_slot, "x2")
+                self.emit_local_load(s.arr_slot, "x1")
+                self.emit("    mov x3, x1")
+                self.emit("    and x3, x3, #3")
+                self.emit("    cmp x3, #2")
+                self.emit(f"    b.ne {end_lbl}")
+                self.emit("    bic x1, x1, #3")
+                self.emit("    ldr x3, [x1]")
+                self.emit("    cmp x2, x3")
+                self.emit(f"    b.hs {end_lbl}")
+                self.emit("    add x1, x1, #8")
+                self.emit("    ldr x0, [x1, x2, lsl #3]")
+                self.emit_local_store(s.slot, "x0")
+                self.loop_stack.append((end_lbl, cont_lbl))
+                self.gen_block(s.body, slots, fn_params, ret_label)
+                self.loop_stack.pop()
+                self.emit_label_line(cont_lbl)
+                self.emit_local_load(s.idx_slot, "x0")
+                self.emit("    add x0, x0, #1")
+                self.emit_local_store(s.idx_slot, "x0")
+                self.emit_jump(top_lbl)
+                self.emit_label_line(end_lbl)
         else:
             raise FinterError(f"line {s.line}: unsupported statement")
 
     def gen_function(self, fn: Func) -> None:
-        slots, _ = self.collect_slots(fn)
-        frame_slots = len(slots)
+        slots, _, frame_slots = self.collect_slots(fn)
         if self.arch == "x86_64":
             frame = ((frame_slots * 8 + 15) // 16) * 16
             self.emit(f"finter_fn_{fn.name}:")
@@ -1108,6 +2091,158 @@ class Codegen:
             self.emit("    svc #0")
             self.emit("    ldp x29, x30, [sp], #16")
             self.emit("    ret")
+        if self.uses_array_runtime:
+            self.emit_array_runtime()
+
+    def emit_array_runtime(self) -> None:
+        if self.arch == "x86_64":
+            self.emit(".bss")
+            self.emit(".balign 16")
+            self.emit("__finter_heap:")
+            self.emit("    .zero 131072")
+            self.emit("__finter_heap_used:")
+            self.emit("    .zero 8")
+            self.emit(".text")
+            self.emit("__finter_array_new_raw:")
+            self.emit("    test rdi, rdi")
+            self.emit("    jns .Larr_count_ok")
+            self.emit("    xor edi, edi")
+            self.emit(".Larr_count_ok:")
+            self.emit("    mov r8, rdi")
+            self.emit("    shl r8, 3")
+            self.emit("    add r8, 8")
+            self.emit("    add r8, 15")
+            self.emit("    and r8, -16")
+            self.emit("    mov rdx, qword ptr [rip + __finter_heap_used]")
+            self.emit("    mov rcx, rdx")
+            self.emit("    add rcx, r8")
+            self.emit("    cmp rcx, 131072")
+            self.emit("    ja .Larr_oom")
+            self.emit("    mov qword ptr [rip + __finter_heap_used], rcx")
+            self.emit("    lea r9, [rip + __finter_heap]")
+            self.emit("    add r9, rdx")
+            self.emit("    mov [r9], rdi")
+            self.emit("    xor rcx, rcx")
+            self.emit("    test rdi, rdi")
+            self.emit("    jz .Larr_done")
+            self.emit("    lea r10, [r9 + 8]")
+            self.emit(".Larr_fill:")
+            self.emit("    mov [r10 + rcx*8], rsi")
+            self.emit("    inc rcx")
+            self.emit("    cmp rcx, rdi")
+            self.emit("    jb .Larr_fill")
+            self.emit(".Larr_done:")
+            self.emit("    mov rax, r9")
+            self.emit("    or rax, 2")
+            self.emit("    ret")
+            self.emit(".Larr_oom:")
+            self.emit("    mov eax, 60")
+            self.emit("    mov edi, 1")
+            self.emit("    int 0x80")
+            self.emit(".Larr_halt:")
+            self.emit("    jmp .Larr_halt")
+            self.emit("__finter_len:")
+            self.emit("    test al, 1")
+            self.emit("    jz .Llen_notint")
+            self.emit("    mov rax, 1")
+            self.emit("    ret")
+            self.emit(".Llen_notint:")
+            self.emit("    mov rcx, rax")
+            self.emit("    and ecx, 3")
+            self.emit("    cmp ecx, 2")
+            self.emit("    jne .Llen_str")
+            self.emit("    and rax, -4")
+            self.emit("    mov rax, [rax]")
+            self.emit("    shl rax, 1")
+            self.emit("    or rax, 1")
+            self.emit("    ret")
+            self.emit(".Llen_str:")
+            self.emit("    mov rcx, rax")
+            self.emit("    xor edx, edx")
+            self.emit(".Llen_loop:")
+            self.emit("    cmp byte ptr [rcx], 0")
+            self.emit("    je .Llen_done")
+            self.emit("    inc rcx")
+            self.emit("    inc rdx")
+            self.emit("    jmp .Llen_loop")
+            self.emit(".Llen_done:")
+            self.emit("    mov rax, rdx")
+            self.emit("    shl rax, 1")
+            self.emit("    or rax, 1")
+            self.emit("    ret")
+        else:
+            self.emit(".bss")
+            self.emit(".balign 16")
+            self.emit("__finter_heap:")
+            self.emit("    .zero 131072")
+            self.emit("__finter_heap_used:")
+            self.emit("    .zero 8")
+            self.emit(".text")
+            self.emit("__finter_array_new_raw:")
+            self.emit("    cmp x0, #0")
+            self.emit("    b.ge .Larr_count_ok")
+            self.emit("    mov x0, #0")
+            self.emit(".Larr_count_ok:")
+            self.emit("    lsl x2, x0, #3")
+            self.emit("    add x2, x2, #8")
+            self.emit("    add x2, x2, #15")
+            self.emit("    and x2, x2, #0xfffffffffffffff0")
+            self.emit("    adrp x3, __finter_heap_used")
+            self.emit("    add x3, x3, :lo12:__finter_heap_used")
+            self.emit("    ldr x4, [x3]")
+            self.emit("    add x5, x4, x2")
+            self.emit("    mov x6, #131072")
+            self.emit("    cmp x5, x6")
+            self.emit("    b.hi .Larr_oom")
+            self.emit("    str x5, [x3]")
+            self.emit("    adrp x6, __finter_heap")
+            self.emit("    add x6, x6, :lo12:__finter_heap")
+            self.emit("    add x6, x6, x4")
+            self.emit("    str x0, [x6]")
+            self.emit("    mov x7, #0")
+            self.emit("    cmp x7, x0")
+            self.emit("    b.hs .Larr_done")
+            self.emit("    add x8, x6, #8")
+            self.emit(".Larr_fill:")
+            self.emit("    str x1, [x8, x7, lsl #3]")
+            self.emit("    add x7, x7, #1")
+            self.emit("    cmp x7, x0")
+            self.emit("    b.lo .Larr_fill")
+            self.emit(".Larr_done:")
+            self.emit("    orr x0, x6, #2")
+            self.emit("    ret")
+            self.emit(".Larr_oom:")
+            self.emit("    mov x0, #1")
+            self.emit("    mov x8, #60")
+            self.emit("    svc #0")
+            self.emit(".Larr_halt:")
+            self.emit("    b .Larr_halt")
+            self.emit("__finter_len:")
+            self.emit("    tst x0, #1")
+            self.emit("    b.eq .Llen_notint")
+            self.emit("    mov x0, #1")
+            self.emit("    ret")
+            self.emit(".Llen_notint:")
+            self.emit("    and x1, x0, #3")
+            self.emit("    cmp x1, #2")
+            self.emit("    b.ne .Llen_str")
+            self.emit("    bic x0, x0, #3")
+            self.emit("    ldr x0, [x0]")
+            self.emit("    lsl x0, x0, #1")
+            self.emit("    orr x0, x0, #1")
+            self.emit("    ret")
+            self.emit(".Llen_str:")
+            self.emit("    mov x1, x0")
+            self.emit("    mov x2, #0")
+            self.emit(".Llen_loop:")
+            self.emit("    ldrb w3, [x1, x2]")
+            self.emit("    cbz w3, .Llen_done")
+            self.emit("    add x2, x2, #1")
+            self.emit("    b .Llen_loop")
+            self.emit(".Llen_done:")
+            self.emit("    lsl x0, x2, #1")
+            self.emit("    orr x0, x0, #1")
+            self.emit("    ret")
 
     def generate(self) -> str:
         if self.arch == "x86_64":
@@ -1137,23 +2272,59 @@ class Codegen:
         return "\n".join(self.lines)
 
 
-def compile_finter(arch: str, out_path: Path, src_path: Path,
-                   emit_asm: Optional[Path] = None) -> None:
-    src = src_path.read_text(encoding="utf-8")
-    try:
+def load_program(path: Path) -> Program:
+    """Parse a Finter source file and recursively splice `import` files."""
+    funcs: list[Func] = []
+    natives: list[NativeFunc] = []
+    loaded: set[Path] = set()
+
+    def load(p: Path, stack: list[Path]) -> None:
+        ap = p.resolve()
+        if ap in stack:
+            raise FinterError(f"import cycle involving {p}")
+        if ap in loaded:
+            return
+        loaded.add(ap)
+        try:
+            src = p.read_text(encoding="utf-8")
+        except OSError as exc:
+            raise FinterError(f"cannot read {p}: {exc}") from None
         prog = Parser(lex(src)).parse()
+        for imp, line in prog.imports:
+            target = p.parent / imp
+            if not target.is_file():
+                raise FinterError(f"{p}: line {line}: import not found: {imp}")
+            load(target, stack + [ap])
+        funcs.extend(prog.funcs)
+        natives.extend(prog.natives)
+
+    load(path, [])
+    return Program(funcs, natives)
+
+
+def compile_finter(arch: str, out_path: Path, src_path: Path,
+                   emit_asm: Optional[Path] = None,
+                   link_objs: Optional[list[Path]] = None,
+                   link_libs: Optional[list[Path]] = None) -> None:
+    try:
+        prog = load_program(src_path)
         asm = Codegen(prog, arch).generate()
     except FinterError as exc:
         raise SystemExit(f"finterc: {src_path}: {exc}") from None
     out_path.parent.mkdir(parents=True, exist_ok=True)
     try:
-        _compile_asm(arch, out_path, asm, emit_asm)
+        _compile_asm(arch, out_path, asm, emit_asm, link_objs or [],
+                     link_libs or [])
     except FinterError as exc:
         raise SystemExit(f"finterc: {src_path}: {exc}") from None
 
 
 def _compile_asm(arch: str, out_path: Path, asm: str,
-                 emit_asm: Optional[Path]) -> None:
+                 emit_asm: Optional[Path],
+                 link_objs: Optional[list[Path]] = None,
+                 link_libs: Optional[list[Path]] = None) -> None:
+    link_objs = link_objs or []
+    link_libs = link_libs or []
     with tempfile.TemporaryDirectory(prefix="finterc-") as td:
         tdir = Path(td)
         asm_path = tdir / "program.s"
@@ -1178,21 +2349,28 @@ def _compile_asm(arch: str, out_path: Path, asm: str,
                 raise FinterError(
                     f"tool failed ({exc.returncode}): {' '.join(cmd)}") from exc
 
+        extra = [str(p) for p in link_objs] + [str(p) for p in link_libs]
         if arch == "x86_64":
             cc = os.environ.get("FINTER_CC") or os.environ.get("CC") or "cc"
             ld = os.environ.get("FINTER_LD") or os.environ.get("LD") or "ld"
             link = linker_for("user.ld")
             run_tool([cc, "-m64", "-c", str(asm_path), "-o", str(obj_path)])
-            run_tool([ld, "-m", "elf_x86_64", "-s", "-T", str(link),
-                      "-o", str(out_path), str(obj_path)])
+            cmd = [ld, "-m", "elf_x86_64", "-s"]
+            if extra:
+                cmd += ["--gc-sections", "-z", "max-page-size=0x10"]
+            cmd += ["-T", str(link), "-o", str(out_path), str(obj_path)]
+            cmd += extra
+            run_tool(cmd)
         else:
             cc = os.environ.get("FINTER_ARM64_CC") or "clang"
             ld = os.environ.get("FINTER_ARM64_LD") or "aarch64-linux-gnu-ld"
             link = linker_for("user_arm64.ld")
             run_tool([cc, "--target=aarch64-none-elf", "-c", str(asm_path),
                       "-o", str(obj_path)])
-            run_tool([ld, "-s", "-T", str(link), "-o", str(out_path),
-                      str(obj_path)])
+            cmd = [ld, "-s", "-T", str(link), "-o", str(out_path),
+                   str(obj_path)]
+            cmd += extra
+            run_tool(cmd)
 
 
 def main(argv: Optional[list[str]] = None) -> int:
@@ -1201,8 +2379,13 @@ def main(argv: Optional[list[str]] = None) -> int:
     ap.add_argument("-o", "--output", type=Path, required=True)
     ap.add_argument("--arch", choices=["x86_64", "arm64"], default="x86_64")
     ap.add_argument("--emit-asm", type=Path, default=None)
+    ap.add_argument("--link-obj", action="append", type=Path, default=[],
+                    help="extra object file to link (repeatable)")
+    ap.add_argument("--link-lib", action="append", type=Path, default=[],
+                    help="extra library/archive to link (repeatable)")
     args = ap.parse_args(argv)
-    compile_finter(args.arch, args.output, args.source, args.emit_asm)
+    compile_finter(args.arch, args.output, args.source, args.emit_asm,
+                   args.link_obj, args.link_lib)
     print(f"finterc: {args.source} -> {args.output} ({args.arch})")
     return 0
 

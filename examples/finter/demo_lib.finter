@@ -1,0 +1,4 @@
+# Imported helper module for the Finter language check.
+fn lib_twice(x)
+    return x + x
+end

@@ -74,6 +74,17 @@ void hal_console_clear_line(void);
 int hal_console_trykey(void);
 int hal_console_cols(void);
 int hal_console_rows(void);
+/* Text-cell game/blit path: cells are 16-bit `ch | (fg << 8) | (bg << 12)`
+ * with ANSI color indices 0..15 and ASCII characters.  Implemented by the
+ * x86 text/GOP consoles; other ports return -1. */
+int hal_console_blit(const uint16_t *cells, int cols, int rows);
+void hal_console_cursor_hide(void);
+void hal_console_cursor_show(void);
+/* Release-aware key polling: *down = 1 press, 0 release, 2 press-only. */
+int hal_console_poll_event(int *down);
+/* Full-colour GOP framebuffer path (UEFI); info returns 1 when available. */
+int hal_console_gfx_info(uint32_t *width, uint32_t *height);
+int hal_console_gfx_blit(const uint8_t *rgba8, int src_w, int src_h);
 int hal_console_scroll(int delta);
 int hal_console_scroll_top(void);
 int hal_console_scroll_bottom(void);

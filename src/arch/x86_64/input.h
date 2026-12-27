@@ -18,6 +18,10 @@
 void input_init(void);
 void input_boot(const fboot_info_t *bi);
 int input_trykey(void);
+/* Returns key code or -1.  *down is 1 for a press that will produce a
+ * matching release event, 0 for release, or 2 for press-only sources
+ * (serial/xHCI/EFI) that have no release event. */
+int input_poll_event(int *down);
 
 /* Returns wheel notches accumulated since the last call. Positive means the
  * wheel was rolled away from the user (scroll back). */

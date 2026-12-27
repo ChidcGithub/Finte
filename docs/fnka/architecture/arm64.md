@@ -261,7 +261,8 @@ Do not claim cross-architecture parity until the corresponding tests exist.
 ## 7. Known gaps
 
 - Fork shares pages read-only and copies on the first write (COW). Anonymous
-  mappings are capped at 64 pages per mapping. Signals cover masks, pending
+  mappings are capped at 128 pages per mapping (64 mappings and 2048 pages
+  per process). Signals cover masks, pending
   sets, SIGUSR1/2/SIGCHLD handlers, default SIGTERM/SIGINT/SIGSEGV
   termination, SIGSTOP/SIGCONT and SIGKILL; SIGALRM, SIGVTALRM and SIGPROF
   timers are supported, with virtual time charged only in user mode.

@@ -27,6 +27,23 @@ The public headers live in `src/user/lib/include/`:
 | `device.h` | device manager/resource wrappers (`device_count`, `device_info`, `device_claim`, `device_mmio_map`, `device_dma_alloc`, `device_queue_alloc`, `device_irq_bind`, `device_irq_ack`, `device_fault_info`, `device_release`, `device_reset`) |
 | `thread.h` | native Thread/Flow/Flow-group wrappers (`thread_create`, `thread_join`, `thread_exit`, `thread_yield`, `thread_set_tls`, `thread_get_tls`, `flow_self_cap`, `flow_info_cap`, `flow_suspend_cap`, `flow_resume_cap`, `flow_terminate_cap`, `flow_group_create/add/remove/count/suspend/resume/terminate`) |
 | `sync.h` | user-space synchronization primitives for sibling Threads sharing a Flow: atomic acquire/release `finte_mutex_t` (`finte_mutex_init`/`trylock`/`lock`/`unlock`), counting `finte_sem_t` (`init`/`wait`/`post`), and `finte_cond_t` (`init`/`wait`/`signal`/`broadcast`); waits call `thread_yield()` and are process-local |
+| `fresco.h` | Fresco 2D/3D rendering engine: math, textures/render targets/meshes, materials/lights/samplers/raster state, immutable command buffer, 2D primitives and tile-parallel render calls; see [fresco.md](fresco.md) |
+
+## Fresco renderer and floating point
+
+`fresco.h`/`fresco.c` are part of both `libfinte.a` archives and the SDK.
+Unlike the rest of the native user library, Fresco uses hardware floating
+point/SIMD. The Makefile compiles the engine (and the native `fresco.elf`
+test) with `-msse -msse2 -mfpmath=sse -ffp-contract=off` on x86_64 and
+without `-mgeneral-regs-only` on arm64. Applications compiling their own code
+against `fresco.h` must use the same per-architecture floating-point flags.
+The kernel preserves FP/SIMD state across Thread switches (x86 XSAVE/FXSAVE;
+arm64 `q0-q31`/`FPCR`/`FPSR` save/restore with `CPACR_EL1.FPEN` enabled on
+every CPU) and the native `fresco.elf` test verifies sentinel vector registers
+across yields in two Threads. `make fresco-host-test` runs the host/pthread
+rendering test; `make fresco-test` also runs the x86_64/arm64 ABI suites.
+See [fresco.md](fresco.md) for the API, multi-core contract, limits and
+snapshot verification.
 
 `src/user/lib/crt0.c` provides `_start`, reads the native argv stack,
 calls `int main(int argc, char **argv)`, flushes output, and exits with
@@ -134,10 +151,12 @@ without pulling any library members.
   input (echo, backspace, newline) for user processes. `fflush(NULL)` flushes
   open output streams; input buffers are left alone. Check `fflush` or
   `fclose` to detect write errors.
-- `malloc` obtains 64 KiB anonymous mappings through `mmap` and uses a
-  first-fit free list with block splitting. It is single-threaded, does not
-  coalesce freed blocks, does not `munmap` chunks, and is limited by Finte's
-  64-page (256 KiB) per-mapping cap.
+- `malloc` obtains anonymous mappings through `mmap` (64 KiB chunks for small
+  allocations, one mapping for larger requests) and uses a best-fit free list
+  with block splitting, coalescing of adjacent free blocks and in-place
+  `realloc` growth/shrink when possible. It is single-threaded, does not
+  `munmap` chunks, and is bounded by Finte's mapping limits (64 mappings per
+  process, 128 pages / 512 KiB per mapping, 2048 mapped pages in total).
 - `open` flags are Finte's native bits: `O_RDONLY=1`, `O_WRONLY=2`,
   `O_RDWR=3`, `O_CREAT=4`, `O_TRUNC=8`.
 - `service.h` wraps the T4.4 endpoint/tag surface: `channel_create_pair`
@@ -197,9 +216,9 @@ not assume the following POSIX/libc behavior:
   `fseek`/`ftell`/`rewind`/`ungetc`, and at most eight open `FILE *` objects
   with 256-byte buffers. `stdin` has line-oriented console input; there is no
   terminal-mode API.
-- `malloc` does not coalesce or return chunks to the kernel, is not
-  thread-safe, and is bounded by the 64-page mapping cap. There is no
-  `alloca`/`posix_memalign`.
+- `malloc` does not return chunks to the kernel, is not thread-safe, and is
+  bounded by the 64-mapping / 128-page-per-mapping caps (2048 pages per
+  process). There is no `alloca`/`posix_memalign`.
 - Filesystem helpers expose only file operations (`open`/`read`/`write`/
   `lseek`/`close`), not directories, `unlink`, `rename`, `chmod`, `stat`, or
   symbolic links. Path resolution is the namespace helper described above;

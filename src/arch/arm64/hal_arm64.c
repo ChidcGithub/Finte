@@ -48,6 +48,8 @@ static int g_console_line_start = 1;
 static volatile int g_console_lock;
 
 extern void arm64_switch(uint64_t *from_sp, uint64_t to_sp);
+extern void arm64_fpsimd_save(void *buf);
+extern void arm64_fpsimd_restore(const void *buf);
 extern void arm64_trampoline(void);
 extern char vector_table[];
 extern void arm64_ap_entry(void);
@@ -234,6 +236,43 @@ int hal_console_trykey(void)
         return -1;
     }
     return (int)(PL011_DR & 0xFFu);
+}
+
+int hal_console_blit(const uint16_t *cells, int cols, int rows)
+{
+    (void)cells;
+    (void)cols;
+    (void)rows;
+    return -1;
+}
+
+void hal_console_cursor_hide(void)
+{
+}
+
+void hal_console_cursor_show(void)
+{
+}
+
+int hal_console_poll_event(int *down)
+{
+    (void)down;
+    return -1;
+}
+
+int hal_console_gfx_info(uint32_t *width, uint32_t *height)
+{
+    (void)width;
+    (void)height;
+    return 0;
+}
+
+int hal_console_gfx_blit(const uint8_t *rgba8, int src_w, int src_h)
+{
+    (void)rgba8;
+    (void)src_w;
+    (void)src_h;
+    return -1;
 }
 
 int hal_console_cols(void)
@@ -423,6 +462,13 @@ uint64_t hal_user_get_fs(void)
 
 void hal_cpu_install(fcpu_t *cpu)
 {
+    /* Enable FP/SIMD for EL0 and EL1 on this CPU.  User programs (including
+     * Fresco) use hardware floating point, and the context switch saves the
+     * full FP/SIMD state at EL1. */
+    uint64_t cpacr;
+    __asm__ volatile("mrs %0, cpacr_el1" : "=r"(cpacr));
+    cpacr |= 3ull << 20;
+    __asm__ volatile("msr cpacr_el1, %0; isb" : : "r"(cpacr) : "memory");
     __asm__ volatile("msr tpidr_el1, %0" : : "r"((uint64_t)(uintptr_t)cpu)
                      : "memory");
 }
@@ -690,6 +736,7 @@ fhal_ctx_t *hal_ctx_create(void (*entry)(void *), void *arg, size_t stack_bytes)
     ctx->stack = stack;
     ctx->stack_size = stack_bytes;
     ctx->addr_space = 0;
+    finte_memset(ctx->xsaves, 0, sizeof(ctx->xsaves));
 
     uintptr_t top = ((uintptr_t)stack + stack_bytes) & ~(uintptr_t)15;
     uint64_t *frame = (uint64_t *)(top - CTX_FRAME_BYTES);
@@ -732,6 +779,11 @@ void hal_ctx_switch(fhal_ctx_t *from, fhal_ctx_t *to)
     if (id < FINTE_MAX_CPUS) {
         g_active[id] = to;
     }
+    /* Save the outgoing FP/SIMD state and install the incoming one before
+     * the general-register switch.  When this invocation resumes later, its
+     * FP state has already been restored by the invocation switching back. */
+    arm64_fpsimd_save(from->xsaves);
+    arm64_fpsimd_restore(to->xsaves);
     arm64_switch(&from->sp, to->sp);
 }
 

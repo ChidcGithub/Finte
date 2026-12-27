@@ -2,6 +2,215 @@
 
 Short notes only. GitHub releases carry the per-commit changes.
 
+## 2026-12-27 — 0.3.1
+
+- Version bumped to 0.3.1.
+- Added **Fresco**, a tile-parallel 2D/3D software rendering engine with
+  immutable command buffers, deterministic sequential/parallel output, native
+  x86_64/arm64 tests and host pthread snapshot tests; built into `libfinte.a`
+  with required x86 SSE2 and arm64 FP/SIMD context support.
+- Added **Finter** native language/runtime upgrades: compile-time imports,
+  1-D arrays, built-in math/runtime functions, shorthand expressions and
+  built-in statements (`elif`, compound assignment, `++`/`--`, ternary,
+  `for ... to ... by`, `for .. in`, `break`/`continue`, `swap`, `assert`,
+  `exit`), and the built-in Fresco graphics/track runtime in `libfinte.a`
+  with no per-game bridge files.
+- Added the full-colour UEFI GOP **Fresco Grand Prix** racing game with four
+  complex selectable circuits, smarter cornering/overtaking AI, pure-Finter
+  game logic, release-aware keyboard input, adaptive 256x160/160x100 rendering
+  and UEFI/OVMF launch scripts.
+- Raised process mapping limits for full-colour targets (`FPROC_MAX_PAGES
+  2048`, `FPROC_MAX_MAPS 64`, `FPROC_MAX_MAP_PAGES 128`) and fixed the user
+  allocator to use best-fit splitting/coalescing and in-place `realloc`.
+- Verified with host tests (32), Fresco host (135 checks), x86_64/arm64 ABI
+  and boot suites, QEMU BIOS/UEFI CLI suites, Windows QEMU WHPX racing runs
+  and documentation governance checks.
+
+## 2026-12-27 — Finter shorthand expressions and built-in statements
+
+- Extended `tools/finterc.py` with shorthand syntax and built-in statements:
+  `elif` conditional chains; compound assignments `+= -= *= /= %=` for
+  variables and indexed array elements; increment/decrement `x++`, `x--`,
+  `++x`, `--x`, `a[i]++`, `++a[i]`; ternary expressions `cond ? a : b`;
+  numeric inclusive range loops `for i = start to end [by step] ... end`;
+  array iteration `for v in array ... end`; `break`/`continue` in all loop
+  forms; `swap a, b`; `assert cond` (exit 70 on failure); and `exit [code]`.
+- Extended `examples/finter/demo.finter` to verify all new forms (plus earlier
+  imports/arrays/math built-ins) on x86_64 and arm64 in the ABI suites.
+- Verified: `make finter` builds both demo ELFs (x86_64 9,728 bytes, arm64
+  71,424 bytes); `make abi-test` `finter=OK`/`abi: PASS`; `make arm64-test`
+  `[finter] OK`/`finter=OK`/`arm64 abi: PASS`; `make docs-check` OK; native
+  initrd 195,884 bytes (<192 KiB); kernel 389,920 bytes (<0x60000).
+
+## 2026-12-27 — Finter arrays, imports, built-in Fresco runtime (no bridge files)
+
+- Upgraded **Finter** (`tools/finterc.py`): compile-time `import "file.finter"`
+  modules (relative paths, recursive merge, cycle detection, duplicate-file
+  dedup); 1-D arrays with `[a, b, c]` literals, `array(count, fill)`, indexed
+  reads `a[i]` (bounds/type-safe return 0), indexed writes `a[i] = value`,
+  and `len(array_or_string)`; built-in integer math `abs`, `min`, `max`,
+  `clamp`; and a runtime bump heap emitted only for array-using programs.
+  Updated `examples/finter/demo.finter` plus new imported helper
+  `examples/finter/demo_lib.finter` to verify imports, arrays, indexing,
+  out-of-range reads/writes and math built-ins on x86_64 and arm64.
+- Added the **built-in Finter Fresco graphics/track runtime** to
+  `libfinte.a` (`src/user/lib/finter_gfx.c`): compiler-known built-in
+  functions `gfx_*` (graphics session, frame present, pacing, key input,
+  player/AI/race state) and `track_*` (circuit selection/geometry/progress/
+  racing-line/corner-limit queries) are called directly from Finter with no
+  `native fn` declarations, bridge source files or `--link-obj` flags.
+  Removed `examples/racing/race_bridge.c`; `examples/racing/race.finter` is
+  now pure Finter and `build/race.elf` links only `build/libfinte.a`
+  (runtime object compiled with Fresco flags into `libfinte.a` for x86_64 and
+  arm64). Native user FFI (`native fn`, `--link-obj`/`--link-lib`) remains
+  available for external C code.
+- Verified: `make abi-test` (`x86_64 finter=OK`, full abi PASS) and
+  `make arm64-test` (`arm64 abi: PASS`, `finter=OK`, arm64 boot test OK)
+  execute the upgraded Finter demo with arrays/imports/math; compact 160x100
+  TCG title/race screenshots and Windows QEMU UEFI WHPX flow verified for the
+  pure-Finter racing game; `make finter` produces both demo ELFs, `make
+  race-image` builds `build/race.elf` (80,704 bytes) and
+  `build/initrd-race.bin` (90,388 bytes); native initrd 195,884 bytes after
+  the follow-up shorthand/built-in statements pass (<192 KiB); kernel 389,920
+  bytes (<0x60000); `make docs-check` OK.
+
+## 2026-12-27 — Fresco Grand Prix (UEFI GOP full-colour, Finter + Fresco)
+
+- Added `examples/racing/`, a complete 3-lap car racing game that boots
+  directly in Finte as a native x86_64 ring-3 UEFI program. `race.finter` owns
+  the title/race/finish state machine, release-aware input decoding,
+  fixed-point physics (throttle/brake/reverse/steering/handbrake/off-road
+  drag/AI collisions), three AI cars, sector/lap/best timing, ranking and a
+  `P` auto-demo autopilot. The built-in Finter runtime
+  (`src/user/lib/finter_gfx.c` in `libfinte.a`) renders the selected circuit's 3D
+  chase-camera scene with Fresco at full 24-bit colour: asphalt, palette-driven
+  curbs/ground/sky, trees/huts cleared from all road sections, a
+  tangent-aligned start/finish arch and checkered line, four box-built cars
+  with shadows, layered sky gradient and sun, plus a 2D HUD/title/finish
+  overlay and a bounds-fitted pre-rendered minimap. The render target adapts
+  at startup: **256x160** with the detailed HUD on accelerated machines
+  (WHPX/KVM), and a compact **160x100** layout on emulated TCG so frames stay
+  within the 40 ms game-loop budget. Rendering uses flat unlit ground/road,
+  baked car-face shading, single-tile sequential `fre_render(cmd, target,
+  width)` and a static GOP blit bounce buffer.
+- Added **four complex selectable circuits** in the built-in Finter runtime
+  (`src/user/lib/finter_gfx.c`): each is a
+  closed straight/arc segment circuit whose half-list is repeated under a
+  180-degree rotation for exact closure, sampled into a 256-point arc-length
+  table with signed curvature, a smoothed racing-line lane profile and a
+  curvature/braking-limited corner speed profile. Circuits: **Sunset Circuit**
+  (flowing sweepers + chicane), **Harbor GP** (90-degree street corners +
+  chicane + long straight), **Alpine Twist** (esses + 140-degree hairpin) and
+  **Canyon Run** (sweepers + 125-degree carousel), each with its own road
+  width, palette, scenery, arch orientation and minimap fit. Title-screen
+  A/D or Left/Right cycles tracks; built-in `track_*` queries expose count,
+  selection, start pose, half-width, base speed, packed progress/lateral,
+  racing line, corner limit and coordinates to Finter.
+- Upgraded the **AI competitors and autopilot**: fixed AI lane units (rivals
+  previously drove off-road because cm offsets were scaled twice), added
+  curvature-aware acceleration/braking with the precomputed speed profile,
+  racing-line following, smooth lane changes, overtaking shifts around slower
+  traffic, side-by-side lane holding (`side_guard`), distinct 82/88/94% pace
+  levels and softer 1.9 m contact radius. The `P` autopilot now uses
+  pure-pursuit toward the lookahead racing line with corner speed budgeting
+  and traffic avoidance.
+- Extended the kernel console descriptor with additive `FCNTL` commands gated
+  by existing console capability checks, with no new syscall numbers or ABI
+  version changes: `100..103` (`CONSOLE_BEGIN`/`CONSOLE_BLIT`/`CONSOLE_END`/
+  `CONSOLE_POLL`) for text cells/raw poll, `104` (`CONSOLE_POLL_EVENT`) for
+  release-aware key events (PS/2 press/release plus press-only serial/xHCI/
+  UEFI sources), and `110..113` (`CONSOLE_GFX_INFO`/`BEGIN`/`BLIT`/`END`) for
+  the UEFI GOP framebuffer. `GFX_BLIT` takes a little-endian `u32 width,
+  u32 height` header followed by RGBA8 pixels (max 256x160) and
+  `fb_gfx_blit()` scales them into the firmware mode (tested 1280x800) with
+  aspect-preserving nearest filtering. HAL hooks have host/arm64 stubs.
+- Extended Finter (`tools/finterc.py`) with top-level `native fn` integer FFI
+  declarations and `--link-obj`/`--link-lib` link options; generated code
+  marshals tagged integers through the x86_64 System V / AArch64 C ABI with
+  stack alignment and links extra objects/archives. Documented in
+  `docs/finter.md`.
+- Raised process mapping limits to support full-colour Fresco targets and
+  plans (`FPROC_MAX_PAGES 2048`, `FPROC_MAX_MAPS 64`, `FPROC_MAX_MAP_PAGES
+  128`, i.e. 512 KiB per mapping / 8 MiB mapped per process) and updated the
+  limits documentation. Fixed the native `malloc` allocator
+  (`src/user/lib/stdlib.c`) to use a best-fit free list with block splitting,
+  adjacent-block coalescing and in-place `realloc` growth/shrink. Previously
+  the per-frame Fresco render-plan reallocations exhausted the 64 mapping
+  slots and silently truncated the 256x160 HUD after enough frames; this is
+  fixed and the 256x160 HUD/minimap now renders completely.
+- Added a `boot-race` initrd marker path in x86 `kmain.c` and Makefile targets
+  `race.elf`, `initrd-race.bin`, `finte-race.img`, `race-image`. Updated
+  `examples/racing/run.ps1` (Windows QEMU) and `examples/racing/run.sh`
+  (WSLg/Linux) to launch the hybrid image under **UEFI/OVMF** with q35 +
+  pflash, firmware discovery (or `-OvmfCode`/`-OvmfVars` /
+  `FINTE_OVMF_CODE`/`FINTE_OVMF_VARS`), staged writable variable store and
+  WHPX/KVM auto-detection with TCG fallback; scripts tell the user to click
+  the QEMU window first for keyboard focus. Also raised the arm64 boot-test
+  timeout to 90 s for slower TCG hosts.
+- Verified on Windows QEMU UEFI (TCG and WHPX) with 1280x800 screen dumps:
+  title selector cycles all four circuit palettes/names with A/D and arrows
+  and the compact 160x100 layout still fits; every circuit renders complex
+  road geometry, correctly aligned start/finish arch, minimap, on-track AI
+  cars and HUD. Auto-demo 3-lap finishes: `Sunset TIME 0:45.24 BEST 0:13.64
+  POS 2/4`, `Harbor TIME 0:42.92 BEST 0:13.40 POS 2/4`, `Alpine TIME 0:46.12
+  BEST 0:13.80 POS 2/4`, `Canyon TIME 0:42.40 BEST 0:12.72 POS 3/4`; all exit
+  cleanly (`[race] complete`, `[boot] race finished`, rc 33). QMP down/up
+  input test confirms Enter starts, held W/D reaches 61 km/h, releasing
+  coasts down, Up/Left and Down brake respond, `R` resets (`TIME 0:00.32`,
+  `000 KM/H`), `P` enables `AUTO ON`, and `Q` exits cleanly. Under WHPX the
+  game selects 256x160 (probe ~8.2 ms, ~9 ms/frame work); under TCG it selects
+  the compact 160x100 layout. `make docs-check` OK, `make test` 32 passed,
+  `make fresco-host-test` 135 checks, `make abi-test` PASS (`fresco=OK`),
+  `make qemu-test` PASS, `make qemu-uefi-test` PASS and `make arm64-test` PASS
+  (`[fresco] ... checksum=0x39463c58`, `arm64 abi: PASS`). Kernel 389,920
+  bytes (<0x60000); native initrd 193,868 bytes (<192 KiB); `build/race.elf`
+  80,704 bytes and `build/initrd-race.bin` 90,388 bytes.
+
+## 2026-12-27 — Fresco 2D/3D rendering engine
+
+- Added **Fresco**, a tile-parallel 2D/3D software rendering engine in the
+  native user library (`src/user/lib/include/fresco.h`, `src/user/lib/fresco.c`).
+  The API uses immutable command buffers with complete pipeline state per draw
+  packet, no global renderer context, and `fre_render_parallel()` builds one
+  immutable render plan split into disjoint framebuffer tile jobs for any
+  caller-supplied runner. Sequential and parallel color/depth output is
+  byte-identical.
+- Feature set: 2D clear/rect/line/circle/sprite with transforms, alpha/
+  additive/premultiplied blending, nearest/linear filtering and clamp/repeat/
+  mirror wrapping; 3D indexed/non-indexed meshes, perspective/orthographic
+  cameras, six-plane clipping, perspective-correct interpolation, depth test/
+  write/bias, front/back culling, scissor, vertex colors, textures, emissive/
+  opacity, ambient/directional/point lighting, Lambert/Phong shading and
+  render-to-texture composition.
+- Finte integration: built into `libfinte.a` for x86_64 and arm64 with SSE2
+  and hardware FP/SIMD (`-ffp-contract=off` for deterministic math). arm64 now
+  enables `CPACR_EL1.FPEN` on every CPU and saves/restores `q0-q31`/`FPCR`/
+  `FPSR` on every Thread context switch (`arm64_fpsimd_save`/`restore`); x86
+  continues to use XSAVE/FXSAVE per Thread. Fresh x86 contexts now initialize
+  `FCW=0x037F` and `MXCSR=0x1F80` (all SIMD exceptions masked) instead of an
+  all-zero FXSAVE image; the zero image left `MXCSR=0` and caused `#XM`
+  (vector 19) at an SSE divide on CPUs using the FXSAVE path/shell `fresco`.
+  Added native `fresco.elf` to both initrds and the process ABI suite
+  (`fresco=OK`, `[fresco] OK`), added the x86 shell command `fresco`, and
+  packaged `fresco.h`/`docs/fresco.md` in the SDK. The native test verifies
+  sentinel FP/SIMD registers across Thread yields with two Threads, checks
+  default x86 FP control state, and runs a native Thread tile runner.
+- Added host `tools/fresco_test.c` (`make fresco-host-test`): 135 assertions
+  across math, 2D/3D features, render-to-texture and sequential-vs-pthread
+  tile equivalence (tile sizes 7/16/32/64, 1/2/4 workers), writing PPM
+  snapshots `build/fresco_2d.ppm`, `build/fresco_3d.ppm` and
+  `build/fresco_host.ppm`; `make fresco-test` combines the host test with the
+  x86_64/arm64 ABI suites. CI runs the host test, and CLI/ABI QEMU gates
+  require Fresco markers.
+- Verified: host test 135 checks (`checksum=0xdecb5e2e`); x86_64 `make
+  abi-test` and arm64 `make arm64-test` print `[fresco] 2d=OK 3d=OK rtt=OK
+  parallel=OK fpctx=OK tiles=24 checks=46 checksum=0x39463c58` with identical
+  cross-architecture checksum and `fresco=OK`; `make qemu-test` and
+  `make qemu-uefi-test` pass shell `fresco`; shell `fresco` also passes under
+  QEMU `-cpu qemu64,-avx` (FXSAVE path) and `-cpu max` (XSAVE/AVX path); x86
+  BIOS kernel 387,616 bytes (<0x60000), native initrd 191,172 bytes (<192 KiB),
+  initrd-linux 194,816 bytes; `make docs-check` OK.
+
 ## 2026-12-27 — 0.0.3
 - Version bumped to 0.0.3.
 - Finter programming language, ahead-of-time compiler for x86_64/arm64, native

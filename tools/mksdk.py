@@ -58,6 +58,7 @@ def main() -> int:
     shutil.copy2(ROOT / "docs/abi.md", out / "docs/abi.md")
     shutil.copy2(ROOT / "docs/userlib.md", out / "docs/userlib.md")
     shutil.copy2(ROOT / "docs/finter.md", out / "docs/finter.md")
+    shutil.copy2(ROOT / "docs/fresco.md", out / "docs/fresco.md")
     shutil.copy2(ROOT / "docs/finter.md", out / "finter/finter.md")
     shutil.copy2(ROOT / "tools/finterc.py", out / "finter/finterc.py")
     for ex in sorted((ROOT / "examples/finter").glob("*.finter")):
@@ -85,6 +86,12 @@ def main() -> int:
             "documentation": "finter/finter.md",
             "examples": sorted(p.name for p in
                                (out / "finter/examples").glob("*.finter")),
+        },
+        "fresco": {
+            "header": "include/fresco.h",
+            "documentation": "docs/fresco.md",
+            "libraries": ["lib/libfinte-x86_64.a",
+                          "lib/libfinte-aarch64.a"],
         },
     }
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")

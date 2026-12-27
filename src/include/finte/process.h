@@ -33,11 +33,11 @@
 #define FPROC_LINUX_BRK_BASE   0x102000000ull
 #define FPROC_LINUX_BRK_LIMIT  FPROC_STACK_LIMIT
 
-#define FPROC_MAX_PAGES        512
+#define FPROC_MAX_PAGES        2048
 #define FPROC_MAX_FDS          256
 #define FPROC_MAX_OFDS         256
-#define FPROC_MAX_MAPS         16
-#define FPROC_MAX_MAP_PAGES    64
+#define FPROC_MAX_MAPS         64
+#define FPROC_MAX_MAP_PAGES    128
 #define FPROC_MAX_PROCS        16
 #define FPROC_MAX_SIGNALS      32
 #define FPROC_STACK_PAGES      4
@@ -132,6 +132,26 @@
 #define FPROC_F_GETFL          3
 #define FPROC_F_SETFL          4
 #define FPROC_FD_CLOEXEC       0x1
+/* Console text-cell and raw key commands on a console descriptor.  Additive
+ * fcntl operations for ring-3 games/text UIs; 80x25 cells, packed as
+ * `ch | (fg << 8) | (bg << 12)` with ANSI color indices 0..15. */
+#define FPROC_F_CONSOLE_BEGIN  100
+#define FPROC_F_CONSOLE_BLIT   101
+#define FPROC_F_CONSOLE_END    102
+#define FPROC_F_CONSOLE_POLL   103
+#define FPROC_F_CONSOLE_POLL_EVENT 104
+#define FPROC_F_CONSOLE_GFX_INFO   110
+#define FPROC_F_CONSOLE_GFX_BEGIN  111
+#define FPROC_F_CONSOLE_GFX_BLIT   112
+#define FPROC_F_CONSOLE_GFX_END    113
+/* GFX_BLIT argument points at a little-endian u32 width, u32 height header
+ * followed by width*height RGBA8 pixels (max 256x160). */
+#define FPROC_GFX_HEADER_BYTES     8u
+#define FPROC_GFX_MAX_WIDTH        256u
+#define FPROC_GFX_MAX_HEIGHT       160u
+#define FPROC_GFX_MAX_PIXEL_BYTES  (256u * 160u * 4u)
+#define FPROC_CONSOLE_COLS     80
+#define FPROC_CONSOLE_ROWS     25
 #define FPROC_SYS_TIME         200
 #define FPROC_SYS_SLEEP        201
 #define FPROC_SYS_YIELD        202

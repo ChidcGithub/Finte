@@ -6,8 +6,8 @@
 
 ## Versioning and compatibility
 
-- Development builds report `0.0.3-<7-char commit>` through generated
-  `build/finte_version.h`; builds without git metadata fall back to `0.0.3`.
+- Development builds report `0.3.1-<7-char commit>` through generated
+  `build/finte_version.h`; builds without git metadata fall back to `0.3.1`.
 - Kernel releases `0.0.x` remain experimental, while the **native user ABI
   baseline v1.0** (`FINTE_ABI_MAJOR/MINOR`, independent of the kernel release)
   is frozen and negotiated via syscall 222 `ABI_INFO`; the packaged SDK is

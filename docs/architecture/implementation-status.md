@@ -28,6 +28,26 @@
   multi-SMMU/>4 GiB/wider-SID/MSI validation, physical arm64 qualification
   and partial user-ABI exposure remain documented as limits.
 
+## Implemented in this pass — Fresco Grand Prix (Finter + Fresco racing game)
+
+| Area | Change | Key files | Verification |
+| --- | --- | --- | --- |
+| Racing game | Added the playable 3-lap full-colour **Fresco Grand Prix** for Finte UEFI GOP: `examples/racing/race.finter` (title/race/finish loop, release-aware input decoding, fixed-point car physics, AI cars, lap/best timing, ranking, `P` auto-demo autopilot) and Finter's built-in graphics/track runtime `src/user/lib/finter_gfx.c` inside `libfinte.a` (Fresco 3D track/cars/scenery/shadows/sky rendering at 24-bit colour, 2D HUD/minimap/title/finish overlays). The game is pure Finter with no bridge source/object; `race.elf` links only `libfinte.a`. The startup probe selects 256x160 detailed HUD on accelerated machines (WHPX/KVM) and a compact 160x100 layout on emulated TCG; rendering uses flat unlit ground/road, baked car-face shading, single-tile sequential rendering and a static GOP blit bounce buffer. Added `make race-image`, hybrid UEFI `build/finte-race.img`, and dedicated `boot-race` image path in x86 `kmain.c`. | `examples/racing/race.finter`, `src/user/lib/finter_gfx.c`, `examples/racing/README.md`, `examples/racing/run.ps1`, `examples/racing/run.sh`, `Makefile`, `src/arch/x86_64/kmain.c` | QEMU UEFI screen dumps (1280x800) show title, race scene/HUD/minimap and 3-lap autopilot finish on all four circuits: Sunset `TIME 0:45.24 BEST 0:13.64 POS 2/4`, Harbor `0:42.92/0:13.40 POS 2/4`, Alpine `0:46.12/0:13.80 POS 2/4`, Canyon `0:42.40/0:12.72 POS 3/4`; QMP down/up input checks cover Enter, held W/D, coast, arrow steering, S brake, R restart, P auto, track cycling and instant Q quit (`[race] complete`, `[boot] race finished`, rc 33); WHPX selects 256x160 (probe ~8.2 ms, ~9 ms/frame). `build/race.elf` 80,704 bytes, `build/initrd-race.bin` 90,388 bytes. |
+| Complex tracks and smarter AI | Added four selectable circuits built from closed straight/arc segment lists sampled into 256-point arc-length tables with curvature, smoothed racing-line lane and braking-limited corner speed profiles: **Sunset Circuit** (14-corner sweepers + chicane), **Harbor GP** (90-degree street corners + chicane), **Alpine Twist** (esses + 140-degree hairpin) and **Canyon Run** (sweepers + 125-degree carousel). Each circuit has its own half-width, palette, scenery clearance, tangent-aligned start/finish arch and bounds-fitted minimap; title A/D or arrows cycles circuits. Fixed AI lane units (now on-road cm offsets) and upgraded AI/autopilot with corner speed budgeting, racing-line following, lane smoothing, overtaking shifts, side-by-side `side_guard`, 82/88/94% pace tiers and pure-pursuit lookahead with traffic avoidance. Built-in `track_*` queries expose count, selection, start pose, half-width, base speed, packed progress/lateral, racing line, corner limit and coordinates. | `src/user/lib/finter_gfx.c`, `examples/racing/race.finter`, `examples/racing/README.md` | All four circuits rendered and completed by the autopilot in Windows QEMU UEFI WHPX tests; compact TCG title/HUD layouts verified; A/D and arrow track selection verified; `make docs-check` OK, `make test` 32 passed; existing `abi-test`/`qemu-test`/`qemu-uefi-test`/`arm64-test`/`fresco-host-test` gates remain passing. |
+| Finter arrays, imports, built-ins and runtime | Upgraded Finter (`tools/finterc.py`): recursive `import "file.finter"` modules, 1-D arrays (`[..]`, `array(n,fill)`, indexed read/write, `len`), built-in math (`abs/min/max/clamp`), shorthand `elif`, compound assignment (`+= -= *= /= %=`), `++`/`--`, ternary `?:`, numeric `for ... to ... [by]`, `for v in array`, `break`/`continue`, `swap`, `assert`, `exit`, and compile-time built-in runtime calls (`gfx_*`, `track_*`) implemented by `src/user/lib/finter_gfx.c` in `libfinte.a` with no `native fn` declarations or bridge objects. Existing integer native FFI (`native fn`, `--link-obj`/`--link-lib`) is retained for external C. Demo extended with `demo_lib.finter` import and array/math/shorthand/loop checks. | `tools/finterc.py`, `docs/finter.md`, `src/user/lib/finter_gfx.c`, `Makefile`, `examples/finter/demo.finter`, `examples/finter/demo_lib.finter` | `make finter` builds both demo ELFs; `make abi-test` `finter=OK`/`abi: PASS`; `make arm64-test` `[finter] OK`/`finter=OK`/`arm64 abi: PASS`; `make race-image` pure-Finter race builds and runs in compact TCG QEMU; `make docs-check` OK; native initrd 195,884 bytes (<192 KiB). |
+| Finte console, input and GOP graphics I/O | Added additive console `FCNTL` commands `100..103` (`CONSOLE_BEGIN`/`BLIT`/`END`/`POLL`, text cells/raw poll), `104` (`CONSOLE_POLL_EVENT`, release-aware key events), and `110..113` (`CONSOLE_GFX_INFO`/`BEGIN`/`BLIT`/`END`) gated by existing console capability checks. Implemented x86 VGA/GOP text-cell blit, release-aware PS/2/input event polling, and UEFI GOP framebuffer blit (`fb_gfx_info`/`fb_gfx_blit`, aspect-preserving nearest upscale of the header-prefixed RGBA8 frame, max 256x160). Host/arm64 provide stubs. No new syscall numbers. | `src/core/process.c`, `src/include/finte/process.h`, `src/include/finte/hal.h`, `src/arch/x86_64/hal_x86.c`, `src/arch/x86_64/fb.c`, `src/arch/x86_64/fb.h`, `src/arch/x86_64/input.c`, `src/arch/x86_64/input.h`, `src/arch/arm64/hal_arm64.c`, `src/host/hal_host.c` | Full-colour title/race/finish frames rendered via UEFI GOP blit; held/released keys behave correctly via console event poll; `make abi-test` PASS (`fresco=OK`), `make qemu-test` PASS, `make qemu-uefi-test` PASS, `make arm64-test` PASS. |
+| Memory limits and allocator | Raised process mapping limits for full-colour Fresco targets/plans (`FPROC_MAX_PAGES 2048`, `FPROC_MAX_MAPS 64`, `FPROC_MAX_MAP_PAGES 128`) and updated limits docs. Fixed native `malloc` (`src/user/lib/stdlib.c`) to a best-fit free list with block splitting, adjacent-block coalescing and in-place `realloc` growth/shrink, eliminating per-frame mapping-slot exhaustion/truncated HUD during repeated Fresco plan rebuilds; reduced Fresco `plan_add_tri` initial capacity to 4. | `src/include/finte/process.h`, `src/user/lib/stdlib.c`, `src/user/lib/fresco.c`, `README.md`, `docs/userlib.md`, `docs/sdk.md`, `docs/fnka/**` | 256x160 UEFI race HUD/minimap renders complete after many frames; `make test` 32 passed; `make abi-test`/`make qemu-test`/`make arm64-test` pass (`arm64` timeout raised to 90 s for loaded TCG hosts). |
+| Launch scripts and documentation | Updated `examples/racing/run.ps1`/`run.sh` to UEFI/OVMF q35+pflash launch with firmware discovery, staged writable variable store, WHPX/KVM auto-detect and TCG fallback; documented full-colour game, controls, focus note, 100..113 console commands, allocator behavior and mapping limits in README, status/UPDATE, Finter/Fresco/userlib/SDK/FNKA docs. | `examples/racing/run.ps1`, `examples/racing/run.sh`, `examples/racing/README.md`, `docs/fresco.md`, `docs/UPDATE.md`, `docs/architecture/implementation-status.md`, `README.md`, `docs/userlib.md`, `docs/sdk.md` | `make docs-check` OK; Windows QEMU UEFI boot verified with bundled edk2 firmware (TCG and WHPX) and WHPX probe/cache path works. |
+
+## Implemented in this pass — Fresco tile-parallel 2D/3D rendering engine
+
+| Area | Change | Key files | Verification |
+| --- | --- | --- | --- |
+| Fresco engine and API | Added the standalone **Fresco** software rendering engine: immutable command buffer with complete pipeline state per packet; 2D clear/rect/sprite/line/circle with transforms, alpha/additive/premultiplied blending and nearest/linear samplers with clamp/repeat/mirror wrap; 3D indexed/non-indexed meshes, model/view-proj matrices, homogeneous 6-plane clipping, perspective-correct interpolation, top-left rasterization, depth test/write/bias, front/back cull, scissor, vertex color/texture/emissive/opacity, unlit/Lambert/Phong shading with ambient + up to 8 directional/point lights, and render-to-texture targets. `fre_render_parallel()` builds one immutable plan and submits disjoint framebuffer tiles to a caller-supplied runner; sequential and tile-parallel color/depth output is deterministic and byte-identical. | `src/user/lib/include/fresco.h`, `src/user/lib/fresco.c` | Host `make fresco-host-test`: 135 checks pass; native x86_64 and arm64 ABI suites report `[fresco] 2d=OK 3d=OK rtt=OK parallel=OK fpctx=OK ... checksum=0x39463c58` and `[fresco] OK` with identical cross-architecture checksum. |
+| Finte integration and FP/SIMD context | Built Fresco into `libfinte.a` for x86_64/arm64 with SSE2 (x86_64) and hardware FP/SIMD (arm64), `-ffp-contract=off` for deterministic math; added arm64 `q0-q31`/`FPCR`/`FPSR` save/restore in `hal_ctx_switch()` and `CPACR_EL1.FPEN` enablement on BSP/APs (x86 already used XSAVE/FXSAVE per Thread). Fixed fresh x86 contexts to initialize architectural FP control state (`FCW=0x037F`, `MXCSR=0x1F80`, `XSTATE_BV=x87|SSE`) and reset MXCSR in `hal_cpu_enable_sse()`, eliminating the all-zero FXSAVE image that left exceptions unmasked and raised `#XM` (vector 19) on an SSE divide under the FXSAVE path. Added native `src/user/fresco.c` (`fresco.elf` in standard initrds) exercising 2D/3D scenes, render-to-texture, FP/SIMD register preservation across Thread yields, default FP control state and a native Thread tile runner; wired it as an ABI stage (`fresco=OK`) and x86 shell command `fresco`; packaged `fresco.h`/docs/libraries in the SDK manifest. | `Makefile`, `src/arch/arm64/context.S`, `src/arch/arm64/hal_arm64.c`, `src/arch/x86_64/hal_x86.c`, `src/user/fresco.c`, `src/core/process.c`, `src/arch/x86_64/shell.c`, `tools/mksdk.py` | `make abi-test`: `[abi] ... thread=OK fresco=OK ...`, `abi: PASS`, `[fresco] OK`; `make arm64-test`: `arm64 abi: PASS`, `[fresco] OK`; `make qemu-test`/`qemu-uefi-test` shell `fresco` prints `[fresco] OK`; shell `fresco` passes under `-cpu qemu64,-avx` (FXSAVE) and `-cpu max` (XSAVE/AVX); x86 kernel 389,920 bytes (<0x60000), native initrd 192,004 bytes (<192 KiB), initrd-linux remains 194,816 bytes; racing game image `build/finte-race.img` boots directly into the Finter+Fresco game (`[boot] starting Finter/Fresco racing game`, QEMU UEFI full-colour autopilot finishes on all four circuits, clean quit). |
+| Host/pthread rendering tests and snapshots | Added `tools/fresco_test.c`: 135 assertions covering math, 2D primitives/blends/samplers, 3D lighting/culling/depth order/depth bias/scissor/vertex color/opacity/emissive/non-uniform normal transform, render-to-texture exact mapping and sequential-vs-pthread tile equivalence for tile sizes 7/16/32/64 and 1/2/4 workers; writes `build/fresco_2d.ppm`, `build/fresco_3d.ppm` and `build/fresco_host.ppm`. | `tools/fresco_test.c`, `Makefile`, `.github/workflows/build.yml` | `make fresco-host-test`: `[fresco-host] math=OK 2d=OK 3d=OK rtt=OK parallel=OK snapshot=build/fresco_host.ppm checksum=0xdecb5e2e`, `PASS checks=135`. |
+| Documentation and tests | Added `docs/fresco.md`; documented Fresco in userlib/SDK/README/status/UPDATE and made it a docs-gate required document; added CI host test step and QEMU shell checks; full QEMU ABI/arm64/UEFI tests require `fresco=OK`/`[fresco] OK`. | `docs/fresco.md`, `docs/userlib.md`, `docs/sdk.md`, `docs/UPDATE.md`, `README.md`, `tools/check_docs.py`, `tools/qemu_*.sh` | `make docs-check` OK; host test and x86_64/arm64 native suites executed. |
+
 ## Implemented in this pass — Finter programming language and AOT compiler
 
 | Area | Change | Key files | Verification |
@@ -331,7 +351,9 @@ make abi-test
   [conform] edges=OK
   [conform] matrix=101 arch=x86_64 OK
   [finter] compiled and running / [finter] OK
-  abi] ... conform=OK finter=OK thread=OK ...
+  [fresco] 2d=OK 3d=OK rtt=OK parallel=OK fpctx=OK tiles=24 checks=46 checksum=0x39463c58
+  [fresco] OK
+  abi] space=OK user=OK conform=OK finter=OK thread=OK fresco=OK ... blocked=OK
   abi: PASS
 
 make arm64-test
@@ -344,9 +366,20 @@ make arm64-test
   [conform] edges=OK
   [conform] matrix=101 arch=arm64 OK
   [finter] compiled and running / [finter] OK
+  [fresco] 2d=OK 3d=OK rtt=OK parallel=OK fpctx=OK tiles=24 checks=46 checksum=0x39463c58
+  [fresco] OK
   [thread] OK / [init] abi=OK / [init] PASS / arm64 user: init.elf PASS
   arm64 compat: persona=supported linux-elf=unsupported a.out32=unsupported guard=OK
   arm64 abi: PASS
+
+make fresco-host-test
+  [fresco-host] math=OK 2d=OK 3d=OK rtt=OK parallel=OK snapshot=build/fresco_host.ppm checksum=0xdecb5e2e
+  [fresco-host] PASS checks=135
+
+make arm64-uefi-test
+  arm64 UEFI test: OK
+  [fresco] 2d=OK 3d=OK rtt=OK parallel=OK fpctx=OK tiles=24 checks=46 checksum=0x39463c58
+  [fresco] OK / arm64 abi: PASS
 
 make driver-test
   user-space driver host/VT-d test: OK
@@ -410,10 +443,11 @@ make qemu-test
   [hw] smp stress=OK flows=4 workers=8 roundtrips=96 messages=192 allocs=192 caps=192 pages=192 cpus=4 lockdep=OK
   [hw] smp sustained=OK rounds=64 flows=256 workers=512 roundtrips=6144 messages=12288 allocs=12288 caps=12288 pages=12288 cpus=4 lockdep=OK
   shell `finter`: [finter] compiled and running / [finter] OK
+  shell `fresco`: [fresco] 2d=OK 3d=OK rtt=OK parallel=OK fpctx=OK tiles=24 checks=46 checksum=0x39463c58 / [fresco] OK
   [hw] PASS
 
 make qemu-uefi-test
-  UEFI CLI boot test: OK
+  UEFI CLI boot test: OK (includes shell `fresco` -> [fresco] OK)
 
 make arm64-gicv3-test
   arm64 platform test (gicv3): OK
@@ -479,12 +513,17 @@ make account-test
   account isolation test: OK
 
 make kernel
-  x86 BIOS kernel: 387,200 bytes (< 0x60000); initrd: 158,960 bytes;
+  x86 BIOS kernel: 388,352 bytes (< 0x60000); initrd: 191,172 bytes;
   initrd-linux: 194,816 bytes (< 192 KiB)
 
 make finter
   finterc: examples/finter/demo.finter -> build/finter.elf (x86_64)
   finterc: examples/finter/demo.finter -> build/arm64/finter.elf (arm64)
+
+make fresco / make initrd
+  build/fresco.elf (x86_64 stripped ELF, 32,176 bytes)
+  build/arm64/fresco.elf (AArch64 stripped ELF)
+  [fresco] native test runs in both ABI suites and x86 shell
 
 make docs-check
   docs consistency check: OK

@@ -195,6 +195,43 @@ int hal_console_trykey(void)
     return -1;
 }
 
+int hal_console_blit(const uint16_t *cells, int cols, int rows)
+{
+    (void)cells;
+    (void)cols;
+    (void)rows;
+    return -1;
+}
+
+void hal_console_cursor_hide(void)
+{
+}
+
+void hal_console_cursor_show(void)
+{
+}
+
+int hal_console_poll_event(int *down)
+{
+    (void)down;
+    return -1;
+}
+
+int hal_console_gfx_info(uint32_t *width, uint32_t *height)
+{
+    (void)width;
+    (void)height;
+    return 0;
+}
+
+int hal_console_gfx_blit(const uint8_t *rgba8, int src_w, int src_h)
+{
+    (void)rgba8;
+    (void)src_w;
+    (void)src_h;
+    return -1;
+}
+
 void hal_heap_info(uint64_t *used, uint64_t *total)
 {
     if (used) {

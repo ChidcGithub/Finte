@@ -1,0 +1,777 @@
+# Fresco Grand Prix - a Finter + Fresco car racing game for Finte.
+# Pure Finter game: this file owns the game loop, fixed-point car physics,
+# smarter AI, lap timing, ranking and HUD state. Built-in Finter runtime
+# functions (gfx_*/track_*) render with Fresco and blit the UEFI GOP frame.
+
+
+# Extract decimal digit p from a packed input value (0 is units).
+fn digit(v, p)
+    bind i = 0
+    while i < p
+        v = v / 10
+        i = i + 1
+    end
+    return v % 10
+end
+
+fn clamp_lane(v, lim)
+    return clamp(v, -lim, lim)
+end
+
+fn approach(cur, tgt, up, down)
+    when cur < tgt
+        cur = cur + up
+        when cur > tgt
+            cur = tgt
+        end
+    else
+        when cur > tgt
+            cur = cur - down
+            when cur < tgt
+                cur = tgt
+            end
+        end
+    end
+    return cur
+end
+
+fn move_lane(cur, tgt)
+    bind step = 0
+    when cur < tgt
+        step = (tgt - cur) / 4
+        when step < 1
+            step = 1
+        end
+        cur = cur + step
+        when cur > tgt
+            cur = tgt
+        end
+    else
+        when cur > tgt
+            step = (cur - tgt) / 4
+            when step < 1
+                step = 1
+            end
+            cur = cur - step
+            when cur < tgt
+                cur = tgt
+            end
+        end
+    end
+    return cur
+end
+
+fn gap_ahead(other_p, self_p)
+    bind g = other_p - self_p
+    when g < 0
+        g = g + 100000
+    end
+    return g
+end
+
+# Steer around a car ahead when it blocks our lane corridor.
+fn lane_avoid(tgt, self_lane, gap, other_lane, lim)
+    when gap >= 0
+        when gap < 3200
+            bind d = self_lane - other_lane
+            when d < 0
+                d = -d
+            end
+            when d < 210
+                when other_lane > 60
+                    tgt = tgt - 280
+                else
+                    when other_lane < -60
+                        tgt = tgt + 280
+                    else
+                        when self_lane <= 0
+                            tgt = tgt - 280
+                        else
+                            tgt = tgt + 280
+                        end
+                    end
+                end
+                tgt = clamp_lane(tgt, lim)
+            end
+        end
+    end
+    return tgt
+end
+
+# While another car is alongside, do not steer toward its lane.
+fn side_guard(tgt, cur_lane, self_p, other_p, other_lane)
+    bind d = other_p - self_p
+    when d < 0
+        d = -d
+    end
+    when d > 50000
+        d = 100000 - d
+    end
+    when d < 1800
+        when other_lane > cur_lane
+            when tgt > cur_lane
+                tgt = cur_lane
+            end
+        else
+            when other_lane < cur_lane
+                when tgt < cur_lane
+                    tgt = cur_lane
+                end
+            end
+        end
+    end
+    return tgt
+end
+
+fn main()
+    # Race state: 0 title, 1 racing, 2 finished.
+    bind state = 0
+    bind best = 0
+    bind race_ms = 0
+    bind lap_ms = 0
+    bind laps = 0
+    bind started = 0
+    bind next_sec = 0
+    bind sec = 3
+    bind pos = 4
+    bind offroad = 0
+    bind hitcd = 0
+    bind want_start = 0
+
+    # Track selection and geometry queries.
+    bind track = 0
+    bind ntracks = 1
+    bind trackprev = 0
+    bind tracknext = 0
+    bind changed = 0
+    bind halfcm = 360
+    bind lanelim = 250
+    bind startp = 95225
+    bind qpack = 0
+    bind pprog = 0
+    bind plat = 0
+    bind pscore = 0
+    bind aiscore = 0
+    bind base10 = 100
+
+    # Player car, fixed point: position cm, direction * 1024, speed cm/s.
+    bind px = 0
+    bind pz = 0
+    bind fx = 1024
+    bind fz = 0
+    bind speed = 0
+
+    # Three AI cars: progress [0,100000), speed in tenths of progress/ms,
+    # lane offset cm, laps/start/finish state.
+    bind a0p = 0
+    bind a0spd = 0
+    bind a0lap = 0
+    bind a0start = 0
+    bind a0fin = 0
+    bind a0time = 0
+    bind a0lane = 140
+
+    bind a1p = 0
+    bind a1spd = 0
+    bind a1lap = 0
+    bind a1start = 0
+    bind a1fin = 0
+    bind a1time = 0
+    bind a1lane = -140
+
+    bind a2p = 0
+    bind a2spd = 0
+    bind a2lap = 0
+    bind a2start = 0
+    bind a2fin = 0
+    bind a2time = 0
+    bind a2lane = 140
+
+    bind quit = 0
+    bind keys = 0
+    bind throttle = 0
+    bind brake = 0
+    bind left = 0
+    bind right = 0
+    bind hand = 0
+    bind startk = 0
+    bind restartk = 0
+    bind quitk = 0
+    bind autok = 0
+    bind auto = 0
+
+    bind accel = 0
+    bind maxspd = 0
+    bind dist = 0
+    bind ofx = 0
+    bind ofz = 0
+    bind i = 0
+    bind ax = 0
+    bind az = 0
+    bind dx = 0
+    bind dz = 0
+
+    # Autopilot / AI scratch values.
+    bind look = 0
+    bind tlane = 0
+    bind tgtx = 0
+    bind tgtz = 0
+    bind dwx = 0
+    bind dwz = 0
+    bind cr = 0
+    bind alim = 0
+    bind autospd = 0
+    bind tgt = 0
+    bind gap = 0
+    bind blocked = 0
+    bind limv = 0
+    bind tgt_spd = 0
+
+    bind ok = gfx_init()
+    when ok == 0
+        say "[race] console unavailable"
+        return 1
+    end
+
+    ntracks = track_count()
+    when ntracks < 1
+        say "[race] no tracks"
+        return 1
+    end
+    track_set(track)
+    halfcm = track_half_width()
+    lanelim = halfcm - 110
+    startp = track_start_prog()
+    px = track_start_x()
+    pz = track_start_z()
+    fx = track_start_fx()
+    fz = track_start_fz()
+    speed = 0
+    a0p = startp
+    a0spd = 0
+    a0lane = 140
+    a1p = startp + 2200
+    a1spd = 0
+    a1lane = -140
+    a2p = startp + 3000
+    a2spd = 0
+    a2lane = 140
+    qpack = track_query(px, pz)
+    pprog = qpack % 100000
+    plat = qpack / 100000 - 5000
+
+    while quit == 0
+        # Decode the packed key state from the bridge.
+        keys = gfx_input()
+        throttle = digit(keys, 0)
+        brake = digit(keys, 1)
+        left = digit(keys, 2)
+        right = digit(keys, 3)
+        hand = digit(keys, 4)
+        startk = digit(keys, 5)
+        restartk = digit(keys, 6)
+        quitk = digit(keys, 7)
+        autok = digit(keys, 8)
+        trackprev = digit(keys, 9)
+        tracknext = digit(keys, 10)
+
+        when autok == 1
+            auto = 1 - auto
+        end
+
+        when quitk == 1
+            quit = 1
+        end
+
+        when quit == 0
+            # Title screen track selector.
+            changed = 0
+            when state == 0
+                when trackprev == 1
+                    track = track - 1
+                    when track < 0
+                        track = ntracks - 1
+                    end
+                    changed = 1
+                end
+                when tracknext == 1
+                    track = track + 1
+                    when track >= ntracks
+                        track = 0
+                    end
+                    changed = 1
+                end
+                when changed == 1
+                    track_set(track)
+                    halfcm = track_half_width()
+                    lanelim = halfcm - 110
+                    startp = track_start_prog()
+                    px = track_start_x()
+                    pz = track_start_z()
+                    fx = track_start_fx()
+                    fz = track_start_fz()
+                    speed = 0
+                    a0p = startp
+                    a0spd = 0
+                    a0lane = 140
+                    a0lap = 0
+                    a0start = 0
+                    a0fin = 0
+                    a0time = 0
+                    a1p = startp + 2200
+                    a1spd = 0
+                    a1lane = -140
+                    a1lap = 0
+                    a1start = 0
+                    a1fin = 0
+                    a1time = 0
+                    a2p = startp + 3000
+                    a2spd = 0
+                    a2lane = 140
+                    a2lap = 0
+                    a2start = 0
+                    a2fin = 0
+                    a2time = 0
+                    qpack = track_query(px, pz)
+                    pprog = qpack % 100000
+                    plat = qpack / 100000 - 5000
+                end
+            end
+
+            want_start = 0
+            when state == 0
+                when startk == 1 or throttle == 1 or autok == 1
+                    want_start = 1
+                end
+            else
+                when state == 1
+                    when restartk == 1
+                        want_start = 1
+                    end
+                else
+                    when restartk == 1 or startk == 1
+                        want_start = 1
+                    end
+                end
+            end
+
+            when want_start == 1
+                state = 1
+                race_ms = 0
+                lap_ms = 0
+                laps = 0
+                started = 0
+                next_sec = 0
+                sec = 3
+                pos = 4
+                offroad = 0
+                hitcd = 0
+                track_set(track)
+                halfcm = track_half_width()
+                lanelim = halfcm - 110
+                startp = track_start_prog()
+                px = track_start_x()
+                pz = track_start_z()
+                fx = track_start_fx()
+                fz = track_start_fz()
+                speed = 0
+                a0p = startp
+                a0spd = 0
+                a0lane = 140
+                a0lap = 0
+                a0start = 0
+                a0fin = 0
+                a0time = 0
+                a1p = startp + 2200
+                a1spd = 0
+                a1lane = -140
+                a1lap = 0
+                a1start = 0
+                a1fin = 0
+                a1time = 0
+                a2p = startp + 3000
+                a2spd = 0
+                a2lane = 140
+                a2lap = 0
+                a2start = 0
+                a2fin = 0
+                a2time = 0
+                qpack = track_query(px, pz)
+                pprog = qpack % 100000
+                plat = qpack / 100000 - 5000
+            end
+
+            when state == 1
+                race_ms = race_ms + 40
+                when started == 1
+                    lap_ms = lap_ms + 40
+                end
+
+                offroad = 0
+                when plat < -halfcm or plat > halfcm
+                    offroad = 1
+                end
+
+                # Optional demo autopilot (P): pure-pursuit toward the track
+                # racing line ahead, with corner speed budgeting.
+                when auto == 1
+                    throttle = 1
+                    brake = 0
+                    hand = 0
+                    left = 0
+                    right = 0
+                    look = (pprog + 2100) % 100000
+                    tlane = track_lane(look)
+                    gap = gap_ahead(a0p, pprog)
+                    tlane = lane_avoid(tlane, tlane, gap, a0lane, lanelim)
+                    gap = gap_ahead(a1p, pprog)
+                    tlane = lane_avoid(tlane, tlane, gap, a1lane, lanelim)
+                    gap = gap_ahead(a2p, pprog)
+                    tlane = lane_avoid(tlane, tlane, gap, a2lane, lanelim)
+                    tlane = side_guard(tlane, plat, pprog, a0p, a0lane)
+                    tlane = side_guard(tlane, plat, pprog, a1p, a1lane)
+                    tlane = side_guard(tlane, plat, pprog, a2p, a2lane)
+                    tgtx = track_x(look, tlane)
+                    tgtz = track_z(look, tlane)
+                    dwx = tgtx - px
+                    dwz = tgtz - pz
+                    cr = fx * dwz - fz * dwx
+                    when cr > 20000
+                        right = 1
+                    else
+                        when cr < -20000
+                            left = 1
+                        end
+                    end
+                    alim = track_limit(look)
+                    autospd = 1660 * alim / 1000
+                    when speed > autospd + 100
+                        throttle = 0
+                        when speed > autospd + 250
+                            brake = 1
+                        end
+                    end
+                end
+
+                # Throttle / brake / drag / handbrake.
+                accel = 50
+                when offroad == 1
+                    accel = 20
+                end
+                when throttle == 1
+                    when speed < 1700
+                        speed = speed + accel
+                    end
+                end
+                when throttle == 0 and brake == 0
+                    when speed > 0
+                        speed = speed - 9
+                    end
+                    when speed < 0
+                        speed = speed + 9
+                    end
+                end
+                when brake == 1
+                    when speed > 0
+                        speed = speed - 85
+                    else
+                        when speed > -650
+                            speed = speed - 24
+                        end
+                    end
+                end
+                when hand == 1
+                    speed = speed - speed / 7
+                end
+                when offroad == 1
+                    when speed > 700
+                        speed = speed - speed / 12
+                    end
+                end
+                maxspd = 1700
+                when offroad == 1
+                    maxspd = 700
+                end
+                when speed > maxspd
+                    speed = maxspd
+                end
+                when speed < -650
+                    speed = -650
+                end
+
+                # Steering rotates the direction vector (sin=0.0625, cos=0.998).
+                when left == 1
+                    when speed > 60 or speed < -60
+                        ofx = fx
+                        ofz = fz
+                        fx = (ofx * 32704 + ofz * 2047) / 32768
+                        fz = (ofz * 32704 - ofx * 2047) / 32768
+                    end
+                end
+                when right == 1
+                    when speed > 60 or speed < -60
+                        ofx = fx
+                        ofz = fz
+                        fx = (ofx * 32704 - ofz * 2047) / 32768
+                        fz = (ofz * 32704 + ofx * 2047) / 32768
+                    end
+                end
+
+                # Advance player car.
+                dist = speed * 40 / 1000
+                px = px + fx * dist / 1024
+                pz = pz + fz * dist / 1024
+
+                # Soft collision with AI cars (radius 2 m).
+                when hitcd > 0
+                    hitcd = hitcd - 1
+                end
+                i = 0
+                while i < 3
+                    ax = gfx_ai_x(i)
+                    az = gfx_ai_z(i)
+                    dx = px - ax
+                    dz = pz - az
+                    when hitcd == 0
+                        when dx * dx + dz * dz < 36100
+                            speed = speed / 2
+                            hitcd = 18
+                        end
+                    end
+                    i = i + 1
+                end
+
+                # Query the player's track progress and lateral offset.
+                qpack = track_query(px, pz)
+                pprog = qpack % 100000
+                plat = qpack / 100000 - 5000
+                base10 = track_base_speed()
+
+                # ---- AI car 0: corner-aware pace, racing line, avoidance ----
+                tgt = clamp_lane(track_lane(a0p) + 30, lanelim)
+                blocked = 0
+                gap = gap_ahead(pprog, a0p)
+                when gap > 0 and gap < 650 and abs(a0lane - plat) < 115
+                    blocked = 1
+                end
+                tgt = lane_avoid(tgt, a0lane, gap, plat, lanelim)
+                gap = gap_ahead(a1p, a0p)
+                when gap > 0 and gap < 650 and abs(a0lane - a1lane) < 115
+                    blocked = 1
+                end
+                tgt = lane_avoid(tgt, a0lane, gap, a1lane, lanelim)
+                gap = gap_ahead(a2p, a0p)
+                when gap > 0 and gap < 650 and abs(a0lane - a2lane) < 115
+                    blocked = 1
+                end
+                tgt = lane_avoid(tgt, a0lane, gap, a2lane, lanelim)
+                tgt = side_guard(tgt, a0lane, a0p, pprog, plat)
+                tgt = side_guard(tgt, a0lane, a0p, a1p, a1lane)
+                tgt = side_guard(tgt, a0lane, a0p, a2p, a2lane)
+                a0lane = move_lane(a0lane, tgt)
+                limv = track_limit(a0p)
+                tgt_spd = base10 * 82 / 100
+                tgt_spd = tgt_spd * limv / 1000
+                when blocked == 1
+                    tgt_spd = tgt_spd * 84 / 100
+                end
+                when a0fin == 1
+                    tgt_spd = tgt_spd * 82 / 100
+                end
+                a0spd = approach(a0spd, tgt_spd, 4, 15)
+                a0p = a0p + a0spd * 4
+                when a0p >= 100000
+                    a0p = a0p - 100000
+                    when a0start == 0
+                        a0start = 1
+                    else
+                        a0lap = a0lap + 1
+                        when a0lap == 3
+                            when a0fin == 0
+                                a0fin = 1
+                                a0time = race_ms
+                            end
+                        end
+                    end
+                end
+
+                # ---- AI car 1 ----
+                tgt = clamp_lane(track_lane(a1p) - 25, lanelim)
+                blocked = 0
+                gap = gap_ahead(pprog, a1p)
+                when gap > 0 and gap < 650 and abs(a1lane - plat) < 115
+                    blocked = 1
+                end
+                tgt = lane_avoid(tgt, a1lane, gap, plat, lanelim)
+                gap = gap_ahead(a0p, a1p)
+                when gap > 0 and gap < 650 and abs(a1lane - a0lane) < 115
+                    blocked = 1
+                end
+                tgt = lane_avoid(tgt, a1lane, gap, a0lane, lanelim)
+                gap = gap_ahead(a2p, a1p)
+                when gap > 0 and gap < 650 and abs(a1lane - a2lane) < 115
+                    blocked = 1
+                end
+                tgt = lane_avoid(tgt, a1lane, gap, a2lane, lanelim)
+                tgt = side_guard(tgt, a1lane, a1p, pprog, plat)
+                tgt = side_guard(tgt, a1lane, a1p, a0p, a0lane)
+                tgt = side_guard(tgt, a1lane, a1p, a2p, a2lane)
+                a1lane = move_lane(a1lane, tgt)
+                limv = track_limit(a1p)
+                tgt_spd = base10 * 88 / 100
+                tgt_spd = tgt_spd * limv / 1000
+                when blocked == 1
+                    tgt_spd = tgt_spd * 84 / 100
+                end
+                when a1fin == 1
+                    tgt_spd = tgt_spd * 82 / 100
+                end
+                a1spd = approach(a1spd, tgt_spd, 4, 15)
+                a1p = a1p + a1spd * 4
+                when a1p >= 100000
+                    a1p = a1p - 100000
+                    when a1start == 0
+                        a1start = 1
+                    else
+                        a1lap = a1lap + 1
+                        when a1lap == 3
+                            when a1fin == 0
+                                a1fin = 1
+                                a1time = race_ms
+                            end
+                        end
+                    end
+                end
+
+                # ---- AI car 2 ----
+                tgt = clamp_lane(track_lane(a2p) + 10, lanelim)
+                blocked = 0
+                gap = gap_ahead(pprog, a2p)
+                when gap > 0 and gap < 650 and abs(a2lane - plat) < 115
+                    blocked = 1
+                end
+                tgt = lane_avoid(tgt, a2lane, gap, plat, lanelim)
+                gap = gap_ahead(a0p, a2p)
+                when gap > 0 and gap < 650 and abs(a2lane - a0lane) < 115
+                    blocked = 1
+                end
+                tgt = lane_avoid(tgt, a2lane, gap, a0lane, lanelim)
+                gap = gap_ahead(a1p, a2p)
+                when gap > 0 and gap < 650 and abs(a2lane - a1lane) < 115
+                    blocked = 1
+                end
+                tgt = lane_avoid(tgt, a2lane, gap, a1lane, lanelim)
+                tgt = side_guard(tgt, a2lane, a2p, pprog, plat)
+                tgt = side_guard(tgt, a2lane, a2p, a0p, a0lane)
+                tgt = side_guard(tgt, a2lane, a2p, a1p, a1lane)
+                a2lane = move_lane(a2lane, tgt)
+                limv = track_limit(a2p)
+                tgt_spd = base10 * 94 / 100
+                tgt_spd = tgt_spd * limv / 1000
+                when blocked == 1
+                    tgt_spd = tgt_spd * 84 / 100
+                end
+                when a2fin == 1
+                    tgt_spd = tgt_spd * 82 / 100
+                end
+                a2spd = approach(a2spd, tgt_spd, 4, 15)
+                a2p = a2p + a2spd * 4
+                when a2p >= 100000
+                    a2p = a2p - 100000
+                    when a2start == 0
+                        a2start = 1
+                    else
+                        a2lap = a2lap + 1
+                        when a2lap == 3
+                            when a2fin == 0
+                                a2fin = 1
+                                a2time = race_ms
+                            end
+                        end
+                    end
+                end
+
+                # Sector/lap tracking from the player's track progress.
+                sec = (pprog * 4) / 100000
+                when sec == next_sec
+                    next_sec = (sec + 1) % 4
+                    when sec == 0
+                        when started == 0
+                            started = 1
+                            lap_ms = 0
+                        else
+                            laps = laps + 1
+                            when lap_ms > 0
+                                when best == 0 or lap_ms < best
+                                    best = lap_ms
+                                end
+                            end
+                            lap_ms = 0
+                            when laps == 3
+                                state = 2
+                            end
+                        end
+                    end
+                end
+            end
+
+            # Rank players after physics (track progress while racing,
+            # finish times once the player has crossed the line).
+            when state == 1
+                pscore = (laps + started) * 100000 + pprog
+                pos = 1
+                aiscore = (a0lap + a0start) * 100000 + a0p
+                when a0fin == 1
+                    pos = pos + 1
+                else
+                    when aiscore > pscore
+                        pos = pos + 1
+                    end
+                end
+                aiscore = (a1lap + a1start) * 100000 + a1p
+                when a1fin == 1
+                    pos = pos + 1
+                else
+                    when aiscore > pscore
+                        pos = pos + 1
+                    end
+                end
+                aiscore = (a2lap + a2start) * 100000 + a2p
+                when a2fin == 1
+                    pos = pos + 1
+                else
+                    when aiscore > pscore
+                        pos = pos + 1
+                    end
+                end
+            else
+                when state == 2
+                    pos = 1
+                    when a0fin == 1 and a0time <= race_ms
+                        pos = pos + 1
+                    end
+                    when a1fin == 1 and a1time <= race_ms
+                        pos = pos + 1
+                    end
+                    when a2fin == 1 and a2time <= race_ms
+                        pos = pos + 1
+                    end
+                end
+            end
+
+            # Send state to the Fresco bridge and present the frame.
+            gfx_set_player(px, pz, fx, fz, speed)
+            gfx_set_ai(0, a0p, a0lane)
+            gfx_set_ai(1, a1p, a1lane)
+            gfx_set_ai(2, a2p, a2lane)
+            gfx_set_race(laps, pos, race_ms, lap_ms, best)
+            gfx_set_flags(state, offroad + auto * 2)
+            gfx_frame()
+            gfx_sleep(40)
+        end
+    end
+
+    gfx_end()
+    say "[race] complete"
+    return 0
+end

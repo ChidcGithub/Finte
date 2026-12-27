@@ -156,7 +156,8 @@ never treated as user pointers.
   not consume per-flow capability slots; the file table holds 256 opens.
 - An Arena owns its backing pages until the Arena is destroyed.
 - A Channel owns queued messages and their attached capability references.
-- Anonymous `mmap`/`munmap` exist with a 64-page-per-mapping cap. File-backed
+- Anonymous `mmap`/`munmap` exist with a 128-page-per-mapping cap, 64
+  mappings and 2048 mapped pages per process. File-backed
   private `mmap` copies the fd's bytes into private pages; there is no demand
   paging.
 

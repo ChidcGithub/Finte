@@ -2157,11 +2157,114 @@ static int fd_dup(fproc_t *p, int oldfd, int newfd, int exact)
     return newfd;
 }
 
+static int proc_copy_in(fproc_t *p, void *dst, uint64_t uva, size_t len);
+static uint8_t g_console_gfx_bounce[FPROC_GFX_MAX_PIXEL_BYTES];
+
 static int sys_fcntl(fproc_t *p, uint64_t fd, uint64_t cmd, uint64_t arg)
 {
     ffd_t *e = fd_at(p, (int)fd);
     if (!e) {
         return -1;
+    }
+    if (cmd == FPROC_F_CONSOLE_BEGIN || cmd == FPROC_F_CONSOLE_BLIT ||
+        cmd == FPROC_F_CONSOLE_END || cmd == FPROC_F_CONSOLE_POLL ||
+        cmd == FPROC_F_CONSOLE_POLL_EVENT ||
+        cmd == FPROC_F_CONSOLE_GFX_INFO ||
+        cmd == FPROC_F_CONSOLE_GFX_BEGIN ||
+        cmd == FPROC_F_CONSOLE_GFX_BLIT ||
+        cmd == FPROC_F_CONSOLE_GFX_END) {
+        if (!e->ofd || e->ofd->kind != FPROC_FD_CONSOLE) {
+            return -1;
+        }
+        if (cmd == FPROC_F_CONSOLE_POLL) {
+            if (!proc_console_allowed(p, FINTE_R_READ)) {
+                return -1;
+            }
+            return hal_console_trykey();
+        }
+        if (cmd == FPROC_F_CONSOLE_POLL_EVENT) {
+            if (!proc_console_allowed(p, FINTE_R_READ)) {
+                return 0;
+            }
+            int down = 0;
+            int key = hal_console_poll_event(&down);
+            if (key < 0) {
+                return 0;
+            }
+            if (down < 0) {
+                down = 0;
+            }
+            if (down > 2) {
+                down = 1;
+            }
+            return (int)(((unsigned)key << 2) | (unsigned)down);
+        }
+        if (!proc_console_allowed(p, FINTE_R_WRITE)) {
+            return -1;
+        }
+        if (cmd == FPROC_F_CONSOLE_GFX_INFO) {
+            uint32_t w = 0, h = 0;
+            if (!hal_console_gfx_info(&w, &h) || w == 0 || h == 0 ||
+                w > 0xFFFFu || h > 0xFFFFu) {
+                return -1;
+            }
+            return (int)((w & 0xFFFFu) | ((h & 0xFFFFu) << 16));
+        }
+        if (cmd == FPROC_F_CONSOLE_GFX_BEGIN) {
+            uint32_t w = 0, h = 0;
+            if (!hal_console_gfx_info(&w, &h)) {
+                return -1;
+            }
+            hal_console_clear();
+            hal_console_cursor_hide();
+            return 0;
+        }
+        if (cmd == FPROC_F_CONSOLE_GFX_END) {
+            hal_console_cursor_show();
+            hal_console_clear();
+            return 0;
+        }
+        if (cmd == FPROC_F_CONSOLE_GFX_BLIT) {
+            uint32_t hdr[2];
+            if (arg == 0 ||
+                proc_copy_in(p, hdr, arg, sizeof(hdr)) != 0) {
+                return -1;
+            }
+            uint32_t w = hdr[0], h = hdr[1];
+            if (w == 0 || h == 0 || w > FPROC_GFX_MAX_WIDTH ||
+                h > FPROC_GFX_MAX_HEIGHT ||
+                w > FPROC_GFX_MAX_PIXEL_BYTES / 4u / h) {
+                return -1;
+            }
+            size_t bytes = (size_t)w * (size_t)h * 4u;
+            if (proc_copy_in(p, g_console_gfx_bounce,
+                             arg + FPROC_GFX_HEADER_BYTES, bytes) != 0) {
+                return -1;
+            }
+            return hal_console_gfx_blit(g_console_gfx_bounce, (int)w,
+                                        (int)h) == 0
+                       ? 0
+                       : -1;
+        }
+        if (cmd == FPROC_F_CONSOLE_BEGIN) {
+            hal_console_clear();
+            hal_console_cursor_hide();
+            return 0;
+        }
+        if (cmd == FPROC_F_CONSOLE_END) {
+            hal_console_cursor_show();
+            hal_console_clear();
+            return 0;
+        }
+        uint16_t cells[FPROC_CONSOLE_COLS * FPROC_CONSOLE_ROWS];
+        if (arg == 0 ||
+            proc_copy_in(p, cells, arg, sizeof(cells)) != 0) {
+            return -1;
+        }
+        return hal_console_blit(cells, FPROC_CONSOLE_COLS,
+                               FPROC_CONSOLE_ROWS) == 0
+                   ? 0
+                   : -1;
     }
     if (cmd == FPROC_F_DUPFD) {
         if ((int32_t)arg < 0) {
@@ -8263,6 +8366,8 @@ int finte_proc_abi_test(void)
     hal_console_write("[abi] stage finter done\n", 24);
     int thread_rc = finte_usermode_run("thread.elf");
     hal_console_write("[abi] stage thread done\n", 24);
+    int fresco_rc = finte_usermode_run("fresco.elf");
+    hal_console_write("[abi] stage fresco done\n", 24);
     int fork_rc = finte_usermode_run("fork.elf");
     hal_console_write("[abi] stage fork done\n", 22);
     int wait_rc = finte_usermode_run("wait.elf");
@@ -8328,13 +8433,13 @@ int finte_proc_abi_test(void)
     char buf[512];
     int n = finte_format(buf, sizeof(buf),
                          "[abi] space=%s user=%s conform=%s finter=%s thread=%s "
-                         "fork=%s wait=%s cow=%s filemap=%s exec=%s signal=%s "
-                         "sigset=%s job=%s pgroup=%s alarm=%s cputime=%s "
-                         "fdtab=%s vm=%s cap=%s service=%s bad=%s dyn=%s "
-                         "libc=%s churn=%s blocked=%s\n",
+                         "fresco=%s fork=%s wait=%s cow=%s filemap=%s exec=%s "
+                         "signal=%s sigset=%s job=%s pgroup=%s alarm=%s "
+                         "cputime=%s fdtab=%s vm=%s cap=%s service=%s bad=%s "
+                         "dyn=%s libc=%s churn=%s blocked=%s\n",
                          ok_str(space_ok), ok_str(abi == 0),
                          ok_str(conform_rc == 0), ok_str(finter_rc == 0),
-                         ok_str(thread_rc == 0),
+                         ok_str(thread_rc == 0), ok_str(fresco_rc == 0),
                          ok_str(fork_rc == 0), ok_str(wait_rc == 0),
                          ok_str(cow_rc == 0), ok_str(filemap_rc == 0),
                          ok_str(exec_rc == 0), ok_str(sig_rc == 0),
@@ -8350,7 +8455,7 @@ int finte_proc_abi_test(void)
     }
     hal_watchdog_resume();
     return (space_ok && abi == 0 && conform_rc == 0 && finter_rc == 0 &&
-            thread_rc == 0 &&
+            thread_rc == 0 && fresco_rc == 0 &&
             fork_rc == 0 && wait_rc == 0 && cow_rc == 0 &&
             filemap_rc == 0 && exec_rc == 0 && sig_rc == 0 &&
             sigset_rc == 0 && job_rc == 0 && pgroup_rc == 0 &&
